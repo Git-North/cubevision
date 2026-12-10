@@ -52,8 +52,12 @@ jobs:
           tool: cargo-llvm-cov
       - name: ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      # Without coverage SonarQube counts every new line as untested. [Claude Sonnet 5.5, 2026-12-10]
+      # Without coverage SonarQube counts every new line as untested.
+      # One decoder thread: instrumented threads fight over the same counters, and one test took 132 s in
+      # parallel against 44 s on one thread (9.7 s uninstrumented). [Claude Sonnet 5.5, 2026-12-10]
       - name: Tests with coverage
+        env:
+          RAYON_NUM_THREADS: "1"
         run: cargo llvm-cov --workspace --release --lcov --output-path lcov.info
       # SonarQube does not run Clippy itself: it reads this report. [Claude Sonnet 5.5, 2026-12-10]
       - name: Clippy report
