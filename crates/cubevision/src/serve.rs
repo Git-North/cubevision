@@ -77,6 +77,15 @@ impl CameraConfig {
         (1280, ((h as f64 * 1280.0 / w as f64 / 2.0).round() as u32) * 2)
     }
 
+    /// What: refuses a size that leaves frames of nothing. Why: reading an empty frame succeeds at once, so the
+    /// camera's thread would spin and queue frames without end. [Claude Sonnet 5.5, 2026-12-10]
+    fn check(&self) -> Result<()> {
+        match self.output() {
+            (0, _) | (_, 0) => bail!("--width, --height and --crop must leave a picture: a side of the frames read would be 0"),
+            _ => Ok(()),
+        }
+    }
+
     fn arguments(&self) -> Vec<String> {
         let (out_w, out_h) = self.output();
         let mut filters = Vec::new();
@@ -556,6 +565,7 @@ fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>,
 }
 
 pub fn serve(models: Models, options: ServeOptions) -> Result<()> {
+    options.camera.check()?;
     let address = format!("127.0.0.1:{}", options.port);
     let server = tiny_http::Server::http(&address).map_err(|e| anyhow::anyhow!("cannot listen on {address}: {e}"))?;
     eprintln!("cubevision serve: http://{address} (models on {}), for {}", models.device.name(), options.origins.join(", "));
@@ -571,4 +581,21 @@ pub fn serve(models: Models, options: ServeOptions) -> Result<()> {
         std::thread::spawn(move || handle(request, &origins, &to, &latest));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if a frame size of nothing gets through: the camera's thread would then spin and fill the memory.
+    /// [Claude Sonnet 5.5, 2026-12-10]
+    #[test]
+    fn a_frame_size_of_nothing_is_refused() {
+        let config = |width, height, crop| CameraConfig { index: 0, width, height, fps: 30, crop, controls: None, source: None };
+        assert!(config(1280, 720, None).check().is_ok());
+        assert!(config(0, 720, None).check().is_err());
+        assert!(config(1280, 0, None).check().is_err());
+        // So wide a crop that, shrunk to 1280, no row is left
+        assert!(config(1280, 720, Some((10_000, 1, 0, 0))).check().is_err());
+    }
 }

@@ -260,7 +260,8 @@ fn point_at_runtime(device: Option<Device>) {
         Some(Device::Cuda) => Engine::Cuda,
         Some(Device::Cpu) => Engine::Cpu,
         Some(Device::OpenVinoGpu | Device::OpenVinoCpu | Device::OpenVinoNpu) => Engine::IntelGpu,
-        Some(Device::MiGraphX) => Engine::Auto,
+        // None of the bundled runtimes has MIGraphX, so the system's is left to load. [Claude Sonnet 5.5, 2026-12-10]
+        Some(Device::MiGraphX) => return,
     };
     if let Some(beside) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.to_path_buf())) {
         settings::point_at(engine, &beside);
@@ -497,9 +498,11 @@ fn default_migraphx_cache() {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     let dir = base.join("cubevision-migraphx");
-    if std::fs::create_dir_all(&dir).is_ok() {
+    // A failure is said, not hidden: without the folder MIGraphX fails later with no clue why. [Claude Sonnet 5.5, 2026-12-10]
+    match std::fs::create_dir_all(&dir) {
         // SAFETY: called first thing in main, while the program has a single thread
-        unsafe { std::env::set_var("ORT_MIGRAPHX_MODEL_CACHE_PATH", &dir) };
+        Ok(()) => unsafe { std::env::set_var("ORT_MIGRAPHX_MODEL_CACHE_PATH", &dir) },
+        Err(e) => eprintln!("note: cannot create {} ({e}): MIGraphX will not be able to save its compiled models", dir.display()),
     }
 }
 
