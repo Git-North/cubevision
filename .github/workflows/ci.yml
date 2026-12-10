@@ -11,29 +11,99 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # macOS added: the port has to keep all three systems building. [Claude Sonnet 5.5, 2026-12-10]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # The official Windows installer and its published checksum. [Claude Sonnet 5.5, 2026-12-10]
+      GSTREAMER_VERSION: "1.28.9"
+      GSTREAMER_SHA256: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92.0
         with:
           components: clippy, rustfmt
+      # The prototype has its own target folder, cached too. [Claude Sonnet 5.5, 2026-12-10]
       - uses: Swatinem/rust-cache@v2
-      - name: ffmpeg (Linux)
+        with:
+          workspaces: |
+            .
+            spikes/gst-media
+      # ffmpeg is what the app reads video with today; GStreamer (with its development files) is what the
+      # prototype uses. Each system installs both its own way. [Claude Sonnet 5.5, 2026-12-10]
+      - name: ffmpeg and GStreamer (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      - name: ffmpeg and GStreamer (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg gstreamer pkgconf
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      # Cached because it is 500 MB, and freedesktop.org is reported to refuse some downloads from CI.
+      # [Claude Sonnet 5.5, 2026-12-10]
+      - name: GStreamer installer, cached (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gstreamer-installer.exe
+          key: gstreamer-msvc-x86_64-${{ env.GSTREAMER_SHA256 }}
+      # What: installs GStreamer with its headers and tells the build where it is. /TYPE=devel takes every
+      # runtime part plus the development files. The checksum is checked whether the file was cached or not.
+      # [Claude Sonnet 5.5, 2026-12-10]
+      - name: GStreamer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "gstreamer-installer.exe"
+          if (-not (Test-Path $installer)) {
+            $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GSTREAMER_VERSION/msvc/gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+            curl.exe --fail --location --retry 3 --output $installer $url
+            if ($LASTEXITCODE -ne 0) { throw "the GStreamer installer could not be downloaded" }
+          }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:GSTREAMER_SHA256) { throw "the GStreamer installer's checksum is $hash, not the published one" }
+          $root = "C:\gstreamer\1.0\msvc_x86_64"
+          $p = Start-Process ".\$installer" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS", "/TYPE=devel", "/DIR=$root"
+          if ($p.ExitCode -ne 0) { throw "the GStreamer installer failed with code $($p.ExitCode)" }
+          if (-not (Test-Path "$root\lib\pkgconfig\gstreamer-1.0.pc")) { throw "GStreamer was installed without its development files" }
+          $pkgconfig = "$root\bin\pkg-config.exe"
+          if (-not (Test-Path $pkgconfig)) {
+            choco install pkgconfiglite -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "pkg-config could not be installed" }
+            $pkgconfig = "$env:ChocolateyInstall\bin\pkg-config.exe"
+          }
+          "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PKG_CONFIG=$pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path spikes/gst-media/Cargo.toml --check
       - name: Lint
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path spikes/gst-media/Cargo.toml --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --release
+      # What: builds the prototype and has it decode a two-second HEVC file. Why: compiling does not show that
+      # this system's GStreamer can play a phone's format. [Claude Sonnet 5.5, 2026-12-10]
+      - name: GStreamer prototype plays a video
+        shell: bash
+        working-directory: spikes/gst-media
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          ffmpeg -v error -y -f lavfi -i testsrc2=duration=2:size=1280x720:rate=30 -c:v libx265 -pix_fmt yuv420p -tag:v hvc1 test.mp4
+          cargo run --release --locked -- video test.mp4 | tee played.txt
+          grep -q "video: 60 frames of 1280x720 RGBA" played.txt
 
   training:
     runs-on: ubuntu-latest
