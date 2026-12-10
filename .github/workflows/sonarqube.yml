@@ -42,9 +42,9 @@ jobs:
           # The whole history, so SonarQube can tell which code is new
           fetch-depth: 0
           persist-credentials: false
+      # This commit of the action installs 1.92.0 and takes no version input. [Claude Sonnet 5.5, 2026-12-10]
       - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92.0
         with:
-          toolchain: 1.92.0
           components: clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
@@ -54,11 +54,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       # Without coverage SonarQube counts every new line as untested.
       # One decoder thread: instrumented threads fight over the same counters, and one test took 132 s in
-      # parallel against 44 s on one thread (9.7 s uninstrumented). [Claude Sonnet 5.5, 2026-12-10]
+      # parallel against 44 s on one thread (9.7 s uninstrumented).
+      # a_long_video_decodes is left out here only: it asserts it finishes within 180 s, and instrumented it takes
+      # about 10 minutes. The CI workflow still runs it. [Claude Sonnet 5.5, 2026-12-10]
       - name: Tests with coverage
         env:
           RAYON_NUM_THREADS: "1"
-        run: cargo llvm-cov --workspace --release --lcov --output-path lcov.info
+        run: cargo llvm-cov --workspace --release --lcov --output-path lcov.info -- --skip a_long_video_decodes
       # SonarQube does not run Clippy itself: it reads this report. [Claude Sonnet 5.5, 2026-12-10]
       - name: Clippy report
         run: cargo clippy --workspace --all-targets --message-format=json > clippy-report.json
