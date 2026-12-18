@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 pub enum Engine {
     /// The first device that works
     Auto,
+    CoreMl,
     DirectMl,
     IntelGpu,
     IntelCpu,
@@ -21,12 +22,14 @@ pub enum Engine {
 }
 
 impl Engine {
-    pub const ALL: [Engine; 6] = [Engine::Auto, Engine::DirectMl, Engine::IntelGpu, Engine::IntelCpu, Engine::Cuda, Engine::Cpu];
+    pub const ALL: [Engine; 7] =
+        [Engine::Auto, Engine::CoreMl, Engine::DirectMl, Engine::IntelGpu, Engine::IntelCpu, Engine::Cuda, Engine::Cpu];
 
     /// Its name in the settings' file
     pub fn key(self) -> &'static str {
         match self {
             Engine::Auto => "auto",
+            Engine::CoreMl => "coreml",
             Engine::DirectMl => "directml",
             Engine::IntelGpu => "openvino-gpu",
             Engine::IntelCpu => "openvino-cpu",
@@ -43,6 +46,7 @@ impl Engine {
     pub fn label(self) -> &'static str {
         match self {
             Engine::Auto => "Automatic",
+            Engine::CoreMl => "Apple graphics and Neural Engine (Core ML)",
             Engine::DirectMl => "Graphics card (DirectML)",
             Engine::IntelGpu => "Intel graphics (OpenVINO)",
             Engine::IntelCpu => "Processor (OpenVINO)",
@@ -55,6 +59,7 @@ impl Engine {
     pub fn device(self) -> Option<Device> {
         match self {
             Engine::Auto => None,
+            Engine::CoreMl => Some(Device::CoreMl),
             Engine::DirectMl => Some(Device::DirectMl),
             Engine::IntelGpu => Some(Device::OpenVinoGpu),
             Engine::IntelCpu => Some(Device::OpenVinoCpu),
