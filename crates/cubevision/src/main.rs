@@ -100,7 +100,7 @@ struct Shared {
     screenshot: Option<PathBuf>,
     #[arg(long, default_value_t = 6.0, hide = true)]
     after: f64,
-    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx (default: the first that works)
+    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx, coreml, coreml-gpu, coreml-ane (default: the first that works)
     #[arg(long)]
     device: Option<Device>,
     /// The folder of the models (default: `models` next to the program)

@@ -62,7 +62,7 @@ fn a_build_from_the_sources_offers_what_the_system_may_have() {
     assert!(engines(&beside, "windows").contains(&Engine::DirectMl));
     assert!(!engines(&beside, "linux").contains(&Engine::DirectMl));
     // Each system is offered the vendors the table has for it: the Mac none of the PC's, the processor everywhere
-    assert_eq!(engines(&beside, "macos"), [Engine::Auto, Engine::Cpu]);
+    assert_eq!(engines(&beside, "macos"), [Engine::Auto, Engine::CoreMl, Engine::Cpu]);
     assert_eq!(engines(&beside, "linux"), [Engine::Auto, Engine::IntelGpu, Engine::IntelCpu, Engine::Cuda, Engine::Cpu]);
     assert_eq!(library(Engine::Auto, &beside), None);
 }

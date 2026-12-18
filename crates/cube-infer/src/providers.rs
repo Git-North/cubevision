@@ -38,7 +38,20 @@ pub struct Provider {
 }
 
 /// In the order the automatic choice tries them: the processor last, always. [Claude Sonnet 5.5, 2026-12-18]
-pub static PROVIDERS: [Provider; 5] = [
+pub static PROVIDERS: [Provider; 6] = [
+    Provider {
+        vendor: "Apple Core ML",
+        devices: &[(Device::CoreMl, "coreml"), (Device::CoreMlGpu, "coreml-gpu"), (Device::CoreMlNeuralEngine, "coreml-ane")],
+        auto: Device::CoreMl,
+        systems: &["macos"],
+        // Core ML computes in fp16 on the GPU and the Neural Engine by itself from the fp32 model, as OpenVINO does
+        fp16: false,
+        batches: true,
+        // No released zip carries it: the system's ONNX Runtime has the provider (Homebrew's does)
+        bundles: &[],
+        build: coreml,
+        prepare: None,
+    },
     Provider {
         vendor: "NVIDIA CUDA",
         devices: &[(Device::Cuda, "cuda")],
@@ -164,6 +177,20 @@ fn openvino(device: Device) -> Option<ExecutionProviderDispatch> {
     Some(openvino.build().error_on_failure())
 }
 
+/// Core ML on the compute units the device names, in the "NeuralNetwork" model format (`ort`'s default). Why that
+/// format: tried on a Mac with Homebrew's ONNX Runtime 1.32, the newer "MLProgram" format fails to build the
+/// reader's execution plan (error -14) on every compute unit, the older one loads and runs. Why no benchmark
+/// against the processor: the user chose hardware acceleration whenever it is there; the processor stays a
+/// choice in the settings. [Claude Sonnet 5.5, 2026-12-18]
+fn coreml(device: Device) -> Option<ExecutionProviderDispatch> {
+    let units = match device {
+        Device::CoreMlGpu => ep::coreml::ComputeUnits::CPUAndGPU,
+        Device::CoreMlNeuralEngine => ep::coreml::ComputeUnits::CPUAndNeuralEngine,
+        _ => ep::coreml::ComputeUnits::All,
+    };
+    Some(ep::CoreML::default().with_compute_units(units).build().error_on_failure())
+}
+
 /// What: the folder of MIGraphX's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary folder.
 /// Why: split out of `default_migraphx_cache` so it is tried without setting the environment.
 /// [Claude Sonnet 5.5, 2026-12-18]
@@ -214,7 +241,7 @@ mod tests {
         use Device::*;
         assert_eq!(auto_for("windows"), [Cuda, DirectMl, OpenVinoGpu, Cpu]);
         assert_eq!(auto_for("linux"), [Cuda, MiGraphX, OpenVinoGpu, Cpu]);
-        assert_eq!(auto_for("macos"), [Cpu]);
+        assert_eq!(auto_for("macos"), [CoreMl, Cpu]);
         assert_eq!(auto().last(), Some(&Cpu));
     }
 
@@ -230,6 +257,9 @@ mod tests {
             (Device::OpenVinoCpu, false, true),
             (Device::OpenVinoGpu, false, true),
             (Device::OpenVinoNpu, false, true),
+            (Device::CoreMl, false, true),
+            (Device::CoreMlGpu, false, true),
+            (Device::CoreMlNeuralEngine, false, true),
             (Device::Cpu, false, true),
         ] {
             assert_eq!((device.provider().fp16, device.provider().batches), (fp16, batches), "{device:?}");
@@ -240,7 +270,7 @@ mod tests {
     /// row owns. [Claude Sonnet 5.5, 2026-12-18]
     #[test]
     fn bundled_runtimes_are_the_rows_that_have_one() {
-        assert!(Device::MiGraphX.provider().bundles.is_empty());
+        assert!(Device::MiGraphX.provider().bundles.is_empty() && Device::CoreMl.provider().bundles.is_empty());
         for folder in AUTO_BUNDLES {
             assert!(PROVIDERS.iter().any(|row| row.bundles.contains(&folder)), "{folder}");
         }

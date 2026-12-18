@@ -17,6 +17,11 @@ pub enum Device {
     OpenVinoNpu,
     /// AMD's MIGraphX on a ROCm GPU (Linux)
     MiGraphX,
+    /// Apple's Core ML on a Mac: the processor, the GPU and the Neural Engine as it sees fit, the GPU with the
+    /// processor, or the Neural Engine with the processor
+    CoreMl,
+    CoreMlGpu,
+    CoreMlNeuralEngine,
 }
 
 /// What: every device and its name, in the table's order. Why: the names live in `providers.rs` with the rest of
