@@ -64,3 +64,40 @@ pub enum Precision {
     Fp16,
     Fp32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if a device's name does not parse back to it, or a name `--device` lists is refused (MIGraphX
+    /// included). [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn every_device_name_parses_back() {
+        for (device, name) in DEVICES {
+            assert_eq!(device.name(), name);
+            assert_eq!(name.parse::<Device>().unwrap(), device);
+            assert!(Device::names().contains(name));
+        }
+        assert_eq!("migraphx".parse::<Device>().unwrap(), Device::MiGraphX);
+        let unknown = "tpu".parse::<Device>().unwrap_err().to_string();
+        assert!(unknown.contains("unknown device") && unknown.contains("migraphx"), "{unknown}");
+    }
+
+    /// Breaks if the automatic order changes unseen: MIGraphX after CUDA and DirectML, before OpenVINO, the
+    /// processor last, and each device once. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn the_automatic_order_ends_on_the_processor() {
+        assert_eq!(AUTO, [Device::Cuda, Device::DirectMl, Device::MiGraphX, Device::OpenVinoGpu, Device::Cpu]);
+        assert!(AUTO.iter().enumerate().all(|(i, d)| !AUTO[..i].contains(d)));
+    }
+
+    /// Breaks if MIGraphX is given fp16 weights: it converts the fp32 model itself, and the fp16 files would not
+    /// load. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn only_cuda_and_directml_take_fp16_weights() {
+        for (device, _) in DEVICES {
+            let wanted = if matches!(device, Device::Cuda | Device::DirectMl) { Precision::Fp16 } else { Precision::Fp32 };
+            assert_eq!(device.precision(), wanted, "{device:?}");
+        }
+    }
+}

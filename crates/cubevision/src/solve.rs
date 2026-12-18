@@ -66,6 +66,13 @@ pub struct Solve {
     pub decode_seconds: f64,
 }
 
+/// What: whether the video is read in batches: when the detector looks at every frame, and not on MIGraphX. Why:
+/// MIGraphX caches one compiled model per file, whatever its batch size, so a batch session would load the
+/// single-image program; frame by frame is fast enough on a GPU anyway. [Claude Sonnet 5.5, 2026-12-18]
+fn reads_in_batches(detect_every: Option<u32>, device: Device) -> bool {
+    detect_every.is_none() && device != Device::MiGraphX
+}
+
 /// Reads the video and finds its moves. `progress` is told how far the work is, a few times a second while
 /// frames are read; false from it stops the reading (None is returned).
 pub fn solve(
@@ -80,9 +87,7 @@ pub fn solve(
         return Ok(None);
     }
     let mut models = Models::load(models, device)?;
-    // MIGraphX caches one compiled model per file, whatever its batch size: a batch session would load the
-    // single-image program. Frame by frame is fast enough on a GPU anyway.
-    let batches = request.detect_every.is_none() && models.device != Device::MiGraphX;
+    let batches = reads_in_batches(request.detect_every, models.device);
     if batches {
         models.warm(BATCH)?;
     }
@@ -155,4 +160,19 @@ pub fn solve(
         read_seconds,
         decode_seconds,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if MIGraphX is read in batches (it would load the wrong compiled program), or any other device stops
+    /// being, or a detector that skips frames is. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn migraphx_reads_frame_by_frame() {
+        assert!(!reads_in_batches(None, Device::MiGraphX));
+        assert!(reads_in_batches(None, Device::Cuda));
+        assert!(reads_in_batches(None, Device::Cpu));
+        assert!(!reads_in_batches(Some(2), Device::Cpu));
+    }
 }

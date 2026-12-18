@@ -177,6 +177,12 @@ fn environment() -> Result<&'static Environment> {
     Ok(ENV.get_or_init(|| env))
 }
 
+/// What: whether MIGraphX runs the fp32 model in fp16 itself: only when CUBE_MIGRAPHX_FP16 is "1". Why: split out
+/// of `provider` so it is tried without setting the environment. [Claude Sonnet 5.5, 2026-12-18]
+fn migraphx_fp16(setting: Option<&str>) -> bool {
+    setting == Some("1")
+}
+
 fn provider(device: Device) -> Option<ExecutionProviderDispatch> {
     match device {
         Device::Cpu => None,
@@ -192,8 +198,7 @@ fn provider(device: Device) -> Option<ExecutionProviderDispatch> {
             Some(openvino.build().error_on_failure())
         }
         Device::MiGraphX => {
-            // CUBE_MIGRAPHX_FP16=1 lets MIGraphX run the fp32 model in fp16 itself
-            let fp16 = std::env::var("CUBE_MIGRAPHX_FP16").is_ok_and(|v| v == "1");
+            let fp16 = migraphx_fp16(std::env::var("CUBE_MIGRAPHX_FP16").ok().as_deref());
             Some(ep::MIGraphX::default().with_fp16(fp16).build().error_on_failure())
         }
     }
@@ -480,6 +485,20 @@ impl Models {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Breaks if MIGraphX's fp16 is switched on by anything but "1", or the processor gets a provider (it must
+    /// run without one) or another device gets none. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn a_provider_is_picked_for_each_device_but_the_processor() {
+        assert!(migraphx_fp16(Some("1")));
+        for setting in [None, Some("0"), Some(""), Some("true")] {
+            assert!(!migraphx_fp16(setting), "{setting:?}");
+        }
+        assert!(provider(Device::Cpu).is_none());
+        for device in [Device::Cuda, Device::DirectMl, Device::OpenVinoCpu, Device::OpenVinoGpu, Device::OpenVinoNpu, Device::MiGraphX] {
+            assert!(provider(device).is_some(), "{device:?}");
+        }
+    }
 
     #[test]
     fn a_long_error_is_shown_by_its_end() {
