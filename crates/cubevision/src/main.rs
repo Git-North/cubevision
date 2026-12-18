@@ -58,6 +58,39 @@ enum Command {
     Bench(BenchArgs),
     /// Scores a video's reconstruction against the truth of a synthetic solve
     Eval(EvalArgs),
+    /// A localhost API for a timer: the camera read during each solve, its moves and CFOP splits answered
+    Serve(ServeArgs),
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// The port, on 127.0.0.1
+    #[arg(long, default_value_t = 4731)]
+    port: u16,
+    /// A page that may drive it (its origin, as http://localhost:4730); several may be named, "*" for any
+    #[arg(long = "allow-origin", default_values_t = ["http://localhost:4730".to_string(), "http://localhost:5173".to_string()])]
+    origins: Vec<String>,
+    /// Which camera: /dev/video<N>
+    #[arg(long, default_value_t = 0)]
+    camera: u32,
+    /// The size and rate asked of the camera
+    #[arg(long, default_value_t = 1920)]
+    width: u32,
+    #[arg(long, default_value_t = 1080)]
+    height: u32,
+    #[arg(long, default_value_t = 30)]
+    fps: u32,
+    /// The part of the frame read, W:H:X:Y (default: all of it, scaled to 1280 wide)
+    #[arg(long)]
+    crop: Option<String>,
+    /// Camera controls set with v4l2-ctl before it opens, as name=value,name=value
+    #[arg(long)]
+    controls: Option<String>,
+    /// A video played at its own pace in place of the camera, to try it without one
+    #[arg(long, value_name = "VIDEO")]
+    source: Option<PathBuf>,
+    #[command(flatten)]
+    shared: Shared,
 }
 
 #[derive(clap::Args, Default)]
@@ -67,7 +100,7 @@ struct Shared {
     screenshot: Option<PathBuf>,
     #[arg(long, default_value_t = 6.0, hide = true)]
     after: f64,
-    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu (default: the first that works)
+    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx (default: the first that works)
     #[arg(long)]
     device: Option<Device>,
     /// The folder of the models (default: `models` next to the program)
@@ -215,19 +248,26 @@ fn models_dir(named: &Option<PathBuf>) -> Result<PathBuf> {
     beside.context("the models' folder is not known: name it with --models")
 }
 
+/// What: the bundled runtime that runs this device (None: none does, the system's is left to load). Why: none of the
+/// bundled runtimes has MIGraphX; split out of `point_at_runtime` so it is tried alone. [Claude Sonnet 5.5, 2026-12-18]
+fn engine_of(device: Option<Device>) -> Option<Engine> {
+    Some(match device {
+        None => Engine::Auto,
+        Some(Device::DirectMl) => Engine::DirectMl,
+        Some(Device::Cuda) => Engine::Cuda,
+        Some(Device::Cpu) => Engine::Cpu,
+        Some(Device::OpenVinoGpu | Device::OpenVinoCpu | Device::OpenVinoNpu) => Engine::IntelGpu,
+        Some(Device::MiGraphX) => return None,
+    })
+}
+
 /// The ONNX Runtime of the program's own `runtime` folder that runs this device, unless one is named already
 /// (`ORT_DYLIB_PATH`): a command needs no script to set it
 fn point_at_runtime(device: Option<Device>) {
     if std::env::var_os("ORT_DYLIB_PATH").is_some_and(|path| !path.is_empty()) {
         return;
     }
-    let engine = match device {
-        None => Engine::Auto,
-        Some(Device::DirectMl) => Engine::DirectMl,
-        Some(Device::Cuda) => Engine::Cuda,
-        Some(Device::Cpu) => Engine::Cpu,
-        Some(Device::OpenVinoGpu | Device::OpenVinoCpu | Device::OpenVinoNpu) => Engine::IntelGpu,
-    };
+    let Some(engine) = engine_of(device) else { return };
     if let Some(beside) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.to_path_buf())) {
         settings::point_at(engine, &beside);
     }
@@ -409,6 +449,20 @@ fn run() -> Result<bool> {
             let truth = args.truth.clone().unwrap_or_else(|| args.video.with_extension("truth.json"));
             cubevision::tools::eval(&args.video, &truth, &args.ffmpeg, load(&args.shared)?)
         }
+        Some(Command::Serve(args)) => {
+            let camera = cubevision::serve::CameraConfig {
+                index: args.camera,
+                width: args.width,
+                height: args.height,
+                fps: args.fps,
+                crop: args.crop.as_deref().map(cubevision::serve::parse_crop).transpose()?,
+                controls: args.controls.clone(),
+                source: args.source.clone(),
+            };
+            let options = cubevision::serve::ServeOptions { port: args.port, origins: args.origins.clone(), camera };
+            cubevision::serve::serve(load(&args.shared)?, options)?;
+            Ok(true)
+        }
         Some(Command::Check(args)) => {
             point_at_runtime(args.shared.device);
             let models = cubevision::check::models(&models_dir(&args.shared.models)?, args.shared.device, args.seconds)?;
@@ -438,7 +492,31 @@ fn run() -> Result<bool> {
     }
 }
 
+/// What: the folder of MIGraphX's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary folder.
+/// Why: split out of `default_migraphx_cache` so it is tried without setting the environment.
+/// [Claude Sonnet 5.5, 2026-12-18]
+fn migraphx_cache_dir(xdg_cache_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
+    let base = xdg_cache_home.map(PathBuf::from).or_else(|| home.map(|home| PathBuf::from(home).join(".cache"))).unwrap_or(temp);
+    base.join("cubevision-migraphx")
+}
+
+/// MIGraphX compiles the models for minutes and saves them to this folder; ONNX Runtime 1.29 writes them to "/"
+/// when none is named. Set before any thread starts, as the environment must be.
+fn default_migraphx_cache() {
+    if std::env::var_os("ORT_MIGRAPHX_MODEL_CACHE_PATH").is_some() {
+        return;
+    }
+    let dir = migraphx_cache_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
+    // A failure is said, not hidden: without the folder MIGraphX fails later with no clue why. [Claude Sonnet 5.5, 2026-12-10]
+    match std::fs::create_dir_all(&dir) {
+        // SAFETY: called first thing in main, while the program has a single thread
+        Ok(()) => unsafe { std::env::set_var("ORT_MIGRAPHX_MODEL_CACHE_PATH", &dir) },
+        Err(e) => eprintln!("note: cannot create {} ({e}): MIGraphX will not be able to save its compiled models", dir.display()),
+    }
+}
+
 fn main() -> ExitCode {
+    default_migraphx_cache();
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         // Read, but not to a solved cube (2 is the command line's own, for a usage error)
@@ -447,5 +525,32 @@ fn main() -> ExitCode {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if MIGraphX is given a bundled runtime (none has it), or another device loses its own.
+    /// [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn migraphx_uses_the_systems_runtime() {
+        assert_eq!(engine_of(Some(Device::MiGraphX)), None);
+        assert_eq!(engine_of(None), Some(Engine::Auto));
+        assert_eq!(engine_of(Some(Device::Cpu)), Some(Engine::Cpu));
+        assert_eq!(engine_of(Some(Device::Cuda)), Some(Engine::Cuda));
+        assert_eq!(engine_of(Some(Device::DirectMl)), Some(Engine::DirectMl));
+        assert_eq!(engine_of(Some(Device::OpenVinoNpu)), Some(Engine::IntelGpu));
+    }
+
+    /// Breaks if MIGraphX's compiled models go to "/" (where ONNX Runtime puts them with no folder named) instead
+    /// of the cache folder, whichever of the variables is set. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn migraphx_caches_under_the_users_cache_folder() {
+        let (xdg, home) = (Some("/x".into()), Some("/home/u".into()));
+        assert_eq!(migraphx_cache_dir(xdg.clone(), home.clone(), "/tmp".into()), PathBuf::from("/x").join("cubevision-migraphx"));
+        assert_eq!(migraphx_cache_dir(None, home, "/tmp".into()), PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx"));
+        assert_eq!(migraphx_cache_dir(None, None, "/tmp".into()), PathBuf::from("/tmp").join("cubevision-migraphx"));
     }
 }

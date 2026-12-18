@@ -1,0 +1,80 @@
+# What: static analysis with SonarQube Cloud, with the tests' coverage and Clippy's warnings imported.
+# What it analyzes and where the reports are is in sonar-project.properties.
+# Why this way: free for public repositories, and "secretless" analysis needs no token stored in GitHub: the job
+# shows GitHub's identity token and gets a SonarQube token that lasts 30 minutes.
+# Needed once, in SonarQube Cloud: the repository imported as a project, its Automatic Analysis turned off, and
+# the organization's "Enable secretless analysis for GitHub Actions" on. Until then this job fails.
+# [Claude Sonnet 5.5, 2026-12-10]
+name: SonarQube
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+concurrency:
+  group: sonarqube-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      # For the identity token that secretless analysis exchanges for a SonarQube token
+      id-token: write
+    steps:
+      # Fails instead of skipping, so the check is never green without an analysis. [Claude Sonnet 5.5, 2026-12-10]
+      - name: Refuse pull requests from other repositories
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::GitHub gives pull requests from other repositories no identity token, so SonarQube cannot analyze them."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so SonarQube can tell which code is new
+          fetch-depth: 0
+          persist-credentials: false
+      # This commit of the action installs 1.92.0 and takes no version input. [Claude Sonnet 5.5, 2026-12-10]
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92.0
+        with:
+          components: clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-llvm-cov
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # Without coverage SonarQube counts every new line as untested.
+      # One decoder thread: instrumented threads fight over the same counters, and one test took 132 s in
+      # parallel against 44 s on one thread (9.7 s uninstrumented).
+      # a_long_video_decodes is left out here only: it asserts it finishes within 180 s, and instrumented it takes
+      # about 10 minutes. The CI workflow still runs it. [Claude Sonnet 5.5, 2026-12-10]
+      - name: Tests with coverage
+        env:
+          RAYON_NUM_THREADS: "1"
+        run: cargo llvm-cov --workspace --release --lcov --output-path lcov.info -- --skip a_long_video_decodes
+      # SonarQube does not run Clippy itself: it reads this report. [Claude Sonnet 5.5, 2026-12-10]
+      - name: Clippy report
+        run: cargo clippy --workspace --all-targets --message-format=json > clippy-report.json
+      # Right before the scan, because the token it gives lasts 30 minutes
+      - name: SonarQube Cloud sign-in
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2
+      # On a pull request the step waits for the quality gate and fails with it. [Claude Sonnet 5.5, 2026-12-10]
+      - name: SonarQube Cloud scan
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
+        with:
+          args: >
+            -Dsonar.organization=${{ steps.auth.outputs.organization }}
+            -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
+            ${{ github.event_name == 'pull_request' && '-Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=600' || '' }}

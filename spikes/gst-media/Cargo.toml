@@ -1,0 +1,21 @@
+# What: a prototype that tries GStreamer for cameras and video files. Why: step 3 of the cross-platform port
+# wants this proven before cube-capture is rewritten; it is outside the workspace so the app is untouched.
+# [Claude Sonnet 5.5, 2026-12-10]
+[package]
+name = "gst-media"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+
+# `gst::macos_main` is only offered from GStreamer 1.22 on; asked for here so other systems need no minimum.
+# [Claude Sonnet 5.5, 2026-12-10]
+[target.'cfg(target_os = "macos")'.dependencies]
+gstreamer = { version = "0.25", features = ["v1_22"] }
