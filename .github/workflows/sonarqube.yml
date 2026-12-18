@@ -50,8 +50,10 @@ jobs:
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-llvm-cov
-      - name: ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # mesa-vulkan-drivers: software Vulkan, so cube-view's off-screen wgpu tests run here and count as coverage
+      # (with no adapter they skip themselves). [Claude Sonnet 5.5, 2026-12-18]
+      - name: ffmpeg and software Vulkan
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg mesa-vulkan-drivers
       # Without coverage SonarQube counts every new line as untested.
       # One decoder thread: instrumented threads fight over the same counters, and one test took 132 s in
       # parallel against 44 s on one thread (9.7 s uninstrumented).
