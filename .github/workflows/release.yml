@@ -135,25 +135,49 @@ jobs:
             cubevision-windows-x64.zip cubevision-windows-x64.zip.sha256
 
   # What: when the user publishes the release, sets the formula's tag and sha256 in the tap (bin/update-cask). Why on
-  # `published` and not on the tag: the formula should change only when the release is out. It needs a repository
-  # secret TAP_TOKEN (contents write on Git-North/homebrew-lavabo only); without it this warns and does nothing, as
-  # the tap's other projects do. Scoop's bucket updates itself from the release through its autoupdate block.
+  # `published` and not on the tag: the formula should change only when the release is out. The token is an hour-long one
+  # from the tap's GitHub App (variable TAP_APP_CLIENT_ID, secret TAP_APP_PRIVATE_KEY), limited to
+  # Git-North/homebrew-lavabo's contents, as in Millennium's workflow; without the app this only warns, so a missing app
+  # never blocks a release. Scoop's bucket updates itself from the release through its autoupdate block.
   # [Claude Sonnet 5.5, 2026-12-18]
   tap:
-    if: github.event_name == 'release' && !github.event.release.prerelease
+    if: github.event_name == 'release' && !github.event.release.prerelease && github.repository == 'Git-North/cubevision'
     runs-on: ubuntu-latest
     steps:
-      - name: Bump the formula
+      - name: Get a token for the Homebrew tap
+        id: tap-token
+        if: vars.TAP_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: Git-North
+          repositories: homebrew-lavabo
+          permission-contents: write
+      # Only the real repo updates the shared tap (a fork's tag archive has another checksum), and only for the newest
+      # release, so republishing an old one cannot put an older version back over a newer one; the tap checkout, whose
+      # .git/config holds the token, is removed when the step ends. [Claude Sonnet 5.5, 2026-12-18]
+      - name: Update the Homebrew tap
+        shell: bash
         env:
-          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAP_TOKEN: ${{ steps.tap-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           if [ -z "$TAP_TOKEN" ]; then
-            echo "::warning::TAP_TOKEN is not set: the Homebrew tap is not updated"
+            echo "::warning::the tap GitHub App is not set up (TAP_APP_CLIENT_ID, TAP_APP_PRIVATE_KEY), so the tap is not updated"
             exit 0
           fi
-          curl -fsSL --retry 3 -o source.tar.gz "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
-          sha="$(sha256sum source.tar.gz | cut -d' ' -f1)"
-          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Git-North/homebrew-lavabo.git" tap
-          tap/bin/update-cask cubevision "${TAG#v}" "$sha"
+          newest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [ "$newest" != "$TAG" ]; then
+            echo "::warning::${TAG} is not the newest release (${newest}), so the tap is left alone"
+            exit 0
+          fi
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/source.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          sha="$(sha256sum "${RUNNER_TEMP}/source.tar.gz" | cut -d' ' -f1)"
+          tap="${RUNNER_TEMP}/homebrew-lavabo"
+          rm -rf "$tap"
+          trap 'rm -rf "$tap"' EXIT
+          git clone -q --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Git-North/homebrew-lavabo.git" "$tap"
+          "$tap/bin/update-cask" cubevision "${TAG#v}" "$sha"

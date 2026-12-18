@@ -55,7 +55,7 @@ their DLLs together), the layout `settings.rs` expects.
 - on a pushed `v*` tag it builds that zip (and its `.sha256`) on Windows and drafts a GitHub release with them;
 - **on a `workflow_dispatch` it builds the zip only and keeps it as a run artifact**, a dry run without a tag;
 - when the release is published it sets the formula's tag and sha256 in the tap with the tap's `bin/update-cask`,
-  if the repository secret `TAP_TOKEN` (contents write on `homebrew-lavabo`) exists, and warns and skips otherwise.
+  with a token from the tap's GitHub App (variable `TAP_APP_CLIENT_ID`, secret `TAP_APP_PRIVATE_KEY`, to be added to this repository by the user), only for the newest release, and warns and skips otherwise.
 
 It never creates a tag. Linted with `actionlint`; **not run**, so the ONNX Runtime wheels' DLL layout and the zip are
 untested. It builds the app, so it needs the GStreamer media PR to have landed before a real release.
