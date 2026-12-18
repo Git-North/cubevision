@@ -4,10 +4,11 @@
 
 use std::path::PathBuf;
 
-use cube_infer::device::{AUTO, Device, Precision};
+use cube_infer::device::{Device, Precision};
 use cube_infer::follow::{Detector, Look};
 use cube_infer::models::{BATCH, Models, metadata};
 use cube_infer::output::Reader;
+use cube_infer::providers::auto;
 use cube_infer::{BoxF, Frame};
 
 #[test]
@@ -17,7 +18,7 @@ fn every_device_is_named_as_it_is_asked_for() {
     }
     let error = "openvino".parse::<Device>().unwrap_err().to_string();
     assert!(error.contains("openvino-gpu") && error.contains("cuda"), "the devices are listed: {error}");
-    assert_eq!(AUTO.last(), Some(&Device::Cpu), "the processor is tried last");
+    assert_eq!(auto().last(), Some(&Device::Cpu), "the processor is tried last");
 }
 
 #[test]
@@ -230,7 +231,7 @@ fn an_unavailable_device_is_an_error() {
 #[ignore = "needs CUBE_MODELS and ORT_DYLIB_PATH"]
 fn auto_picks_a_device() {
     let models = Models::load(&models_dir(), None).unwrap();
-    assert!(AUTO.contains(&models.device));
+    assert!(auto().contains(&models.device));
     // On the processor only after the others failed, and it says so
     assert_eq!(models.fallback.is_some(), models.device == Device::Cpu);
 }

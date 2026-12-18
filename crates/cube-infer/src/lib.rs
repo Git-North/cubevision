@@ -6,6 +6,7 @@ pub mod follow;
 pub mod geometry;
 pub mod models;
 pub mod output;
+pub mod providers;
 
 pub use cube_decode::motion::Frame;
 pub use geometry::{BoxF, FrameError, Letterbox};
