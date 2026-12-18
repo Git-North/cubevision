@@ -6,7 +6,7 @@ builds is `packaging/nix/package.nix`.
 | System | Package | Status |
 |---|---|---|
 | Linux, macOS | Nix flake (`flake.nix`, `nix/package.nix`), built from source | written; built and checked on macOS |
-| macOS (and Linuxbrew) | Homebrew formula, in the user's own tap (not in this repo; the tap session has it on a branch) | requirements sent to the tap's session |
+| macOS (and Linuxbrew) | Homebrew formula, in the user's tap `Git-North/homebrew-lavabo` (not in this repo) | `brew install --HEAD git-north/lavabo/cubevision` until the first tag; written by the tap session |
 | Windows | Scoop bucket | postponed by the user, 2026-12-18 |
 | Windows | winget `gstreamerproject.gstreamer` | the in-app fallback in `needs.rs`: the media session's job |
 
