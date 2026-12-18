@@ -1,32 +1,33 @@
-//! Frames out of a video file: ffprobe for its size, rate and rotation, ffmpeg piping raw RGBA and telling when
-//! each frame is shown. Needs ffmpeg 5.1 or later, with its ffprobe next to it.
+//! Frames out of a video file through GStreamer: `Discoverer` for its size, rate, rotation and codec, then
+//! `uridecodebin` (the system's best decoder, hardware where there is one) into an RGBA appsink, each frame with
+//! the time it is shown. Replaces the ffprobe and ffmpeg of the first version. [Claude Sonnet 5.5, 2026-12-18]
 
-use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use gstreamer as gst;
+use gstreamer_app as gst_app;
+use gstreamer_pbutils as pbutils;
+use gstreamer_pbutils::prelude::*;
 
 use crate::Image;
+use crate::media::{self, Shape, Stopped};
 
 /// How a video is read
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoOptions {
-    /// The ffmpeg to run: a name looked up in the PATH, or a path; ffprobe is taken next to it
-    pub ffmpeg: String,
     /// Wider videos are shrunk to this width, as ChronoCube reads them (1280); None: as filmed
     pub max_width: Option<u32>,
     /// Where to start in the video, seconds: the frames before are left out, the times stay the video's
     pub start: f64,
+    /// Frames are given at the pace of the video, as a camera would: for a stand-in of one
+    pub realtime: bool,
 }
 
 impl Default for VideoOptions {
     fn default() -> Self {
-        VideoOptions { ffmpeg: "ffmpeg".into(), max_width: Some(1280), start: 0.0 }
+        VideoOptions { max_width: Some(1280), start: 0.0, realtime: false }
     }
 }
 
@@ -38,47 +39,31 @@ pub struct VideoInfo {
     pub height: usize,
     /// Frames a second, on average
     pub fps: f64,
+    /// What GStreamer calls the video's codec ("H.264 / AVC", "H.265 / HEVC"…)
     pub codec: String,
-    /// The rotation the file asks for, degrees (the frames come upright)
+    /// The rotation the file asks for, degrees clockwise (the frames come upright)
     pub rotation: i32,
     /// Seconds, when the file tells
     pub duration: Option<f64>,
-    /// Frames, when the file tells
+    /// Frames, worked out from the duration and the rate (GStreamer does not count them before decoding): about
+    /// right, for a progress bar
     pub frames: Option<u64>,
 }
 
 pub struct VideoReader {
-    child: Child,
-    stdout: ChildStdout,
+    pipeline: Stopped,
+    sink: gst_app::AppSink,
     info: VideoInfo,
     path: PathBuf,
-    /// When each frame is shown (seconds), as ffmpeg's showinfo tells, in order
-    times: Receiver<f64>,
-    /// Once ffmpeg stopped telling: the times come from the frame rate
-    untimed: bool,
-    /// Where the reading started, seconds: ffmpeg counts the times from there
+    /// Where the reading started, seconds
     start: f64,
-    errors: Arc<Mutex<Vec<String>>>,
+    /// Whether the seek to `start` was refused (a start past the end): there is nothing to read
+    empty: bool,
     read: u64,
 }
 
-/// ffprobe next to ffmpeg: the same path with "ffmpeg" in the file name changed
-fn ffprobe_for(ffmpeg: &str) -> PathBuf {
-    let path = Path::new(ffmpeg);
-    let name = path.file_name().map(|n| n.to_string_lossy().replace("ffmpeg", "ffprobe")).unwrap_or_else(|| "ffprobe".into());
-    path.with_file_name(name)
-}
-
-fn rate(text: &str) -> Option<f64> {
-    let (num, den) = text.split_once('/')?;
-    let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
-    (num > 0.0 && den > 0.0).then_some(num / den)
-}
-
-/// A number ffprobe writes as text ("1.000000")
-fn seconds(v: &Value) -> Option<f64> {
-    v.as_str().and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite() && *s > 0.0)
-}
+/// How long a file may take to be looked at before it is read
+const DISCOVERING: Duration = Duration::from_secs(15);
 
 /// JavaScript's Math.round: halves go up
 fn js_round(v: f64) -> f64 {
@@ -96,135 +81,140 @@ fn scaled(width: u32, height: u32, max_width: Option<u32>) -> (u32, u32) {
     }
 }
 
+/// The degrees clockwise a file's orientation tag asks for, and whether it also flips: "rotate-90", "flip-rotate-270"…
+/// Why only the rotation is kept: the size swaps with it, and `videoflip` does the flipping itself.
+fn rotation(tag: &str) -> i32 {
+    match tag.rsplit('-').next().and_then(|d| d.parse::<i32>().ok()) {
+        Some(degrees) if tag.starts_with("rotate-") || tag.starts_with("flip-rotate-") => degrees,
+        _ => 0,
+    }
+}
+
 impl VideoReader {
+    /// What: looks at the file, then starts decoding it. Errors say which file and why (no such file, no video
+    /// stream, a codec the system lacks). Why look first: the frames' size must be known to ask for it, and
+    /// "no video in this file" is better said before a decoder is chosen. [Claude Sonnet 5.5, 2026-12-18]
     pub fn open(path: &Path, options: &VideoOptions) -> Result<VideoReader> {
-        let ffmpeg = &options.ffmpeg;
+        media::init()?;
         let start = if options.start.is_finite() { options.start.max(0.0) } else { 0.0 };
-        let ffprobe = ffprobe_for(ffmpeg);
-        let probe = crate::quiet(&mut Command::new(&ffprobe))
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
-            .arg("stream=codec_name,width,height,avg_frame_rate,r_frame_rate,duration,nb_frames:stream_side_data=rotation:format=duration")
-            .args(["-of", "json"])
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("cannot run {} (ffmpeg's ffprobe): is ffmpeg installed and in the PATH?", ffprobe.display()))?;
-        if !probe.status.success() {
-            bail!("{} cannot be read as a video: {}", path.display(), String::from_utf8_lossy(&probe.stderr).trim());
-        }
-        let described: Value =
-            serde_json::from_slice(&probe.stdout).with_context(|| format!("ffprobe's answer about {}", path.display()))?;
-        let stream = described["streams"].get(0).with_context(|| format!("{} has no video stream", path.display()))?;
-        let (mut width, mut height) = (stream["width"].as_u64().unwrap_or(0) as u32, stream["height"].as_u64().unwrap_or(0) as u32);
+        let absolute = std::path::absolute(path).with_context(|| format!("{} cannot be found", path.display()))?;
+        let uri = gst::glib::filename_to_uri(&absolute, None).with_context(|| format!("{} cannot be made a URI", path.display()))?;
+        let info = Self::look(path, &uri, options)?;
+
+        let decode = gst::ElementFactory::make("uridecodebin")
+            .property("uri", uri.as_str())
+            // Any memory: with only system memory asked, macOS's hardware decoder (GL textures) is chosen and then
+            // refused, and the file fails with "missing decoder". The sound is left alone: only video is exposed.
+            .property("caps", gst::Caps::builder("video/x-raw").any_features().build())
+            .property("expose-all-streams", false)
+            .build()
+            .context("GStreamer has no uridecodebin")?;
+        // Every frame is wanted: the decoder waits when the reader is behind; the clock only paces when asked
+        let sink = gst_app::AppSink::builder().max_buffers(4).drop(false).sync(options.realtime).build();
+        let pipeline = gst::Pipeline::new();
+        let shape = Shape { upright: true, out: Some((info.width as u32, info.height as u32)), ..Shape::default() };
+        let head = media::tail(&pipeline, &sink, &shape)?;
+        pipeline.add(&decode)?;
+        media::link_video(&decode, &head);
+        let mut reader = VideoReader { pipeline: Stopped(pipeline), sink, info, path: path.to_path_buf(), start, empty: false, read: 0 };
+        reader.begin()?;
+        Ok(reader)
+    }
+
+    /// What: what the file holds, from the Discoverer. [Claude Sonnet 5.5, 2026-12-18]
+    fn look(path: &Path, uri: &str, options: &VideoOptions) -> Result<VideoInfo> {
+        let discoverer = pbutils::Discoverer::new(gst::ClockTime::from_seconds(DISCOVERING.as_secs()))?;
+        let found =
+            discoverer.discover_uri(uri).map_err(|e| anyhow::anyhow!("{} cannot be read as a video: {}", path.display(), e.message()))?;
+        let Some(stream) = found.video_streams().into_iter().next() else {
+            bail!("{} has no video stream", path.display());
+        };
+        let (mut width, mut height) = (stream.width(), stream.height());
         if width == 0 || height == 0 || width > 16384 || height > 16384 {
             bail!("{} has no usable frame size ({width}×{height})", path.display());
         }
-        let rotation = stream["side_data_list"].as_array().into_iter().flatten().find_map(|d| d["rotation"].as_f64()).unwrap_or(0.0) as i32;
+        let tagged = stream.tags().and_then(|tags| tags.get::<gst::tags::ImageOrientation>().map(|v| v.get().to_string()));
+        let rotation = tagged.as_deref().map_or(0, rotation);
         if rotation.abs() % 180 == 90 {
-            std::mem::swap(&mut width, &mut height); // ffmpeg turns the frames upright
+            std::mem::swap(&mut width, &mut height); // the frames come upright
         }
         let (out_width, out_height) = scaled(width, height, options.max_width);
-        let fps =
-            stream["avg_frame_rate"].as_str().and_then(rate).or_else(|| stream["r_frame_rate"].as_str().and_then(rate)).unwrap_or(30.0);
-        let info = VideoInfo {
+        let rate = stream.framerate();
+        let fps = if rate.numer() > 0 && rate.denom() > 0 { f64::from(rate.numer()) / f64::from(rate.denom()) } else { 30.0 };
+        let duration = found.duration().map(|d| d.nseconds() as f64 / 1e9).filter(|s| *s > 0.0);
+        Ok(VideoInfo {
             width: out_width as usize,
             height: out_height as usize,
             fps,
-            codec: stream["codec_name"].as_str().unwrap_or("?").to_string(),
+            codec: stream.caps().map_or_else(|| "?".into(), |caps| pbutils::pb_utils_get_codec_description(&caps).to_string()),
             rotation,
-            duration: seconds(&stream["duration"]).or_else(|| seconds(&described["format"]["duration"])),
-            frames: stream["nb_frames"].as_str().and_then(|n| n.parse().ok()),
+            duration,
+            frames: duration.map(|seconds| (seconds * fps).round() as u64),
+        })
+    }
+
+    /// What: prerolls the pipeline, jumps to the start asked, and plays. Why preroll first: a seek needs the
+    /// pipeline ready, and a file GStreamer cannot decode fails here with its reason on the bus.
+    /// [Claude Sonnet 5.5, 2026-12-18]
+    fn begin(&mut self) -> Result<()> {
+        let pipeline = &self.pipeline.0;
+        let bus = pipeline.bus().context("the pipeline has no bus")?;
+        let said = |bus: &gst::Bus, path: &Path| {
+            let why = media::bus_error(bus).unwrap_or_else(|| "GStreamer said nothing".into());
+            anyhow::anyhow!("no frame could be read from {}: {why}", path.display())
         };
-        // showinfo tells each frame's time on the error stream, one line a frame, in the order of the frames
-        let filter = if options.max_width.is_some() { format!("scale={out_width}:{out_height},showinfo") } else { "showinfo".to_string() };
-        let mut child = crate::quiet(&mut Command::new(ffmpeg))
-            .args(["-nostdin", "-nostats", "-loglevel", "level+info"])
-            // Before the input: ffmpeg jumps to the key frame before and decodes up to the time asked
-            .args(if start > 0.0 { vec!["-ss".to_string(), format!("{start:.3}")] } else { Vec::new() })
-            .arg("-i")
-            .arg(path)
-            .args(["-map", "0:v:0", "-vf", &filter, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("cannot run {ffmpeg}: is ffmpeg installed and in the PATH?"))?;
-        let stdout = child.stdout.take().context("ffmpeg's output")?;
-        let stderr = child.stderr.take().context("ffmpeg's messages")?;
-        let (send, times) = channel();
-        let errors = Arc::new(Mutex::new(Vec::new()));
-        let noted = errors.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).split(b'\n').map_while(|line| line.ok()) {
-                let line = String::from_utf8_lossy(&line);
-                // showinfo's own lines only ("[Parsed_showinfo_1 @ …] n: 0 pts: 0 pts_time:0 …"): a tag of the file
-                // may hold the same words
-                if let Some((_, after)) =
-                    line.split_once("pts_time:").filter(|(before, _)| before.contains("Parsed_showinfo") && before.contains(" n:"))
-                {
-                    // A frame without a time of its own still takes its place in the order
-                    let _ = send.send(after.split_whitespace().next().and_then(|t| t.parse::<f64>().ok()).unwrap_or(f64::NAN));
-                } else if line.contains("[error]") || line.contains("[fatal]") {
-                    let mut noted = noted.lock().unwrap();
-                    if noted.len() < 5 {
-                        noted.push(line.trim().to_string());
-                    }
-                }
-            }
-        });
-        Ok(VideoReader { child, stdout, info, path: path.to_path_buf(), times, untimed: false, start, errors, read: 0 })
+        if pipeline.set_state(gst::State::Paused).is_err() {
+            return Err(said(&bus, &self.path));
+        }
+        // Waits for the first frame (or the failure to have one)
+        if pipeline.state(gst::ClockTime::from_seconds(DISCOVERING.as_secs())).0.is_err() {
+            return Err(said(&bus, &self.path));
+        }
+        if self.start > 0.0 {
+            let to = gst::ClockTime::from_nseconds((self.start * 1e9) as u64);
+            self.empty = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to).is_err();
+        }
+        if pipeline.set_state(gst::State::Playing).is_err() {
+            return Err(said(&bus, &self.path));
+        }
+        Ok(())
     }
 
     pub fn info(&self) -> &VideoInfo {
         &self.info
     }
 
-    /// When the frame just read is shown, ms: its own timestamp, or its rank at the video's rate when ffmpeg
-    /// gives none
-    fn time(&mut self) -> f64 {
-        let told = if self.untimed { None } else { self.times.recv_timeout(Duration::from_secs(5)).ok() };
-        match told.filter(|t| t.is_finite()) {
-            Some(seconds) => js_round((self.start + seconds) * 1000.0),
-            None => {
-                self.untimed |= told.is_none();
-                js_round(self.start * 1000.0 + self.read as f64 * 1000.0 / self.info.fps)
-            }
+    /// When the frame just read is shown, ms: its own timestamp, or its rank at the video's rate when it has none
+    fn time(&self, sample: &gst::Sample) -> f64 {
+        match media::stream_ms(sample) {
+            Some(ms) => js_round(ms),
+            None => js_round(self.start * 1000.0 + self.read as f64 * 1000.0 / self.info.fps),
         }
     }
 
-    /// The next whole frame; None at the end (a last incomplete frame is left out)
+    /// What: the next whole frame; None at the end. Why the bus is read only when no frame waits: the frames the
+    /// decoder made before it failed (a file cut short) are still read, and the failure comes after them.
+    /// [Claude Sonnet 5.5, 2026-12-18]
     pub fn next_image(&mut self) -> Result<Option<Image>> {
-        let (width, height) = (self.info.width, self.info.height);
-        let mut data = vec![0; width * height * 4];
-        match self.stdout.read_exact(&mut data) {
-            Ok(()) => {
-                let t = self.time();
+        let bus = self.pipeline.0.bus().context("the pipeline has no bus")?;
+        let mut failure = None;
+        while !self.empty {
+            if let Some(sample) = self.sink.try_pull_sample(gst::ClockTime::from_mseconds(50)) {
+                let (data, width, height) = media::pixels(&sample)?;
+                let t = self.time(&sample);
                 self.read += 1;
-                Ok(Some(Image { data, width, height, t }))
+                return Ok(Some(Image { data, width, height, t }));
             }
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
-                if self.read == 0 {
-                    let _ = self.child.wait();
-                    // The messages come from another thread: leave it the time to note the last ones
-                    std::thread::sleep(Duration::from_millis(50));
-                    let errors = self.errors.lock().unwrap().join("; ");
-                    bail!(
-                        "no frame could be read from {}{}",
-                        self.path.display(),
-                        if errors.is_empty() { String::new() } else { format!(": {errors}") }
-                    );
-                }
-                Ok(None)
+            failure = media::bus_error(&bus);
+            if failure.is_some() || self.sink.is_eos() {
+                break;
             }
-            Err(e) => Err(e).with_context(|| format!("reading the frames of {}", self.path.display())),
         }
-    }
-}
-
-impl Drop for VideoReader {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Before the first frame an end is a failure; after it, a cut-off file ends as a whole one does
+        match (self.read, failure) {
+            (0, why) => bail!("no frame could be read from {}{}", self.path.display(), why.map(|w| format!(": {w}")).unwrap_or_default()),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -232,6 +222,7 @@ impl Drop for VideoReader {
 mod tests {
     use super::*;
 
+    /// Breaks if a frame is not at most as wide as asked, or its height is not even (as ChronoCube makes it).
     #[test]
     fn frames_are_read_at_most_as_wide_as_asked_with_an_even_height() {
         assert_eq!(scaled(1920, 1080, Some(1280)), (1280, 720));
@@ -244,18 +235,16 @@ mod tests {
         assert_eq!(scaled(4000, 2, Some(0)), (2, 2));
     }
 
+    /// Breaks if a phone's rotation tag is read as no rotation (its frames would be left sideways), or a flip as one.
     #[test]
-    fn ffprobe_sits_next_to_ffmpeg() {
-        assert_eq!(ffprobe_for("ffmpeg"), PathBuf::from("ffprobe"));
-        assert_eq!(ffprobe_for("/opt/ff/ffmpeg"), PathBuf::from("/opt/ff/ffprobe"));
-        assert_eq!(ffprobe_for("C:/tools/ffmpeg.exe"), PathBuf::from("C:/tools/ffprobe.exe"));
-    }
-
-    #[test]
-    fn a_rate_is_a_fraction() {
-        assert_eq!(rate("30/1"), Some(30.0));
-        assert_eq!(rate("30000/1001").map(|r| (r * 100.0).round()), Some(2997.0));
-        assert_eq!(rate("0/0"), None);
-        assert_eq!(rate("30"), None);
+    fn a_rotation_tag_is_degrees() {
+        assert_eq!(rotation("rotate-90"), 90);
+        assert_eq!(rotation("rotate-270"), 270);
+        assert_eq!(rotation("flip-rotate-90"), 90);
+        assert_eq!(rotation("rotate-0"), 0);
+        assert_eq!(rotation("flip-rotate-0"), 0);
+        assert_eq!(rotation("flip-rotate-180"), 180);
+        assert_eq!(rotation("nonsense"), 0);
+        assert_eq!(rotation(""), 0);
     }
 }

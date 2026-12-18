@@ -24,32 +24,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.92.0
         with:
           components: clippy, rustfmt
-      # The prototype has its own target folder, cached too. [Claude Sonnet 5.5, 2026-12-10]
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            .
-            spikes/gst-media
-      # ffmpeg is what the app reads video with today; GStreamer (with its development files) is what the
-      # prototype uses. Each system installs both its own way. [Claude Sonnet 5.5, 2026-12-10]
-      - name: ffmpeg and GStreamer (Linux)
+      # What: GStreamer with its development files on every system. Why: the media layer (cube-capture) is built
+      # with them, and its tests make and read videos with the system's own encoders and decoders (x264, x265).
+      # ffmpeg is no longer installed: nothing uses it. Each system installs its own way; on Linux the packages
+      # are plugins base, good, bad, ugly and libav. [Claude Sonnet 5.5, 2026-12-18]
+      - name: GStreamer (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - name: ffmpeg and GStreamer (macOS)
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav
+      - name: GStreamer (macOS)
         if: runner.os == 'macOS'
-        run: brew install ffmpeg gstreamer pkgconf
-      # What: drops the prototype's cached build on macOS. Why: its GStreamer link paths name the Homebrew version
-      # it was built with (Cellar/gstreamer/1.28.9); when Homebrew moves on (1.28.10) the restored cache fails to
-      # link with "library 'gstvideo-1.0' not found". The build is small. [Claude Sonnet 5.5, 2026-12-18]
-      - name: Forget the prototype's cached build (macOS)
-        if: runner.os == 'macOS'
-        run: rm -rf spikes/gst-media/target
-      - name: ffmpeg (Windows)
-        if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        run: brew install gstreamer pkgconf
       # Cached because it is 500 MB, and freedesktop.org is reported to refuse some downloads from CI.
       # [Claude Sonnet 5.5, 2026-12-10]
       - name: GStreamer installer, cached (Windows)
@@ -91,25 +80,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo fmt --all --check
-          cargo fmt --manifest-path spikes/gst-media/Cargo.toml --check
       - name: Lint
         if: runner.os == 'Linux'
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --manifest-path spikes/gst-media/Cargo.toml --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --release
-      # What: builds the prototype and has it decode a two-second HEVC file. Why: compiling does not show that
-      # this system's GStreamer can play a phone's format. [Claude Sonnet 5.5, 2026-12-10]
-      - name: GStreamer prototype plays a video
-        shell: bash
-        working-directory: spikes/gst-media
-        run: |
-          set -euo pipefail
-          cargo build --release --locked
-          ffmpeg -v error -y -f lavfi -i testsrc2=duration=2:size=1280x720:rate=30 -c:v libx265 -pix_fmt yuv420p -tag:v hvc1 test.mp4
-          cargo run --release --locked -- video test.mp4 | tee played.txt
-          grep -q "video: 60 frames of 1280x720 RGBA" played.txt
 
   training:
     runs-on: ubuntu-latest

@@ -35,6 +35,8 @@ sha2 = "0.10"
 rfd = { version = "0.15", default-features = false }
 
 [dev-dependencies]
+# serve's tests make a small video with GStreamer, as cube-capture's do
+gstreamer = "0.25"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 serde_json = { version = "1", features = ["float_roundtrip"] }
