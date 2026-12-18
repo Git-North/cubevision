@@ -111,23 +111,35 @@ struct Home {
     problem: Option<String>,
 }
 
-/// The kinds of file the video dialog lists first
-const VIDEO_TYPES: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
+/// The kinds of file the video dialog lists. Why more than the common few: GStreamer opens these too, and the dialog
+/// hides every other kind. [Claude Sonnet 5.5, 2026-12-18]
+const VIDEO_TYPES: [&str; 13] = ["mp4", "webm", "mov", "mkv", "avi", "m4v", "ts", "mts", "m2ts", "wmv", "flv", "ogv", "3gp"];
+
+/// What: the folder to open the dialog in, only when it is still there. Why a function: the dialog's own settings
+/// cannot be read back, so the choice is tested here. [Claude Sonnet 5.5, 2026-12-18]
+fn start_folder(folder: Option<&Path>) -> Option<&Path> {
+    folder.filter(|folder| folder.is_dir())
+}
 
 /// What: the system's file dialog for a video, opened in the folder of the last one when that folder is still
 /// there. Why a function: the dialog cannot be opened in a test, but how it is asked for can be built.
 /// [Claude Sonnet 5.5, 2026-12-18]
 fn video_dialog(folder: Option<&Path>) -> rfd::FileDialog {
     let dialog = rfd::FileDialog::new().add_filter("Videos", &VIDEO_TYPES);
-    match folder.filter(|folder| folder.is_dir()) {
+    match start_folder(folder) {
         Some(folder) => dialog.set_directory(folder),
         None => dialog,
     }
 }
 
 /// What: the path typed in the box, if there is one. Why trimmed: a path pasted from a file manager often carries a
-/// trailing space or line break. [Claude Sonnet 5.5, 2026-12-18]
+/// trailing space or line break. Why the untrimmed one first: a file whose name really starts or ends with a space
+/// is then still found. [Claude Sonnet 5.5, 2026-12-18]
 fn typed_video(typed: &str) -> Option<PathBuf> {
+    let exact = PathBuf::from(typed);
+    if exact.is_file() {
+        return Some(exact);
+    }
     let typed = typed.trim();
     (!typed.is_empty()).then(|| PathBuf::from(typed))
 }
@@ -730,13 +742,20 @@ mod tests {
         assert_eq!(typed_video(" \t\n"), None);
     }
 
-    /// Breaks if building the video dialog fails on this system (no dialog is opened) with a folder that is there,
-    /// one that is not, or none: the button builds it on every system now. [Claude Sonnet 5.5, 2026-12-18]
+    /// Breaks if the dialog would open in a folder that is gone, or ignore one that is there, or if a path whose
+    /// name really ends in a space is trimmed into another file. [Claude Sonnet 5.5, 2026-12-18]
     #[test]
-    fn the_video_dialog_is_built_with_or_without_a_folder() {
-        let _ = video_dialog(None);
-        let _ = video_dialog(Some(&std::env::temp_dir()));
-        let _ = video_dialog(Some(Path::new("/no/such/folder")));
-        assert!(VIDEO_TYPES.contains(&"mp4"));
+    fn the_dialog_opens_in_a_folder_only_when_it_is_there_and_a_spaced_name_is_kept() {
+        let here = std::env::temp_dir();
+        assert_eq!(start_folder(Some(&here)), Some(here.as_path()));
+        assert_eq!(start_folder(Some(Path::new("/no/such/folder"))), None);
+        assert_eq!(start_folder(None), None);
+        let _ = video_dialog(Some(&here));
+        assert!(VIDEO_TYPES.contains(&"mp4") && VIDEO_TYPES.contains(&"ts"));
+        let spaced = here.join(format!("cubevision-spaced-{} .mp4 ", std::process::id()));
+        std::fs::write(&spaced, b"x").unwrap();
+        let kept = typed_video(spaced.to_str().unwrap());
+        std::fs::remove_file(&spaced).unwrap();
+        assert_eq!(kept, Some(spaced));
     }
 }
