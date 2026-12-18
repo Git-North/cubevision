@@ -10,7 +10,7 @@ use egui::{Context, Id};
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 use wgpu::util::DeviceExt;
 
-use crate::mesh::{MAX_QUADS, VERTICES_PER_QUAD, Vertex, all_indices};
+use crate::mesh::{INDICES_PER_QUAD, MAX_QUADS, VERTICES_PER_QUAD, Vertex, all_indices};
 
 pub const SHADER: &str = include_str!("shader.wgsl");
 
@@ -85,8 +85,11 @@ impl CubeGpu {
         CubeGpu { pipeline, indices, slots: Vec::new() }
     }
 
-    /// Writes a cube's corners into its buffer, in place (the buffer is made the first time the slot is used)
+    /// Writes a cube's corners into its buffer, in place (the buffer is made the first time the slot is used).
+    /// Corners past what the buffer holds (`MAX_QUADS` pieces) are left out: an oversized write is a wgpu
+    /// validation panic, and `mesh::build` never makes more. [Claude Sonnet 5.5, 2026-12-18]
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, vertices: &[Vertex]) {
+        let vertices = &vertices[..vertices.len().min(MAX_QUADS * VERTICES_PER_QUAD)];
         while self.slots.len() <= slot {
             self.slots.push(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cube vertices"),
@@ -98,9 +101,10 @@ impl CubeGpu {
         queue.write_buffer(&self.slots[slot], 0, bytemuck::cast_slice(vertices));
     }
 
-    /// Draws what `upload` left in the slot: `count` indices
+    /// Draws what `upload` left in the slot: `count` indices, at most the index buffer's (same reason as `upload`)
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize, count: u32) {
         let Some(vertices) = self.slots.get(slot) else { return };
+        let count = count.min((MAX_QUADS * INDICES_PER_QUAD) as u32);
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
@@ -166,6 +170,8 @@ impl CallbackTrait for CubeCallback {
         Vec::new()
     }
 
+    // The viewport is not set here: egui_wgpu sets it to the callback's rectangle just before calling this, which
+    // is what maps the shader's -1..1 square onto the widget (tests/gpu.rs checks it with a widget off the corner).
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         if let Some(gpu) = resources.get::<CubeGpu>() {
             gpu.draw(pass, self.slot, self.indices);

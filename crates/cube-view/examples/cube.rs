@@ -62,8 +62,9 @@ impl eframe::App for Demo {
     }
 }
 
-/// What one frame costs the CPU, with no window: the cube's shapes made and tessellated (the painter), or its
-/// corners made and written into the GPU's buffer (the callback). Why not wall time: a window is held to the
+/// What one frame costs the CPU, with no window, for the cube's own part only: its shapes made and tessellated
+/// (painter: an egui frame and its tessellation), or its corners made and written into the GPU's buffer (gpu: no
+/// egui frame, whose callback shape costs next to nothing, and not egui_wgpu's own draw). Not a full frame each. Why not wall time: a window is held to the
 /// screen's refresh rate (8.3 ms here), which hides both.
 fn cpu_cost() {
     const FRAMES: u32 = 2000;
@@ -105,7 +106,7 @@ fn cpu_cost() {
         }
         let per = |d: std::time::Duration| d.as_secs_f64() * 1e6 / FRAMES as f64;
         println!(
-            "{name}: {:.1} µs a frame{}",
+            "{name}: {:.1} µs a frame for the cube's part{}",
             per(total),
             if on_gpu { format!(" ({:.1} of it making the corners, the rest writing the buffer)", per(made_total)) } else { String::new() }
         );

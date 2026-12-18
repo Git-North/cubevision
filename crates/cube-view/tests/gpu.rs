@@ -4,7 +4,7 @@
 
 use cube_view::geometry::{COLOURS, default_view, quads, view};
 use cube_view::gpu::{CubeGpu, SHADER};
-use cube_view::mesh::{Vertex, build};
+use cube_view::mesh::{MAX_QUADS, VERTICES_PER_QUAD, Vertex, build};
 
 #[test]
 fn the_shader_is_valid_wgsl_with_the_entry_points_the_pipeline_names() {
@@ -27,7 +27,8 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         eprintln!("no GPU adapter here: the off-screen frame is not drawn");
         return None;
     };
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    // An adapter that will not give a device is a failure, not a reason to skip
+    Some(pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device from the adapter"))
 }
 
 /// What `vertices` draw on a SIDE-square target of `format`, cleared to nothing: RGBA bytes, row by row
@@ -50,6 +51,9 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureForma
         mapped_at_creation: false,
     });
     let mut gpu = CubeGpu::new(device, format, 1);
+    // More than the buffer holds is cut, not a wgpu panic
+    let too_many = vec![vertices[0]; MAX_QUADS * VERTICES_PER_QUAD + 40];
+    gpu.upload(device, queue, 1, &too_many);
     gpu.upload(device, queue, 0, vertices);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
@@ -62,6 +66,7 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureForma
             })],
             ..Default::default()
         });
+        gpu.draw(&mut pass, 1, u32::MAX);
         gpu.draw(&mut pass, 0, indices);
         gpu.draw(&mut pass, 5, indices); // a slot never uploaded draws nothing and does not panic
     }
@@ -84,6 +89,21 @@ fn pixel(frame: &[u8], x: f32, y: f32) -> [u8; 4] {
     [frame[at], frame[at + 1], frame[at + 2], frame[at + 3]]
 }
 
+/// Checks every sticker's centre in `frame`: the widget's square is `side` pixels wide with its corner at `origin`.
+/// `tolerance`: how far a channel may be from the sticker's colour (an sRGB target encodes and rounds).
+fn check_stickers(frame: &[u8], pieces: &[cube_view::geometry::Quad], origin: f32, side: f32, tolerance: i32) -> usize {
+    let mut stickers = 0;
+    for quad in pieces.iter().filter(|q| q.colour != [0, 0, 0]) {
+        let centre = quad.points.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / 4.0, a[1] + p[1] / 4.0]);
+        let got = pixel(frame, origin + (centre[0] + 1.0) * 0.5 * side, origin + (centre[1] + 1.0) * 0.5 * side);
+        let [r, g, b] = quad.colour;
+        let close = [r, g, b].iter().zip(got).all(|(&want, got)| (want as i32 - got as i32).abs() <= tolerance);
+        assert!(close && got[3] == 255, "the sticker at {centre:?} is {got:?}, not {:?}", quad.colour);
+        stickers += 1;
+    }
+    stickers
+}
+
 #[test]
 fn a_cube_drawn_off_screen_has_every_sticker_in_its_colour() {
     let Some((device, queue)) = device() else { return };
@@ -95,15 +115,8 @@ fn a_cube_drawn_off_screen_has_every_sticker_in_its_colour() {
     let frame = render(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &vertices, indices);
     // Outside the cube nothing is drawn
     assert_eq!(pixel(&frame, 1.0, 1.0), [0, 0, 0, 0]);
-    let mut stickers = 0;
-    for quad in pieces.iter().filter(|q| q.colour != [0, 0, 0]) {
-        let centre = quad.points.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / 4.0, a[1] + p[1] / 4.0]);
-        let got = pixel(&frame, (centre[0] + 1.0) * 0.5 * SIDE as f32, (centre[1] + 1.0) * 0.5 * SIDE as f32);
-        assert_eq!(got, [quad.colour[0], quad.colour[1], quad.colour[2], 255], "the sticker at {centre:?}");
-        stickers += 1;
-    }
     // Three faces are seen from a corner
-    assert_eq!(stickers, 27);
+    assert_eq!(check_stickers(&frame, &pieces, 0.0, SIDE as f32, 0), 27);
     assert!(COLOURS.contains(&[245, 245, 245]));
 }
 
@@ -120,6 +133,11 @@ fn a_layer_mid_turn_and_an_srgb_target_draw_too() {
         assert!(drawn > (SIDE * SIDE / 4) as usize, "{format:?}: {drawn} pixels drawn");
         assert_eq!(pixel(&frame, 1.0, 1.0)[3], 0);
     }
+    // The sRGB path must give the same colours back: the target encodes what the shader decodes (±2 for rounding)
+    let rest = quads(&colours, None, &default_view());
+    let indices = build(&rest, SIDE as f32, &mut vertices);
+    let frame = render(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb, &vertices, indices);
+    assert_eq!(check_stickers(&frame, &rest, 0.0, SIDE as f32, 2), 27);
 }
 
 /// What breaks if this fails: the cube would be blank, misplaced or wrongly coloured in the real window, though
@@ -134,7 +152,8 @@ fn egui_wgpu_draws_the_cube_through_its_callback() {
         eprintln!("no GPU adapter here: the egui_wgpu frame is not drawn");
         return;
     };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else { return };
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device from the adapter");
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
     let state = egui_wgpu::RenderState {
@@ -153,8 +172,9 @@ fn egui_wgpu_draws_the_cube_through_its_callback() {
     let mut cube = cube_view::CubeView::new(cube_core::Cube::solved());
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(SIDE as f32));
     let output = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-            cube.show(ui, SIDE as f32);
+        // A widget half the target's width, 40 points from its corner: the viewport must be its rectangle
+        egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin::same(40))).show(ctx, |ui| {
+            cube.show(ui, SIDE as f32 / 2.0);
         });
     });
     let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -209,13 +229,9 @@ fn egui_wgpu_draws_the_cube_through_its_callback() {
 
     // The widget starts at the default view of a solved cube: every sticker of a face is its face's colour
     let colours: [u8; 54] = std::array::from_fn(|i| (i / 9) as u8);
-    let mut stickers = 0;
-    for quad in quads(&colours, None, &default_view()).iter().filter(|q| q.colour != [0, 0, 0]) {
-        let centre = quad.points.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / 4.0, a[1] + p[1] / 4.0]);
-        let got = pixel(&frame, (centre[0] + 1.0) * 0.5 * SIDE as f32, (centre[1] + 1.0) * 0.5 * SIDE as f32);
-        assert_eq!(got, [quad.colour[0], quad.colour[1], quad.colour[2], 255], "the sticker at {centre:?}");
-        stickers += 1;
-    }
-    assert_eq!(stickers, 27);
+    let pieces = quads(&colours, None, &default_view());
+    assert_eq!(check_stickers(&frame, &pieces, 40.0, SIDE as f32 / 2.0, 0), 27);
+    // Outside the widget nothing is drawn, not even the cube's corner pixel
     assert_eq!(pixel(&frame, 1.0, 1.0), [0, 0, 0, 0]);
+    assert_eq!(pixel(&frame, 200.0, 200.0), [0, 0, 0, 0]);
 }
