@@ -20,7 +20,6 @@ pub struct Request {
     pub hold: &'static str,
     /// The cross's colour, when told
     pub cross: Option<u8>,
-    pub ffmpeg: String,
     /// Read frame by frame, the detector looking at one frame in so many (None: batches, every frame)
     pub detect_every: Option<u32>,
     /// Also write the frames as they were read to this file (JSON)
@@ -30,7 +29,7 @@ pub struct Request {
 impl Request {
     /// A video and its scramble, the cube scrambled white on top and green in front
     pub fn new(video: PathBuf, scramble: String) -> Self {
-        Request { video, scramble, hold: "", cross: None, ffmpeg: "ffmpeg".into(), detect_every: None, dump: None }
+        Request { video, scramble, hold: "", cross: None, detect_every: None, dump: None }
     }
 }
 
@@ -81,7 +80,7 @@ pub fn solve(
     device: Option<Device>,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<Option<Solve>> {
-    let mut source = VideoReader::open(&request.video, &VideoOptions { ffmpeg: request.ffmpeg.clone(), ..VideoOptions::default() })?;
+    let mut source = VideoReader::open(&request.video, &VideoOptions::default())?;
     let info = source.info().clone();
     if !progress(Progress::Loading) {
         return Ok(None);

@@ -7,10 +7,17 @@ license.workspace = true
 repository.workspace = true
 description = "Frames out of a video file or a camera, as RGBA images with their times"
 
+# What: GStreamer reads cameras and video files on every system, so this crate has no per-system dependency.
+# Why: step 3 of the cross-platform port; it replaces ffmpeg (files, Linux camera) and nokhwa (Windows camera).
+# pbutils tells what a file holds (size, rate, rotation, codec) before it is read, as ffprobe did.
+# [Claude Sonnet 5.5, 2026-12-18]
 [dependencies]
 anyhow = "1"
-serde_json = "1"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+gstreamer-pbutils = "0.25"
 
-# Media Foundation; Linux reads the camera through ffmpeg
-[target.'cfg(windows)'.dependencies]
-nokhwa = { version = "=0.10.11", features = ["input-native"] }
+[dev-dependencies]
+gstreamer = "0.25"
+gstreamer-app = "0.25"
