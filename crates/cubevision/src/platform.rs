@@ -18,6 +18,29 @@ pub fn quiet(command: &mut Command) -> &mut Command {
     command
 }
 
+/// What: lets go of the console the program owns when it was started by a double click. Why: that console is
+/// empty and would stay open beside the window; a command typed in a terminal shares the terminal's console (more
+/// than one process is attached to it) and keeps it. Checked after the move to GStreamer: it is called before
+/// GStreamer starts and nothing there writes to the console that matters; the programs started later (winget)
+/// are made without a window by `quiet`. Moved here from main.rs, where it was `cfg`'d twice.
+/// [Claude Sonnet 5.5, 2026-12-18]
+pub fn leave_own_console() {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+            fn FreeConsole() -> i32;
+        }
+        let mut list = [0u32; 2];
+        // SAFETY: the list is as long as told; FreeConsole takes nothing
+        unsafe {
+            if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
+                FreeConsole();
+            }
+        }
+    }
+}
+
 /// What to type to install GStreamer oneself, with the plugins the media layer uses (base, good, bad, libav).
 /// Why these: base has `uridecodebin`, good has the camera sources and `videoflip`, libav and bad decode what
 /// phones film (HEVC). [Claude Sonnet 5.5, 2026-12-18]
@@ -59,6 +82,13 @@ mod tests {
         };
         assert!(command.contains(manager), "{command}");
         assert!(WINGET_ID.contains("gstreamer"));
+    }
+
+    /// Breaks if letting go of the console panics where there is none (the tests have none on CI, or share a
+    /// terminal's); it must only do nothing then. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn letting_go_of_a_console_is_harmless() {
+        leave_own_console();
     }
 
     /// Breaks if running a program without a console window runs it differently (same output, same status).
