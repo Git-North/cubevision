@@ -41,6 +41,12 @@ jobs:
       - name: ffmpeg and GStreamer (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg gstreamer pkgconf
+      # What: drops the prototype's cached build on macOS. Why: its GStreamer link paths name the Homebrew version
+      # it was built with (Cellar/gstreamer/1.28.9); when Homebrew moves on (1.28.10) the restored cache fails to
+      # link with "library 'gstvideo-1.0' not found". The build is small. [Claude Sonnet 5.5, 2026-12-18]
+      - name: Forget the prototype's cached build (macOS)
+        if: runner.os == 'macOS'
+        run: rm -rf spikes/gst-media/target
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
