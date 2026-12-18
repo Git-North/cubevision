@@ -7,7 +7,7 @@ builds is `packaging/nix/package.nix`.
 |---|---|---|
 | Linux, macOS | Nix flake (`flake.nix`, `nix/package.nix`), built from source | written; built and checked on macOS |
 | macOS (and Linuxbrew) | Homebrew formula, in the user's tap `Git-North/homebrew-lavabo` (not in this repo) | `brew install --HEAD git-north/lavabo/cubevision` until the first tag; written by the tap session |
-| Windows | Scoop bucket | postponed by the user, 2026-12-18 |
+| Windows | Scoop manifest, in the universal bucket (`Git-North/homebrew-lavabo`, `bucket/`), not in this repo | draft validated against Scoop's schema; the zip comes from `release.yml` (not run yet) |
 | Windows | winget `gstreamerproject.gstreamer` | the in-app fallback in `needs.rs`: the media session's job |
 
 ```sh
@@ -37,14 +37,28 @@ the CI runs them. `x86_64-darwin` is left out: nixpkgs-unstable no longer suppor
 Open, for the app rather than the packages: the window's own "download the models" button was not checked against
 `CUBE_MODELS`; the real fix is the models' default folder coming from `dirs`, as the platform-agnostic rule says.
 
-## Scoop, if it comes back
+## Scoop and the release workflow
 
-Manifest with `"depends": ["extras/gstreamer"]` (Extras has it; official installer, sets `GST_PLUGIN_PATH`, adds
-`bin` to the path) and probably `extras/vcredist2022`. Scoop has no ONNX Runtime package, so the release zip carries
-it, as the current Windows release does: `runtime/directml` (PyPI `onnxruntime-directml` 1.24.4) and
-`runtime/openvino` (`onnxruntime-openvino` 1.24.1 with `openvino` 2025.4.1, their DLLs together), the layout
-`settings.rs` expects. `"persist": "models"` keeps the models across upgrades. A release workflow on `v*` tags would
-build that zip as a draft release.
+The manifest (`cubevision-scoop.json`, kept in the session notes folder and added to the bucket by the tap's session)
+has `"depends": ["extras/gstreamer", "extras/vcredist2022"]` (Extras' GStreamer is the official installer; it sets
+`GST_PLUGIN_PATH` and adds `bin` to the path, which is how the app finds GStreamer's DLLs), `"persist": "models"` (the
+app looks for the models beside the executable) and `checkver` / `autoupdate` on this repository's releases
+(`.../releases/download/v$version/cubevision-windows-x64.zip`, hash from the `.sha256` beside it). It carries version
+`0.0.0` and a zero hash on purpose: it should go into the bucket only after the first release, with `checkver -u`.
+Validated against Scoop's JSON schema; not installed (no Windows machine here).
+
+Scoop has no ONNX Runtime package, so the zip carries it, as the current Windows release does: `runtime/directml`
+(PyPI `onnxruntime-directml` 1.24.4) and `runtime/openvino` (`onnxruntime-openvino` 1.24.1 with `openvino` 2025.4.1,
+their DLLs together), the layout `settings.rs` expects.
+
+`.github/workflows/release.yml`:
+- on a pushed `v*` tag it builds that zip (and its `.sha256`) on Windows and drafts a GitHub release with them;
+- **on a `workflow_dispatch` it builds the zip only and keeps it as a run artifact**, a dry run without a tag;
+- when the release is published it sets the formula's tag and sha256 in the tap with the tap's `bin/update-cask`,
+  if the repository secret `TAP_TOKEN` (contents write on `homebrew-lavabo`) exists, and warns and skips otherwise.
+
+It never creates a tag. Linted with `actionlint`; **not run**, so the ONNX Runtime wheels' DLL layout and the zip are
+untested. It builds the app, so it needs the GStreamer media PR to have landed before a real release.
 
 ## Not tested
 
