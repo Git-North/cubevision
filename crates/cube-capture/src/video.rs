@@ -64,6 +64,9 @@ pub struct VideoReader {
 
 /// How long a file may take to be looked at before it is read
 const DISCOVERING: Duration = Duration::from_secs(15);
+/// A decoder that gives no frame, no error and no end for this long has hung (a paced video may wait for the next
+/// frame, but not this long)
+const HUNG: Duration = Duration::from_secs(60);
 
 /// JavaScript's Math.round: halves go up
 fn js_round(v: f64) -> f64 {
@@ -198,7 +201,11 @@ impl VideoReader {
     pub fn next_image(&mut self) -> Result<Option<Image>> {
         let bus = self.pipeline.0.bus().context("the pipeline has no bus")?;
         let mut failure = None;
+        let waiting = std::time::Instant::now();
         while !self.empty {
+            if waiting.elapsed() > HUNG {
+                bail!("{} gave no frame for {} s: the decoder is stuck", self.path.display(), HUNG.as_secs());
+            }
             if let Some(sample) = self.sink.try_pull_sample(gst::ClockTime::from_mseconds(50)) {
                 let (data, width, height) = media::pixels(&sample)?;
                 let t = self.time(&sample);
@@ -212,6 +219,11 @@ impl VideoReader {
         }
         // Before the first frame an end is a failure; after it, a cut-off file ends as a whole one does
         match (self.read, failure) {
+            // A file cut off (or broken) after some frames still ends, as before; the reason is not lost
+            (n, Some(why)) if n > 0 => {
+                eprintln!("note: {} ended early after {n} frames: {why}", self.path.display());
+                Ok(None)
+            }
             (0, why) => bail!("no frame could be read from {}{}", self.path.display(), why.map(|w| format!(": {w}")).unwrap_or_default()),
             _ => Ok(None),
         }
