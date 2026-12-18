@@ -1,0 +1,276 @@
+//! The ONNX Runtime execution providers, one row per vendor: the only place that names a vendor.
+//!
+//! What: for each vendor, its devices, the systems it runs on, the weights it wants, whether batches work on
+//! it, the runtime folders of the released zip that have it, and how its `ort` provider is built. Why: the
+//! vendors differ by a few lines each, so one table is easier to read and to test than a file per vendor, and
+//! `device.rs`, `models.rs`, `solve.rs`, `settings.rs` and `main.rs` read it instead of matching on a vendor.
+//! [Claude Sonnet 5.5, 2026-12-18]
+
+use std::path::PathBuf;
+
+use ort::ep::{self, ExecutionProviderDispatch};
+
+use crate::device::Device;
+
+/// The `std::env::consts::OS` of the three systems the program runs on
+const EVERYWHERE: &[&str] = &["windows", "linux", "macos"];
+
+/// One vendor's way of running the models. [Claude Sonnet 5.5, 2026-12-18]
+pub struct Provider {
+    pub vendor: &'static str,
+    /// The devices it runs and their names in `--device` and the settings
+    pub devices: &'static [(Device, &'static str)],
+    /// The device the automatic order tries for this vendor
+    pub auto: Device,
+    /// The systems (`std::env::consts::OS`) it is tried and offered on; the others never have it
+    pub systems: &'static [&'static str],
+    /// Takes the fp16 weights; false: the fp32 ones (the vendor converts them itself where it can)
+    pub fp16: bool,
+    /// A session fed batches of images works on it; false: one image at a time
+    pub batches: bool,
+    /// The folders of the released zip's `runtime` whose ONNX Runtime runs it, the preferred first; none:
+    /// the system's ONNX Runtime is the one to use
+    pub bundles: &'static [&'static str],
+    /// The provider `ort` gets for a device of this row; None: ONNX Runtime's own (the processor)
+    pub build: fn(Device) -> Option<ExecutionProviderDispatch>,
+    /// What to set up before any thread starts (the environment is read then), if anything
+    pub prepare: Option<fn()>,
+}
+
+/// In the order the automatic choice tries them: the processor last, always. [Claude Sonnet 5.5, 2026-12-18]
+pub static PROVIDERS: [Provider; 5] = [
+    Provider {
+        vendor: "NVIDIA CUDA",
+        devices: &[(Device::Cuda, "cuda")],
+        auto: Device::Cuda,
+        systems: &["windows", "linux"],
+        fp16: true,
+        batches: true,
+        bundles: &["cuda"],
+        build: |_| Some(ep::CUDA::default().build().error_on_failure()),
+        prepare: None,
+    },
+    Provider {
+        vendor: "Microsoft DirectML",
+        devices: &[(Device::DirectMl, "directml")],
+        auto: Device::DirectMl,
+        systems: &["windows"],
+        fp16: true,
+        batches: true,
+        bundles: &["directml"],
+        build: |_| Some(ep::DirectML::default().build().error_on_failure()),
+        prepare: None,
+    },
+    Provider {
+        vendor: "AMD MIGraphX",
+        devices: &[(Device::MiGraphX, "migraphx")],
+        auto: Device::MiGraphX,
+        systems: &["linux"],
+        // Converts the fp32 model itself (CUBE_MIGRAPHX_FP16), the fp16 files would not load
+        fp16: false,
+        // It caches one compiled model per file whatever the batch size: a batch session would load the program
+        // of the single image
+        batches: false,
+        bundles: &[],
+        build: migraphx,
+        prepare: Some(default_migraphx_cache),
+    },
+    Provider {
+        vendor: "Intel OpenVINO",
+        devices: &[(Device::OpenVinoCpu, "openvino-cpu"), (Device::OpenVinoGpu, "openvino-gpu"), (Device::OpenVinoNpu, "openvino-npu")],
+        auto: Device::OpenVinoGpu,
+        systems: &["windows", "linux"],
+        // Runs a GPU or an NPU in fp16 by itself from the fp32 model (its GPU plugin does not compile every fp16
+        // conversion of the reader): the same network
+        fp16: false,
+        batches: true,
+        bundles: &["openvino"],
+        build: openvino,
+        prepare: None,
+    },
+    Provider {
+        vendor: "Processor",
+        devices: &[(Device::Cpu, "cpu")],
+        auto: Device::Cpu,
+        systems: EVERYWHERE,
+        fp16: false,
+        batches: true,
+        // Any of the runtimes runs it, the OpenVINO one is the lightest
+        bundles: &["openvino", "directml", "cuda"],
+        build: |_| None,
+        prepare: None,
+    },
+];
+
+/// The folders of the released zip's `runtime` the automatic choice looks in, the preferred first: DirectML
+/// runs on any graphics card of Windows, so it comes before CUDA. [Claude Sonnet 5.5, 2026-12-18]
+pub const AUTO_BUNDLES: [&str; 3] = ["directml", "cuda", "openvino"];
+
+impl Provider {
+    /// The provider `ort` gets for `device`, a device of this row
+    pub fn provider(&self, device: Device) -> Option<ExecutionProviderDispatch> {
+        (self.build)(device)
+    }
+
+    /// Whether this vendor is tried and offered on `os`
+    pub fn on(&self, os: &str) -> bool {
+        self.systems.contains(&os)
+    }
+}
+
+/// What: the devices tried, in order, when none is asked for, on `os`: each vendor that runs there once, the
+/// processor last. Why: a runtime check on the system's name, not a `cfg`, so one build holds every row and the
+/// test reads each system's order. [Claude Sonnet 5.5, 2026-12-18]
+pub fn auto_for(os: &str) -> Vec<Device> {
+    PROVIDERS.iter().filter(|row| row.on(os)).map(|row| row.auto).collect()
+}
+
+/// The automatic order on this system
+pub fn auto() -> Vec<Device> {
+    auto_for(std::env::consts::OS)
+}
+
+/// What: sets up the vendors that run on this system, to call first thing in `main`, while the program has one
+/// thread. Why: MIGraphX reads its cache folder from the environment, which cannot be changed safely later.
+/// [Claude Sonnet 5.5, 2026-12-18]
+pub fn prepare() {
+    for row in PROVIDERS.iter().filter(|row| row.on(std::env::consts::OS)) {
+        if let Some(prepare) = row.prepare {
+            prepare();
+        }
+    }
+}
+
+/// What: whether MIGraphX runs the fp32 model in fp16 itself: only when CUBE_MIGRAPHX_FP16 is "1". Why: split out
+/// of `migraphx` so it is tried without setting the environment. [Claude Sonnet 5.5, 2026-12-18]
+fn migraphx_fp16(setting: Option<&str>) -> bool {
+    setting == Some("1")
+}
+
+/// MIGraphX with the fp16 choice of the environment. [Claude Sonnet 5.5, 2026-12-18]
+fn migraphx(_: Device) -> Option<ExecutionProviderDispatch> {
+    let fp16 = migraphx_fp16(std::env::var("CUBE_MIGRAPHX_FP16").ok().as_deref());
+    Some(ep::MIGraphX::default().with_fp16(fp16).build().error_on_failure())
+}
+
+/// OpenVINO on the processor, the GPU or the NPU, named by the device. Compiled models are kept: a GPU or an
+/// NPU takes seconds to compile them at each start otherwise. An NPU runs fixed shapes only: compiled again for
+/// each batch size met. [Claude Sonnet 5.5, 2026-12-18]
+fn openvino(device: Device) -> Option<ExecutionProviderDispatch> {
+    let target = device.name().trim_start_matches("openvino-").to_uppercase();
+    let cache = std::env::temp_dir().join("cubevision-openvino");
+    let openvino = ep::OpenVINO::default().with_device_type(target).with_cache_dir(cache.display());
+    let openvino = if device == Device::OpenVinoNpu { openvino.with_dynamic_shapes(false) } else { openvino };
+    Some(openvino.build().error_on_failure())
+}
+
+/// What: the folder of MIGraphX's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary folder.
+/// Why: split out of `default_migraphx_cache` so it is tried without setting the environment.
+/// [Claude Sonnet 5.5, 2026-12-18]
+fn migraphx_cache_dir(xdg_cache_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
+    let base = xdg_cache_home.map(PathBuf::from).or_else(|| home.map(|home| PathBuf::from(home).join(".cache"))).unwrap_or(temp);
+    base.join("cubevision-migraphx")
+}
+
+/// MIGraphX compiles the models for minutes and saves them to this folder; ONNX Runtime 1.29 writes them to "/"
+/// when none is named. Set before any thread starts, as the environment must be. Moved here from `main.rs`.
+/// [Claude Sonnet 5.5, 2026-12-18]
+fn default_migraphx_cache() {
+    if std::env::var_os("ORT_MIGRAPHX_MODEL_CACHE_PATH").is_some() {
+        return;
+    }
+    let dir = migraphx_cache_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
+    // A failure is said, not hidden: without the folder MIGraphX fails later with no clue why
+    match std::fs::create_dir_all(&dir) {
+        // SAFETY: called first thing in main, while the program has a single thread
+        Ok(()) => unsafe { std::env::set_var("ORT_MIGRAPHX_MODEL_CACHE_PATH", &dir) },
+        Err(e) => eprintln!("note: cannot create {} ({e}): MIGraphX will not be able to save its compiled models", dir.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if a device is in no row or in two, a name is used twice, or a row's automatic device is not one of
+    /// its own. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn every_device_is_in_one_row_and_named_once() {
+        let devices: Vec<_> = PROVIDERS.iter().flat_map(|row| row.devices.iter().copied()).collect();
+        for (i, (device, name)) in devices.iter().enumerate() {
+            assert!(devices[..i].iter().all(|(d, n)| d != device && n != name), "{device:?} {name}");
+            assert_eq!(device.provider().vendor, PROVIDERS.iter().find(|r| r.devices.contains(&(*device, *name))).unwrap().vendor);
+        }
+        for row in &PROVIDERS {
+            assert!(row.devices.iter().any(|(d, _)| *d == row.auto), "{}", row.vendor);
+            assert!(!row.systems.is_empty(), "{}", row.vendor);
+        }
+    }
+
+    /// Breaks if the automatic order changes unseen on one of the three systems: the vendors that run there, once
+    /// each, the processor last. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn each_system_has_its_own_automatic_order() {
+        use Device::*;
+        assert_eq!(auto_for("windows"), [Cuda, DirectMl, OpenVinoGpu, Cpu]);
+        assert_eq!(auto_for("linux"), [Cuda, MiGraphX, OpenVinoGpu, Cpu]);
+        assert_eq!(auto_for("macos"), [Cpu]);
+        assert_eq!(auto().last(), Some(&Cpu));
+    }
+
+    /// Breaks if MIGraphX is given fp16 weights (it converts the fp32 model itself, the fp16 files would not load)
+    /// or batches (it caches one compiled model per file), or CUDA and DirectML lose theirs.
+    /// [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn the_rows_say_what_each_vendor_takes() {
+        for (device, fp16, batches) in [
+            (Device::Cuda, true, true),
+            (Device::DirectMl, true, true),
+            (Device::MiGraphX, false, false),
+            (Device::OpenVinoCpu, false, true),
+            (Device::OpenVinoGpu, false, true),
+            (Device::OpenVinoNpu, false, true),
+            (Device::Cpu, false, true),
+        ] {
+            assert_eq!((device.provider().fp16, device.provider().batches), (fp16, batches), "{device:?}");
+        }
+    }
+
+    /// Breaks if a vendor without a bundled runtime is given one, or the automatic choice looks in a folder no
+    /// row owns. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn bundled_runtimes_are_the_rows_that_have_one() {
+        assert!(Device::MiGraphX.provider().bundles.is_empty());
+        for folder in AUTO_BUNDLES {
+            assert!(PROVIDERS.iter().any(|row| row.bundles.contains(&folder)), "{folder}");
+        }
+        assert_eq!(Device::OpenVinoNpu.provider().bundles, ["openvino"]);
+        assert_eq!(Device::Cpu.provider().bundles.first(), Some(&"openvino"));
+    }
+
+    /// Breaks if MIGraphX's fp16 is switched on by anything but "1", or the processor gets a provider (it must
+    /// run without one) or another device gets none. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn a_provider_is_built_for_each_device_but_the_processor() {
+        assert!(migraphx_fp16(Some("1")));
+        for setting in [None, Some("0"), Some(""), Some("true")] {
+            assert!(!migraphx_fp16(setting), "{setting:?}");
+        }
+        assert!(Device::Cpu.provider().provider(Device::Cpu).is_none());
+        for row in PROVIDERS.iter().filter(|row| row.vendor != "Processor") {
+            for (device, _) in row.devices {
+                assert!(row.provider(*device).is_some(), "{device:?}");
+            }
+        }
+    }
+
+    /// Breaks if MIGraphX's compiled models go to "/" (where ONNX Runtime puts them with no folder named) instead
+    /// of the cache folder, whichever of the variables is set. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn migraphx_caches_under_the_users_cache_folder() {
+        let (xdg, home) = (Some("/x".into()), Some("/home/u".into()));
+        assert_eq!(migraphx_cache_dir(xdg.clone(), home.clone(), "/tmp".into()), PathBuf::from("/x").join("cubevision-migraphx"));
+        assert_eq!(migraphx_cache_dir(None, home, "/tmp".into()), PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx"));
+        assert_eq!(migraphx_cache_dir(None, None, "/tmp".into()), PathBuf::from("/tmp").join("cubevision-migraphx"));
+    }
+}

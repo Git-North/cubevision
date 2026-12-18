@@ -9,16 +9,16 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ort::environment::Environment;
-use ort::ep::{self, ExecutionProviderDispatch};
 use ort::session::Session;
 use ort::value::TensorRef;
 use rayon::prelude::*;
 use serde_json::Value;
 
-use crate::device::{AUTO, Device, Precision};
+use crate::device::{Device, Precision};
 use crate::follow::{Detection, Detector, Look};
 use crate::geometry::{Letterbox, check, letterbox, tensor, unletterbox};
 use crate::output::{Reader, ReaderOutput};
+use crate::providers;
 
 /// Images run together. A GPU session that changes input shape from one run to the next pays about 100 ms, so
 /// batches are always padded to this size, and single images run in a session of their own.
@@ -128,22 +128,30 @@ pub fn metadata(dir: &Path) -> Result<Metadata> {
     Ok(Metadata { detector, reader })
 }
 
+/// The file name of the ONNX Runtime library on this system: `onnxruntime.dll`, `libonnxruntime.dylib` or
+/// `libonnxruntime.so`, from the system's own prefix and suffix, not a `cfg` per system.
+/// [Claude Sonnet 5.5, 2026-12-18]
+pub fn library_name() -> String {
+    format!("{}onnxruntime{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
+}
+
 /// The ONNX Runtime library: the one `ORT_DYLIB_PATH` names, else the one next to the executable
 pub fn library() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) {
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    library_in(std::env::var_os("ORT_DYLIB_PATH"), beside.as_deref())
+}
+
+/// What: `library` for a given `ORT_DYLIB_PATH` and executable folder. Why: the lookup takes its search places
+/// as input so the "not installed" error is tried with folders of a test, without touching the environment.
+/// [Claude Sonnet 5.5, 2026-12-18]
+pub fn library_in(named: Option<std::ffi::OsString>, beside: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = named.filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
     }
-    let name = if cfg!(windows) {
-        "onnxruntime.dll"
-    } else if cfg!(target_os = "macos") {
-        "libonnxruntime.dylib"
-    } else {
-        "libonnxruntime.so"
-    };
-    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    for dir in beside.iter().flat_map(|dir| [dir.clone(), dir.join("ort")]) {
-        if dir.join(name).is_file() {
-            return Ok(dir.join(name));
+    let name = library_name();
+    for dir in beside.iter().flat_map(|dir| [dir.to_path_buf(), dir.join("ort")]) {
+        if dir.join(&name).is_file() {
+            return Ok(dir.join(&name));
         }
     }
     bail!("ONNX Runtime not found: set ORT_DYLIB_PATH to its library ({name}), or put it next to the executable")
@@ -177,36 +185,9 @@ fn environment() -> Result<&'static Environment> {
     Ok(ENV.get_or_init(|| env))
 }
 
-/// What: whether MIGraphX runs the fp32 model in fp16 itself: only when CUBE_MIGRAPHX_FP16 is "1". Why: split out
-/// of `provider` so it is tried without setting the environment. [Claude Sonnet 5.5, 2026-12-18]
-fn migraphx_fp16(setting: Option<&str>) -> bool {
-    setting == Some("1")
-}
-
-fn provider(device: Device) -> Option<ExecutionProviderDispatch> {
-    match device {
-        Device::Cpu => None,
-        Device::Cuda => Some(ep::CUDA::default().build().error_on_failure()),
-        Device::DirectMl => Some(ep::DirectML::default().build().error_on_failure()),
-        Device::OpenVinoCpu | Device::OpenVinoGpu | Device::OpenVinoNpu => {
-            let target = device.name().trim_start_matches("openvino-").to_uppercase();
-            // Compiled models are kept: a GPU or an NPU takes seconds to compile them at each start otherwise
-            let cache = std::env::temp_dir().join("cubevision-openvino");
-            let openvino = ep::OpenVINO::default().with_device_type(target).with_cache_dir(cache.display());
-            // An NPU runs fixed shapes only: compiled again for each batch size met
-            let openvino = if device == Device::OpenVinoNpu { openvino.with_dynamic_shapes(false) } else { openvino };
-            Some(openvino.build().error_on_failure())
-        }
-        Device::MiGraphX => {
-            let fp16 = migraphx_fp16(std::env::var("CUBE_MIGRAPHX_FP16").ok().as_deref());
-            Some(ep::MIGraphX::default().with_fp16(fp16).build().error_on_failure())
-        }
-    }
-}
-
 fn open(path: &Path, device: Device) -> Result<Session> {
     let mut builder = Session::builder(environment()?).map_err(|e| anyhow!("{e}"))?;
-    if let Some(provider) = provider(device) {
+    if let Some(provider) = device.provider().provider(device) {
         builder = builder
             .with_execution_providers([provider])
             .map_err(|e| anyhow!("{e}"))?
@@ -409,7 +390,7 @@ fn brief(error: &anyhow::Error) -> String {
 }
 
 impl Models {
-    /// The models of `dir` on `device`, or on the first device of `AUTO` that runs them when none is asked for.
+    /// The models of `dir` on `device`, or on the first device of the automatic order (`providers::auto`) that runs them when none is asked for.
     /// A device asked for by name is that one or an error: never another in silence.
     pub fn load(dir: &Path, device: Option<Device>) -> Result<Models> {
         let meta = metadata(dir)?;
@@ -453,7 +434,7 @@ impl Models {
         weights(Precision::Fp32)?;
         environment()?;
         let mut failures = Vec::new();
-        for device in AUTO {
+        for device in providers::auto() {
             match on(device) {
                 Ok(mut models) => {
                     if device == Device::Cpu && !failures.is_empty() {
@@ -486,18 +467,31 @@ impl Models {
 mod tests {
     use super::*;
 
-    /// Breaks if MIGraphX's fp16 is switched on by anything but "1", or the processor gets a provider (it must
-    /// run without one) or another device gets none. [Claude Sonnet 5.5, 2026-12-18]
+    /// Breaks if the library lookup stops following its order (the named file, then the folder beside the program,
+    /// then its `ort` folder) or its "not installed" error stops saying how to name the library.
+    /// [Claude Sonnet 5.5, 2026-12-18]
     #[test]
-    fn a_provider_is_picked_for_each_device_but_the_processor() {
-        assert!(migraphx_fp16(Some("1")));
-        for setting in [None, Some("0"), Some(""), Some("true")] {
-            assert!(!migraphx_fp16(setting), "{setting:?}");
-        }
-        assert!(provider(Device::Cpu).is_none());
-        for device in [Device::Cuda, Device::DirectMl, Device::OpenVinoCpu, Device::OpenVinoGpu, Device::OpenVinoNpu, Device::MiGraphX] {
-            assert!(provider(device).is_some(), "{device:?}");
-        }
+    fn the_library_is_looked_for_where_it_is_told() {
+        let root = std::env::temp_dir().join(format!("cube-infer-{}-lookup", std::process::id()));
+        let (beside, ort) = (root.join("bin"), root.join("bin").join("ort"));
+        std::fs::create_dir_all(&ort).unwrap();
+        let name = library_name();
+        assert!(
+            name.contains("onnxruntime") && name.starts_with(std::env::consts::DLL_PREFIX) && name.ends_with(std::env::consts::DLL_SUFFIX)
+        );
+        // Nothing anywhere: said with the name to look for, and no other device is suggested
+        let error = library_in(None, Some(&beside)).unwrap_err().to_string();
+        assert!(error.contains("ORT_DYLIB_PATH") && error.contains(&name) && !error.contains("--device"), "{error}");
+        assert!(library_in(None, None).is_err());
+        // An empty name is no name
+        assert!(library_in(Some("".into()), Some(&beside)).is_err());
+        std::fs::write(ort.join(&name), "").unwrap();
+        assert_eq!(library_in(None, Some(&beside)).unwrap(), ort.join(&name));
+        std::fs::write(beside.join(&name), "").unwrap();
+        assert_eq!(library_in(None, Some(&beside)).unwrap(), beside.join(&name));
+        // The named one wins, found or not
+        assert_eq!(library_in(Some("/elsewhere/lib.so".into()), Some(&beside)).unwrap(), PathBuf::from("/elsewhere/lib.so"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

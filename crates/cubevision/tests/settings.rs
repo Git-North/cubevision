@@ -48,9 +48,9 @@ fn a_missing_or_broken_file_gives_the_defaults() {
 fn a_released_folder_offers_the_engines_it_has_a_runtime_for() {
     let beside = scratch("released");
     runtime(&beside, "directml");
-    assert_eq!(engines(&beside, true), [Engine::Auto, Engine::DirectMl, Engine::Cpu]);
+    assert_eq!(engines(&beside, "windows"), [Engine::Auto, Engine::DirectMl, Engine::Cpu]);
     runtime(&beside, "openvino");
-    assert_eq!(engines(&beside, true), [Engine::Auto, Engine::DirectMl, Engine::IntelGpu, Engine::IntelCpu, Engine::Cpu]);
+    assert_eq!(engines(&beside, "windows"), [Engine::Auto, Engine::DirectMl, Engine::IntelGpu, Engine::IntelCpu, Engine::Cpu]);
     // The processor alone runs on the OpenVINO build when there is one, the automatic choice on DirectML's
     assert!(library(Engine::Cpu, &beside).unwrap().ends_with(Path::new("openvino").join(library_name())));
     assert!(library(Engine::Auto, &beside).unwrap().ends_with(Path::new("directml").join(library_name())));
@@ -59,8 +59,11 @@ fn a_released_folder_offers_the_engines_it_has_a_runtime_for() {
 #[test]
 fn a_build_from_the_sources_offers_what_the_system_may_have() {
     let beside = scratch("sources");
-    assert!(engines(&beside, true).contains(&Engine::DirectMl));
-    assert!(!engines(&beside, false).contains(&Engine::DirectMl));
+    assert!(engines(&beside, "windows").contains(&Engine::DirectMl));
+    assert!(!engines(&beside, "linux").contains(&Engine::DirectMl));
+    // Each system is offered the vendors the table has for it: the Mac none of the PC's, the processor everywhere
+    assert_eq!(engines(&beside, "macos"), [Engine::Auto, Engine::Cpu]);
+    assert_eq!(engines(&beside, "linux"), [Engine::Auto, Engine::IntelGpu, Engine::IntelCpu, Engine::Cuda, Engine::Cpu]);
     assert_eq!(library(Engine::Auto, &beside), None);
 }
 

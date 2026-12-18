@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use cube_infer::device::Device;
+use cube_infer::providers::AUTO_BUNDLES;
 use serde_json::{Value, json};
 
 /// Where the models run, as the window offers it
@@ -62,27 +63,27 @@ impl Engine {
         }
     }
 
-    /// The folders of `runtime` whose ONNX Runtime runs it, the preferred one first
+    /// What: the folders of `runtime` whose ONNX Runtime runs it, the preferred one first: the table's `bundles`
+    /// of its device's row, and for the automatic choice `AUTO_BUNDLES`. Why: the vendors' folders are named in
+    /// `providers.rs` only. [Claude Sonnet 5.5, 2026-12-18]
     fn folders(self) -> &'static [&'static str] {
-        match self {
-            Engine::Auto => &["directml", "cuda", "openvino"],
-            Engine::DirectMl => &["directml"],
-            Engine::IntelGpu | Engine::IntelCpu => &["openvino"],
-            Engine::Cuda => &["cuda"],
-            Engine::Cpu => &["openvino", "directml", "cuda"],
+        match self.device() {
+            Some(device) => device.provider().bundles,
+            None => &AUTO_BUNDLES,
         }
+    }
+
+    /// Whether `os` (`std::env::consts::OS`) has it: the automatic choice and the processor everywhere, a
+    /// vendor's engine where the table has the vendor
+    fn on(self, os: &str) -> bool {
+        self.device().is_none_or(|device| device.provider().on(os))
     }
 }
 
-/// The name of the ONNX Runtime library on this system
-pub fn library_name() -> &'static str {
-    if cfg!(windows) {
-        "onnxruntime.dll"
-    } else if cfg!(target_os = "macos") {
-        "libonnxruntime.dylib"
-    } else {
-        "libonnxruntime.so"
-    }
+/// What: the name of the ONNX Runtime library on this system. Why: the system's own prefix and suffix, from
+/// `cube-infer`, not a `cfg` per system. [Claude Sonnet 5.5, 2026-12-18]
+pub fn library_name() -> String {
+    cube_infer::models::library_name()
 }
 
 /// The ONNX Runtime an engine runs on, in the `runtime` folder beside the program (the released zip has one
@@ -92,13 +93,10 @@ pub fn library(engine: Engine, beside: &Path) -> Option<PathBuf> {
 }
 
 /// The engines offered: with a `runtime` folder beside the program, those it holds a runtime for; without one
-/// (a build run from its sources), those the system may have
-pub fn engines(beside: &Path, windows: bool) -> Vec<Engine> {
+/// (a build run from its sources), those the table has for `os` (`std::env::consts::OS`). [Claude Sonnet 5.5, 2026-12-18]
+pub fn engines(beside: &Path, os: &str) -> Vec<Engine> {
     let released = beside.join("runtime").is_dir();
-    Engine::ALL
-        .into_iter()
-        .filter(|&engine| if released { library(engine, beside).is_some() } else { engine != Engine::DirectMl || windows })
-        .collect()
+    Engine::ALL.into_iter().filter(|&engine| if released { library(engine, beside).is_some() } else { engine.on(os) }).collect()
 }
 
 /// The engine of a first start: Intel graphics run the models about twice as fast with OpenVINO as with DirectML
