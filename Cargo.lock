@@ -776,8 +776,15 @@ dependencies = [
 name = "cube-view"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "cube-core",
+ "eframe",
  "egui",
+ "egui-wgpu",
+ "naga",
+ "png",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
