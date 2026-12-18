@@ -97,7 +97,8 @@ struct Home {
     video: Option<PathBuf>,
     /// The path typed, where no file dialog is built
     typed: String,
-    gstreamer: bool,
+    /// Why GStreamer cannot be used (None: it can). Kept, not asked every frame: the check looks into its registry
+    gstreamer: Option<String>,
     can_install: Option<bool>,
     installing: Job<Result<(), String>>,
     install_failed: Option<String>,
@@ -139,7 +140,7 @@ impl Home {
             turn_at: 1.0,
             seed: now() | 1,
             video: None,
-            gstreamer: needs::gstreamer_ready(),
+            gstreamer: needs::gstreamer_problem(),
             can_install: None,
             installing: Job::Idle,
             install_failed: None,
@@ -199,11 +200,11 @@ impl Home {
 
     fn show(&mut self, ctx: &egui::Context) -> Option<Box<dyn Screen>> {
         if let Some(result) = self.installing.take() {
-            self.gstreamer = needs::gstreamer_ready();
+            self.gstreamer = needs::gstreamer_problem();
             self.install_failed = match result {
                 Err(e) => Some(e),
                 // GStreamer's libraries are loaded when cubevision starts: a new install is found at the next start
-                Ok(()) if !self.gstreamer => {
+                Ok(()) if self.gstreamer.is_some() => {
                     Some("GStreamer was installed but cannot be used yet: close cubevision and open it again".into())
                 }
                 Ok(()) => None,
@@ -323,14 +324,14 @@ impl Home {
                     false
                 }
             };
-            if !self.gstreamer {
+            if self.gstreamer.is_some() {
                 self.gstreamer_missing(ui, ctx);
             }
             let video = self.video.clone().filter(|video| video.is_file());
             if self.video.is_some() && video.is_none() {
                 ui.label(egui::RichText::new("That file was not found.").color(theme::ERROR));
             }
-            let can = ready && self.gstreamer && valid && video.is_some();
+            let can = ready && self.gstreamer.is_none() && valid && video.is_some();
             if theme::primary(ui, can, "Find the moves", theme::VIDEO).clicked()
                 && let Some(video) = video
                 && self.use_engine(ctx)
@@ -455,7 +456,7 @@ impl Home {
                 });
                 return;
             }
-            if let Some(why) = needs::gstreamer_problem() {
+            if let Some(why) = self.gstreamer.clone() {
                 ui.add(egui::Label::new(theme::faint(why)).wrap());
             }
             if let Some(failed) = &self.install_failed {
@@ -467,7 +468,7 @@ impl Home {
                     self.installing = Job::start(ctx, || needs::install_gstreamer().map_err(|e| format!("{e:#}")));
                 }
                 if ui.button("Check again").clicked() {
-                    self.gstreamer = needs::gstreamer_ready();
+                    self.gstreamer = needs::gstreamer_problem();
                 }
             });
             ui.horizontal_wrapped(|ui| {

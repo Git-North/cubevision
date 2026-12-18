@@ -174,6 +174,10 @@ fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Lates
 /// GStreamer; this is the cheap stand-in for the video, so no filter is asked of the video reader.
 /// [Claude Sonnet 5.5, 2026-12-18]
 fn cut(image: &Image, crop: Option<(u32, u32, u32, u32)>, (out_w, out_h): (u32, u32)) -> Image {
+    // An empty frame cannot be cut (and `width - 1` below would underflow): handed on as it is
+    if image.width == 0 || image.height == 0 {
+        return image.clone();
+    }
     let (x0, y0) = crop.map_or((0, 0), |(_, _, x, y)| ((x as usize).min(image.width - 1), (y as usize).min(image.height - 1)));
     let (w, h) = crop.map_or((image.width, image.height), |(w, h, _, _)| (w as usize, h as usize));
     let (w, h) = (w.min(image.width - x0).max(1), h.min(image.height - y0).max(1));
@@ -812,6 +816,9 @@ mod tests {
         let past = cut(&image, Some((10, 10, 3, 3)), (2, 2));
         assert_eq!((past.width, past.height, past.data.len()), (2, 2, 16));
         assert_eq!(cut(&image, Some((2, 2, 9, 9)), (1, 1)).data, [3, 3, 0, 255]);
+        // An empty frame is handed on, not cut (it would underflow)
+        let empty = Image { data: Vec::new(), width: 0, height: 0, t: 1.0 };
+        assert_eq!(cut(&empty, Some((2, 2, 0, 0)), (2, 2)), empty);
     }
 
     /// Breaks if the controls' program missing or failing stops the camera (it must only be noted), or a success
