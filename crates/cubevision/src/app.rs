@@ -95,7 +95,7 @@ struct Home {
     turn_at: f64,
     seed: u64,
     video: Option<PathBuf>,
-    /// The path typed, where no file dialog is built
+    /// The path typed or pasted, or the one the dialog or a drop gave
     typed: String,
     gstreamer: bool,
     can_install: Option<bool>,
@@ -108,6 +108,27 @@ struct Home {
     download_failed: Option<String>,
     /// What could not be started, said on top
     problem: Option<String>,
+}
+
+/// The kinds of file the video dialog lists first
+const VIDEO_TYPES: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
+
+/// What: the system's file dialog for a video, opened in the folder of the last one when that folder is still
+/// there. Why a function: the dialog cannot be opened in a test, but how it is asked for can be built.
+/// [Claude Sonnet 5.5, 2026-12-18]
+fn video_dialog(folder: Option<&Path>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new().add_filter("Videos", &VIDEO_TYPES);
+    match folder.filter(|folder| folder.is_dir()) {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
+}
+
+/// What: the path typed in the box, if there is one. Why trimmed: a path pasted from a file manager often carries a
+/// trailing space or line break. [Claude Sonnet 5.5, 2026-12-18]
+fn typed_video(typed: &str) -> Option<PathBuf> {
+    let typed = typed.trim();
+    (!typed.is_empty()).then(|| PathBuf::from(typed))
 }
 
 fn now() -> u64 {
@@ -409,36 +430,22 @@ impl Home {
         next
     }
 
+    /// What: the video to read: a button that opens the system's file dialog, a box to type or paste the path in,
+    /// and the window itself, where a file can be dropped. Why all three on every system: one code path, and the
+    /// box is the way out where no dialog can open (a Linux without a desktop portal). [Claude Sonnet 5.5, 2026-12-18]
     fn choose_video(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            #[cfg(windows)]
-            if ui.button("Choose a video").clicked() {
-                let mut dialog = rfd::FileDialog::new().add_filter("Videos", &["mp4", "webm", "mov", "mkv", "avi", "m4v"]);
-                if let Some(folder) = self.settings.folder.as_ref().filter(|folder| folder.is_dir()) {
-                    dialog = dialog.set_directory(folder);
-                }
-                if let Some(path) = dialog.pick_file() {
-                    self.typed = path.display().to_string();
-                    self.video = Some(path);
-                }
-            }
-            #[cfg(not(windows))]
+            if ui.button("Choose a video").clicked()
+                && let Some(path) = video_dialog(self.settings.folder.as_deref()).pick_file()
             {
-                let edit = theme::field(&mut self.typed, "The video's path").desired_width(ui.available_width() * 0.6);
-                if ui.add(edit).changed() {
-                    let typed = self.typed.trim();
-                    self.video = (!typed.is_empty()).then(|| PathBuf::from(typed));
-                }
+                self.typed = path.display().to_string();
+                self.video = Some(path);
             }
-            match &self.video {
-                Some(video) if cfg!(windows) => {
-                    let name = video.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    ui.label(egui::RichText::new(name).color(theme::TEXT)).on_hover_text(video.display().to_string());
-                }
-                _ => {
-                    ui.label(theme::faint("or drop one on this window"));
-                }
+            let edit = theme::field(&mut self.typed, "The video's path").desired_width(ui.available_width() * 0.6);
+            if ui.add(edit).changed() {
+                self.video = typed_video(&self.typed);
             }
+            ui.label(theme::faint("or drop one on this window"));
         });
     }
 
@@ -707,4 +714,28 @@ pub fn run(start: Start) -> Result<()> {
         };
         Box::new(Shell { home, screen, snapshot: start.snapshot })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if the path typed or pasted is not trimmed (a file manager's copy carries a space or a line break),
+    /// or an empty box still names a video. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn a_typed_path_is_trimmed_and_may_be_empty() {
+        assert_eq!(typed_video("  /videos/solve.mp4\n"), Some(PathBuf::from("/videos/solve.mp4")));
+        assert_eq!(typed_video(""), None);
+        assert_eq!(typed_video(" \t\n"), None);
+    }
+
+    /// Breaks if building the video dialog fails on this system (no dialog is opened) with a folder that is there,
+    /// one that is not, or none: the button builds it on every system now. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn the_video_dialog_is_built_with_or_without_a_folder() {
+        let _ = video_dialog(None);
+        let _ = video_dialog(Some(&std::env::temp_dir()));
+        let _ = video_dialog(Some(Path::new("/no/such/folder")));
+        assert!(VIDEO_TYPES.contains(&"mp4"));
+    }
 }
