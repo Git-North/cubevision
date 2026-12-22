@@ -54,6 +54,9 @@ fn a_released_folder_offers_the_engines_it_has_a_runtime_for() {
     // The processor alone runs on the OpenVINO build when there is one, the automatic choice on DirectML's
     assert!(library(Engine::Cpu, &beside).unwrap().ends_with(Path::new("openvino").join(library_name())));
     assert!(library(Engine::Auto, &beside).unwrap().ends_with(Path::new("directml").join(library_name())));
+    // A runtime of a vendor that is not on the system is not offered, though its folder is there
+    assert!(!engines(&beside, "linux").contains(&Engine::DirectMl));
+    assert!(engines(&beside, "windows").contains(&Engine::DirectMl));
 }
 
 #[test]
