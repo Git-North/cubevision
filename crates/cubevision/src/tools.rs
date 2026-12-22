@@ -23,14 +23,8 @@ use serde_json::Value;
 use crate::read::{FrameLoop, Read};
 
 /// A video read in batches, as the video mode reads it: what it is, its frames read, where, in how many seconds
-pub fn read_video(
-    video: &Path,
-    ffmpeg: &str,
-    mut models: Models,
-    scramble: &str,
-    hold: Option<&str>,
-) -> Result<(VideoInfo, Read, Device, f64)> {
-    let mut source = VideoReader::open(video, &VideoOptions { ffmpeg: ffmpeg.to_owned(), ..VideoOptions::default() })?;
+pub fn read_video(video: &Path, mut models: Models, scramble: &str, hold: Option<&str>) -> Result<(VideoInfo, Read, Device, f64)> {
+    let mut source = VideoReader::open(video, &VideoOptions::default())?;
     let info = source.info().clone();
     models.warm(BATCH)?;
     let Models { detector, reader, device, .. } = models;
@@ -77,10 +71,10 @@ pub fn truth(text: &str) -> Result<Truth> {
 }
 
 /// A video's reconstruction scored against its truth, printed
-pub fn eval(video: &Path, truth_file: &Path, ffmpeg: &str, models: Models) -> Result<bool> {
+pub fn eval(video: &Path, truth_file: &Path, models: Models) -> Result<bool> {
     let text = std::fs::read_to_string(truth_file).with_context(|| format!("reading {}", truth_file.display()))?;
     let truth = truth(&text).with_context(|| format!("{} is not the truth of a solve", truth_file.display()))?;
-    let (_, read, device, seconds) = read_video(video, ffmpeg, models, &truth.scramble, None)?;
+    let (_, read, device, seconds) = read_video(video, models, &truth.scramble, None)?;
     let Some(result) = analyze_readings(&read.frames, &truth.scramble, &AnalyzeOptions::default()) else {
         bail!("no face of a cube could be read in {}", video.display());
     };
@@ -111,8 +105,8 @@ struct Step {
 
 /// How long each step takes on a video, printed as a table: the same video and device give the same table,
 /// but for the machine's own jitter
-pub fn bench(video: &Path, scramble: &str, ffmpeg: &str, mut models: Models) -> Result<()> {
-    let mut source = VideoReader::open(video, &VideoOptions { ffmpeg: ffmpeg.to_owned(), ..VideoOptions::default() })?;
+pub fn bench(video: &Path, scramble: &str, mut models: Models) -> Result<()> {
+    let mut source = VideoReader::open(video, &VideoOptions::default())?;
     let info = source.info().clone();
     models.warm(BATCH)?;
     let Models { detector, mut reader, device, .. } = models;
@@ -170,7 +164,7 @@ pub fn bench(video: &Path, scramble: &str, ffmpeg: &str, mut models: Models) -> 
 
     let n = frames.len() as f64;
     let steps = [
-        Step { name: "capture (ffmpeg, decoding)", seconds: decode },
+        Step { name: "capture (GStreamer, decoding)", seconds: decode },
         Step { name: "detector (letterbox, model)", seconds: detect },
         Step { name: "crops", seconds: crop },
         Step { name: "reader (model)", seconds: read },

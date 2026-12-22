@@ -145,8 +145,6 @@ struct BenchArgs {
     /// Its scramble
     #[arg(long)]
     scramble: String,
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -158,8 +156,6 @@ struct EvalArgs {
     /// Its truth (default: the video's name with .truth.json)
     #[arg(long)]
     truth: Option<PathBuf>,
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -232,9 +228,6 @@ struct VideoArgs {
     /// Also write the frames as they were read to this file (JSON), to study the decoding alone
     #[arg(long, value_name = "FILE")]
     dump: Option<PathBuf>,
-    /// The ffmpeg to run
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -285,7 +278,6 @@ fn video(args: &VideoArgs) -> Result<bool> {
         scramble: args.scramble.clone(),
         hold: hold(colour(&args.top)?, colour(&args.front)?)?,
         cross: args.cross.as_deref().map(colour).transpose()?,
-        ffmpeg: args.ffmpeg.clone(),
         detect_every: args.detect_every,
         dump: args.dump.clone(),
     };
@@ -438,12 +430,12 @@ fn run() -> Result<bool> {
             Ok(true)
         }
         Some(Command::Bench(args)) => {
-            cubevision::tools::bench(&args.video, &args.scramble, &args.ffmpeg, load(&args.shared)?)?;
+            cubevision::tools::bench(&args.video, &args.scramble, load(&args.shared)?)?;
             Ok(true)
         }
         Some(Command::Eval(args)) => {
             let truth = args.truth.clone().unwrap_or_else(|| args.video.with_extension("truth.json"));
-            cubevision::tools::eval(&args.video, &truth, &args.ffmpeg, load(&args.shared)?)
+            cubevision::tools::eval(&args.video, &truth, load(&args.shared)?)
         }
         Some(Command::Serve(args)) => {
             let camera = cubevision::serve::CameraConfig {
