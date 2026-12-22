@@ -13,7 +13,9 @@ use cube_infer::{BoxF, Frame};
 
 #[test]
 fn every_device_is_named_as_it_is_asked_for() {
-    for name in ["cpu", "cuda", "directml", "openvino-cpu", "openvino-gpu", "openvino-npu"] {
+    for name in
+        ["cpu", "cuda", "directml", "openvino-cpu", "openvino-gpu", "openvino-npu", "migraphx", "coreml", "coreml-gpu", "coreml-ane"]
+    {
         assert_eq!(name.parse::<Device>().unwrap().name(), name);
     }
     let error = "openvino".parse::<Device>().unwrap_err().to_string();
@@ -156,6 +158,16 @@ fn cpu_matches_python() {
 #[ignore = "needs CUBE_MODELS, ORT_DYLIB_PATH and a CUDA runtime"]
 fn cuda_is_close_to_python() {
     against_python(Device::Cuda, 1e-2);
+}
+
+/// Breaks if Core ML (all its compute units, then the GPU alone, then the Neural Engine alone) stops running the
+/// models or drifts from the processor's answers by more than fp16 allows. [Claude Sonnet 5.5, 2026-12-18]
+#[test]
+#[ignore = "needs CUBE_MODELS, a Mac, and an ONNX Runtime with Core ML (Homebrew's)"]
+fn coreml_is_close_to_python() {
+    for device in [Device::CoreMl, Device::CoreMlGpu, Device::CoreMlNeuralEngine] {
+        against_python(device, 5e-2);
+    }
 }
 
 /// A crop with something in it: a gradient and a few coloured squares

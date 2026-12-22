@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 pub enum Engine {
     /// The first device that works
     Auto,
+    CoreMl,
     DirectMl,
     IntelGpu,
     IntelCpu,
@@ -21,12 +22,14 @@ pub enum Engine {
 }
 
 impl Engine {
-    pub const ALL: [Engine; 6] = [Engine::Auto, Engine::DirectMl, Engine::IntelGpu, Engine::IntelCpu, Engine::Cuda, Engine::Cpu];
+    pub const ALL: [Engine; 7] =
+        [Engine::Auto, Engine::CoreMl, Engine::DirectMl, Engine::IntelGpu, Engine::IntelCpu, Engine::Cuda, Engine::Cpu];
 
     /// Its name in the settings' file
     pub fn key(self) -> &'static str {
         match self {
             Engine::Auto => "auto",
+            Engine::CoreMl => "coreml",
             Engine::DirectMl => "directml",
             Engine::IntelGpu => "openvino-gpu",
             Engine::IntelCpu => "openvino-cpu",
@@ -43,6 +46,7 @@ impl Engine {
     pub fn label(self) -> &'static str {
         match self {
             Engine::Auto => "Automatic",
+            Engine::CoreMl => "Apple graphics and Neural Engine (Core ML)",
             Engine::DirectMl => "Graphics card (DirectML)",
             Engine::IntelGpu => "Intel graphics (OpenVINO)",
             Engine::IntelCpu => "Processor (OpenVINO)",
@@ -55,6 +59,7 @@ impl Engine {
     pub fn device(self) -> Option<Device> {
         match self {
             Engine::Auto => None,
+            Engine::CoreMl => Some(Device::CoreMl),
             Engine::DirectMl => Some(Device::DirectMl),
             Engine::IntelGpu => Some(Device::OpenVinoGpu),
             Engine::IntelCpu => Some(Device::OpenVinoCpu),
@@ -95,10 +100,12 @@ pub fn library(engine: Engine, beside: &Path) -> Option<PathBuf> {
 /// The engines offered: with a `runtime` folder beside the program, those it holds a runtime for; without one
 /// (a build run from its sources), those the table has for `os` (`std::env::consts::OS`). Both only keep the
 /// engines the table has for `os`: a runtime folder of a vendor that is not on this system is not offered (said by
-/// a Sourcery review). [Claude Sonnet 5.5, 2026-12-22]
+/// a Sourcery review). An engine with no folder of its own in the table (Core ML) runs on the system's ONNX Runtime
+/// and is offered with a `runtime` folder too, or a packaged install could not choose it. [Claude Sonnet 5.5, 2026-12-22]
 pub fn engines(beside: &Path, os: &str) -> Vec<Engine> {
     let released = beside.join("runtime").is_dir();
-    Engine::ALL.into_iter().filter(|&engine| engine.on(os) && (!released || library(engine, beside).is_some())).collect()
+    let has_runtime = |engine: Engine| engine.folders().is_empty() || library(engine, beside).is_some();
+    Engine::ALL.into_iter().filter(|&engine| engine.on(os) && (!released || has_runtime(engine))).collect()
 }
 
 /// The engine of a first start: Intel graphics run the models about twice as fast with OpenVINO as with DirectML

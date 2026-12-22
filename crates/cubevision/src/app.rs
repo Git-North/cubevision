@@ -555,6 +555,7 @@ pub fn shown(request: &Request, solve: Solve, snapshot: Snapshot) -> Shown {
         ffmpeg: request.ffmpeg.clone(),
         title: request.video.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         scramble: request.scramble.clone(),
+        ms_per_frame: crate::solve::ms_per_frame(solve.read_seconds, solve.frames_read),
         device: solve.device,
         mirrored: solve.mirrored,
         warning: solve.warning.map(str::to_owned),
