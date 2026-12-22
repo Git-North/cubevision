@@ -22,8 +22,11 @@ pub struct Provider {
     pub devices: &'static [(Device, &'static str)],
     /// The device the automatic order tries for this vendor
     pub auto: Device,
-    /// The systems (`std::env::consts::OS`) it is tried and offered on; the others never have it
+    /// The systems (`std::env::consts::OS`) it is offered on; the others never have it
     pub systems: &'static [&'static str],
+    /// The automatic order tries it (on the systems above); false: only when asked for, in the settings or by
+    /// `--device`
+    pub in_auto: bool,
     /// Takes the fp16 weights; false: the fp32 ones (the vendor converts them itself where it can)
     pub fp16: bool,
     /// A session fed batches of images works on it; false: one image at a time
@@ -44,6 +47,9 @@ pub static PROVIDERS: [Provider; 6] = [
         devices: &[(Device::CoreMl, "coreml"), (Device::CoreMlGpu, "coreml-gpu"), (Device::CoreMlNeuralEngine, "coreml-ane")],
         auto: Device::CoreMl,
         systems: &["macos"],
+        // Measured on an M2 Max with both models: 34 to 45 ms a frame on Core ML against 29 ms on the processor, and
+        // 180 to 191 ms a batch of 8 against 138 ms. Slower than the processor, so it is a choice, not the default
+        in_auto: false,
         // Core ML computes in fp16 on the GPU and the Neural Engine by itself from the fp32 model, as OpenVINO does
         fp16: false,
         batches: true,
@@ -57,6 +63,7 @@ pub static PROVIDERS: [Provider; 6] = [
         devices: &[(Device::Cuda, "cuda")],
         auto: Device::Cuda,
         systems: &["windows", "linux"],
+        in_auto: true,
         fp16: true,
         batches: true,
         bundles: &["cuda"],
@@ -68,6 +75,7 @@ pub static PROVIDERS: [Provider; 6] = [
         devices: &[(Device::DirectMl, "directml")],
         auto: Device::DirectMl,
         systems: &["windows"],
+        in_auto: true,
         fp16: true,
         batches: true,
         bundles: &["directml"],
@@ -79,6 +87,7 @@ pub static PROVIDERS: [Provider; 6] = [
         devices: &[(Device::MiGraphX, "migraphx")],
         auto: Device::MiGraphX,
         systems: &["linux"],
+        in_auto: true,
         // Converts the fp32 model itself (CUBE_MIGRAPHX_FP16), the fp16 files would not load
         fp16: false,
         // It caches one compiled model per file whatever the batch size: a batch session would load the program
@@ -93,6 +102,7 @@ pub static PROVIDERS: [Provider; 6] = [
         devices: &[(Device::OpenVinoCpu, "openvino-cpu"), (Device::OpenVinoGpu, "openvino-gpu"), (Device::OpenVinoNpu, "openvino-npu")],
         auto: Device::OpenVinoGpu,
         systems: &["windows", "linux"],
+        in_auto: true,
         // Runs a GPU or an NPU in fp16 by itself from the fp32 model (its GPU plugin does not compile every fp16
         // conversion of the reader): the same network
         fp16: false,
@@ -106,6 +116,7 @@ pub static PROVIDERS: [Provider; 6] = [
         devices: &[(Device::Cpu, "cpu")],
         auto: Device::Cpu,
         systems: EVERYWHERE,
+        in_auto: true,
         fp16: false,
         batches: true,
         // Any of the runtimes runs it, the OpenVINO one is the lightest
@@ -131,11 +142,12 @@ impl Provider {
     }
 }
 
-/// What: the devices tried, in order, when none is asked for, on `os`: each vendor that runs there once, the
-/// processor last. Why: a runtime check on the system's name, not a `cfg`, so one build holds every row and the
-/// test reads each system's order. [Claude Sonnet 5.5, 2026-12-18]
+/// What: the devices tried, in order, when none is asked for, on `os`: each vendor that runs there and is in the
+/// automatic order once, the processor last. Why: a runtime check on the system's name, not a `cfg`, so one build
+/// holds every row and the test reads each system's order; Core ML is left out of it as it measured slower than
+/// the processor (see its row). [Claude Sonnet 5.5, 2026-12-22]
 pub fn auto_for(os: &str) -> Vec<Device> {
-    PROVIDERS.iter().filter(|row| row.on(os)).map(|row| row.auto).collect()
+    PROVIDERS.iter().filter(|row| row.on(os) && row.in_auto).map(|row| row.auto).collect()
 }
 
 /// The automatic order on this system
@@ -179,9 +191,9 @@ fn openvino(device: Device) -> Option<ExecutionProviderDispatch> {
 
 /// Core ML on the compute units the device names, in the "NeuralNetwork" model format (`ort`'s default). Why that
 /// format: tried on a Mac with Homebrew's ONNX Runtime 1.32, the newer "MLProgram" format fails to build the
-/// reader's execution plan (error -14) on every compute unit, the older one loads and runs. Why no benchmark
-/// against the processor: the user chose hardware acceleration whenever it is there; the processor stays a
-/// choice in the settings. [Claude Sonnet 5.5, 2026-12-18]
+/// reader's execution plan (error -14) on every compute unit, the older one loads and runs. Not in the automatic
+/// order: on an M2 Max it ran 34 to 45 ms a frame against 29 ms on the processor, so it is chosen in the
+/// settings or with `--device coreml`. [Claude Sonnet 5.5, 2026-12-22]
 fn coreml(device: Device) -> Option<ExecutionProviderDispatch> {
     let units = match device {
         Device::CoreMlGpu => ep::coreml::ComputeUnits::CPUAndGPU,
@@ -235,14 +247,16 @@ mod tests {
     }
 
     /// Breaks if the automatic order changes unseen on one of the three systems: the vendors that run there, once
-    /// each, the processor last. [Claude Sonnet 5.5, 2026-12-18]
+    /// each, the processor last, and Core ML never in it (slower than the processor on the Mac measured, so only
+    /// asked for) though it is offered on the Mac. [Claude Sonnet 5.5, 2026-12-22]
     #[test]
     fn each_system_has_its_own_automatic_order() {
         use Device::*;
         assert_eq!(auto_for("windows"), [Cuda, DirectMl, OpenVinoGpu, Cpu]);
         assert_eq!(auto_for("linux"), [Cuda, MiGraphX, OpenVinoGpu, Cpu]);
-        assert_eq!(auto_for("macos"), [CoreMl, Cpu]);
+        assert_eq!(auto_for("macos"), [Cpu]);
         assert_eq!(auto().last(), Some(&Cpu));
+        assert!(Device::CoreMl.provider().on("macos") && !auto_for("macos").contains(&CoreMl));
     }
 
     /// Breaks if MIGraphX is given fp16 weights (it converts the fp32 model itself, the fp16 files would not load)

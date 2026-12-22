@@ -134,13 +134,14 @@ The models are trained once and exported to ONNX. The same file runs everywhere 
 | AMD GPU | DirectML | MIGraphX | no |
 | Apple silicon, Intel Macs (macOS) | none | none | Core ML (processor, GPU, Neural Engine); tried on an M2 Max, see below |
 
-On a Mac the automatic order is Core ML, then the processor; on Windows CUDA, DirectML, OpenVINO's GPU, then the
+On a Mac the automatic order is the processor alone; on Windows CUDA, DirectML, OpenVINO's GPU, then the
 processor; on Linux CUDA, MIGraphX, OpenVINO's GPU, then the processor (`crates/cube-infer/src/providers.rs`
 holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew install onnxruntime`, then
 `ORT_DYLIB_PATH=/opt/homebrew/lib/libonnxruntime.dylib`) does. `--device coreml|coreml-gpu|coreml-ane` picks the
-processor with all units, the GPU or the Neural Engine; `--device cpu` skips Core ML. On an M2 Max both models
-ran slower on Core ML than on the processor (see the pull request), and the automatic order still takes Core ML:
-the choice is "use the hardware when it is there".
+processor with all units, the GPU or the Neural Engine, and so does the engine choice in the settings. On an M2
+Max both models ran slower on Core ML than on the processor (34 to 45 ms a frame against 29 ms; a batch of 8
+180 to 191 ms against 138 ms), so the automatic order does not take it: the window shows the device and the
+time per frame, to compare the two on your own Mac.
 
 OpenVINO on Linux needs an ONNX Runtime built with it, and the stock one has none. The quickest source is the
 `onnxruntime-openvino` wheel from PyPI (Linux x86-64, bundles OpenVINO): `pip install onnxruntime-openvino`, then
