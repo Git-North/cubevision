@@ -1,9 +1,9 @@
 //! The models' zip unpacked and checked, without the network
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use cubevision::fetch::{unpack, verify};
+use cubevision::fetch::{download, folder, install, present, unpack, verify};
 use sha2::{Digest, Sha256};
 
 fn scratch(name: &str) -> PathBuf {
@@ -87,4 +87,85 @@ fn weights_that_are_not_the_ones_described_are_refused() {
     // Not a zip, an empty zip
     assert!(unpack(b"not a zip", &dir).unwrap_err().to_string().contains("not a zip"));
     assert!(unpack(&zipped(&[("readme.md", b"hello")]), &dir).unwrap_err().to_string().contains("no model"));
+}
+
+/// A models' zip whose weights are `reader` where its description tells those of "reader weights"
+fn models(reader: &[u8]) -> Vec<u8> {
+    let (d, r) = descriptions(b"detector weights", b"reader weights");
+    zipped(&[
+        ("cube-detector.json", d.as_bytes()),
+        ("cube-reader.json", r.as_bytes()),
+        ("cube-detector.fp16.onnx", b"detector weights"),
+        ("cube-detector.fp32.onnx", b"detector weights"),
+        ("cube-reader.fp16.onnx", reader),
+    ])
+}
+
+/// Breaks if a bad download leaves anything in the folder, or spoils the models already there: the window would take
+/// broken weights for models and hide the error. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn a_bad_download_changes_nothing() {
+    let dir = scratch("staged");
+    assert!(install(&models(b"cut short"), &dir).is_err());
+    assert!(!present(&dir), "a failed download is not models");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "it leaves nothing behind");
+    let (written, checked) = install(&models(b"reader weights"), &dir).unwrap();
+    assert_eq!((written.len(), checked), (5, 2));
+    assert!(present(&dir));
+    for bad in [models(b"cut short"), b"not a zip".to_vec()] {
+        assert!(install(&bad, &dir).is_err());
+        assert!(present(&dir) && verify(&dir).is_ok(), "the models that were there are whole");
+    }
+    // Weights that went missing: not whole any more, so the download is offered again
+    std::fs::remove_file(dir.join("cube-detector.fp32.onnx")).unwrap();
+    assert!(!present(&dir));
+    // Descriptions that are broken, or name nothing
+    install(&models(b"reader weights"), &dir).unwrap();
+    for broken in ["{", "{}", r#"{"variants":{}}"#, r#"{"variants":{"full":{}}}"#] {
+        std::fs::write(dir.join("cube-reader.json"), broken).unwrap();
+        assert!(!present(&dir), "{broken}");
+    }
+}
+
+/// Breaks if a download is not fetched, told as it goes and put in the folder, or a server's error is hidden.
+/// The server is one of the test's own, on this machine. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn models_are_downloaded_and_put_in_place() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = server.server_addr().to_ip().unwrap();
+    std::thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let found = request.url() == "/models.zip";
+            let (status, body) = if found { (200, models(b"reader weights")) } else { (404, Vec::new()) };
+            let _ = request.respond(tiny_http::Response::from_data(body).with_status_code(status));
+        }
+    });
+    let dir = scratch("server");
+    let mut told = Vec::new();
+    let (written, checked) = download(&dir, &format!("http://{address}/models.zip"), &mut |got, all| told.push((got, all))).unwrap();
+    assert_eq!((written.len(), checked), (5, 2));
+    let &(got, all) = told.last().expect("the progress is told");
+    assert_eq!(all, Some(got));
+    assert!(download(&dir, &format!("http://{address}/none.zip"), &mut |_, _| {}).is_err());
+    assert!(present(&dir));
+}
+
+/// Breaks if the released zip's models are looked for away from it, or an installed program would write beside
+/// itself, where it may not. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn the_models_folder_is_the_programs_own_or_the_users() {
+    let beside = scratch("beside");
+    std::fs::create_dir_all(&beside).unwrap();
+    let data = Path::new("/data");
+    let users = Some(data.join("cubevision").join("models"));
+    assert_eq!(folder(Some(&beside), Some(data)), users);
+    assert_eq!(folder(None, Some(data)), users);
+    // Nowhere else is known: beside the program, as before
+    assert_eq!(folder(Some(&beside), None), Some(beside.join("models")));
+    assert_eq!(folder(None, None), None);
+    std::fs::create_dir_all(beside.join("runtime")).unwrap();
+    assert_eq!(folder(Some(&beside), Some(data)), Some(beside.join("models")));
+    std::fs::remove_dir_all(beside.join("runtime")).unwrap();
+    std::fs::create_dir_all(beside.join("models")).unwrap();
+    assert_eq!(folder(Some(&beside), Some(data)), Some(beside.join("models")));
 }

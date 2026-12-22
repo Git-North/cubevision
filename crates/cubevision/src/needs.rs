@@ -2,11 +2,13 @@
 //! models. GStreamer is checked by starting it and looking for the elements the media layer builds with;
 //! what is missing is named, and Windows can install it with winget. [Claude Sonnet 5.5, 2026-12-18]
 
+use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Result, bail};
 
 use crate::platform::{self, WINGET_ID, quiet};
+use crate::settings::{self, Engine};
 
 /// What: why GStreamer cannot be used, or None when it can. Why the text from the media layer: it says whether
 /// GStreamer did not start or which element (and package) is missing. [Claude Sonnet 5.5, 2026-12-18]
@@ -27,6 +29,22 @@ pub fn can_install_gstreamer() -> bool {
 /// What to type to install it oneself
 pub fn gstreamer_command() -> &'static str {
     platform::gstreamer_command()
+}
+
+/// What: why no ONNX Runtime can run the models, or None when one is there: in the program's `runtime` folder for
+/// this engine, or where the library is looked for otherwise. Why: it was the one thing a mode needs that the first
+/// screen did not say, so it failed only once a mode was started. That the library loads is not checked: it stays
+/// loaded, and the engine may still be changed. [Claude Opus 5.6, 2026-12-22]
+pub fn runtime_problem(engine: Engine, beside: &Path) -> Option<String> {
+    if settings::library(engine, beside).is_some() {
+        return None;
+    }
+    cube_infer::models::library().err().map(|e| format!("{e:#}"))
+}
+
+/// What to type to install ONNX Runtime oneself, where a command does it
+pub fn runtime_command() -> Option<&'static str> {
+    platform::runtime_command()
 }
 
 /// What: GStreamer installed with winget. Why `--exact --id`: the name alone could match another package. It is
@@ -67,6 +85,21 @@ mod tests {
         assert!(gstreamer_ready(), "{:?}", gstreamer_problem());
         assert!(!gstreamer_command().is_empty());
         let _ = can_install_gstreamer();
+    }
+
+    /// Breaks if a runtime in the program's own folder is said to be missing, or what is said without one is not what
+    /// loading the models would say. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn a_runtime_beside_the_program_is_enough() {
+        let beside = std::env::temp_dir().join(format!("cubevision-needs-{}", std::process::id()));
+        let folder = beside.join("runtime").join("directml");
+        std::fs::create_dir_all(&folder).unwrap();
+        let elsewhere = cube_infer::models::library().err().map(|e| format!("{e:#}"));
+        assert_eq!(runtime_problem(Engine::DirectMl, &beside), elsewhere);
+        std::fs::write(folder.join(settings::library_name()), b"").unwrap();
+        assert_eq!(runtime_problem(Engine::DirectMl, &beside), None);
+        std::fs::remove_dir_all(&beside).unwrap();
+        assert_eq!(runtime_command(), platform::runtime_command());
     }
 
     /// Breaks if the install from winget is reported as done when winget is missing or fails: on a system

@@ -43,13 +43,17 @@ fn a_failure_reaches_the_reader() {
 }
 
 #[test]
-fn missing_camera_is_explained_where_no_other_one_opens() {
-    // A PC with a camera opens that one in place of the missing one (Windows); with none, the error tells
-    match Camera::open(&CameraRequest { index: 99, ..CameraRequest::default() }) {
-        Ok(camera) => assert!(!cube_capture::cameras().is_empty(), "{:?}", camera.format()),
-        Err(error) => assert!(format!("{error:#}").contains("camera 99"), "{error:#}"),
-    }
+fn the_camera_asked_for_by_default() {
     assert_eq!(CameraRequest::default(), CameraRequest { index: 0, width: 1280, height: 720, fps: 30 });
+}
+
+/// Breaks if a camera that is not there does not give way to another one. Not run by default: it opens a real camera, and a
+/// plain `cargo test` asked the user for theirs. The words of the error have their test in `camera.rs`. [Claude Opus 5.6, 2026-12-22]
+#[test]
+#[ignore = "needs a camera"]
+fn another_camera_opens_in_place_of_a_missing_one() {
+    let camera = Camera::open(&CameraRequest { index: 99, ..CameraRequest::default() }).unwrap();
+    assert!(!cube_capture::cameras().is_empty(), "{:?}", camera.format());
 }
 
 #[test]

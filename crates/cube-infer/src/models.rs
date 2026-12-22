@@ -135,21 +135,44 @@ pub fn library_name() -> String {
     format!("{}onnxruntime{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
 }
 
-/// The ONNX Runtime library: the one `ORT_DYLIB_PATH` names, else the one next to the executable
+/// The ONNX Runtime library: the one `ORT_DYLIB_PATH` names, else the one next to the executable, else the one a
+/// package manager installed
 pub fn library() -> Result<PathBuf> {
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    library_in(std::env::var_os("ORT_DYLIB_PATH"), beside.as_deref())
+    let installed = installed_dirs(std::env::consts::OS, std::env::var_os("HOMEBREW_PREFIX"));
+    library_in(std::env::var_os("ORT_DYLIB_PATH"), beside.as_deref(), &installed)
+}
+
+/// What: the folders package managers put libraries in on `os`, Homebrew's own prefix first when it is told.
+/// Why: a build from the sources on a machine with `brew install onnxruntime` failed until ORT_DYLIB_PATH was set by
+/// hand. Why none on Windows: it has no such folder, and a guessed one could be made by any user and hold any DLL.
+/// [Claude Opus 5.6, 2026-12-22]
+fn installed_dirs(os: &str, homebrew: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let usual: &[&str] = match os {
+        "macos" => &["/opt/homebrew/lib", "/usr/local/lib"],
+        "linux" => &[
+            "/usr/local/lib",
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu",
+            "/home/linuxbrew/.linuxbrew/lib",
+        ],
+        _ => return Vec::new(),
+    };
+    let homebrew = homebrew.filter(|prefix| !prefix.is_empty()).map(|prefix| PathBuf::from(prefix).join("lib"));
+    homebrew.into_iter().chain(usual.iter().map(PathBuf::from)).collect()
 }
 
 /// What: `library` for a given `ORT_DYLIB_PATH` and executable folder. Why: the lookup takes its search places
 /// as input so the "not installed" error is tried with folders of a test, without touching the environment.
-/// [Claude Sonnet 5.5, 2026-12-18]
-pub fn library_in(named: Option<std::ffi::OsString>, beside: Option<&Path>) -> Result<PathBuf> {
+/// The installed folders come last: a library beside the program was put there for it. [Claude Opus 5.6, 2026-12-22]
+pub fn library_in(named: Option<std::ffi::OsString>, beside: Option<&Path>, installed: &[PathBuf]) -> Result<PathBuf> {
     if let Some(path) = named.filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     let name = library_name();
-    for dir in beside.iter().flat_map(|dir| [dir.to_path_buf(), dir.join("ort")]) {
+    for dir in beside.iter().flat_map(|dir| [dir.to_path_buf(), dir.join("ort")]).chain(installed.iter().cloned()) {
         if dir.join(&name).is_file() {
             return Ok(dir.join(&name));
         }
@@ -480,18 +503,35 @@ mod tests {
             name.contains("onnxruntime") && name.starts_with(std::env::consts::DLL_PREFIX) && name.ends_with(std::env::consts::DLL_SUFFIX)
         );
         // Nothing anywhere: said with the name to look for, and no other device is suggested
-        let error = library_in(None, Some(&beside)).unwrap_err().to_string();
+        let error = library_in(None, Some(&beside), &[]).unwrap_err().to_string();
         assert!(error.contains("ORT_DYLIB_PATH") && error.contains(&name) && !error.contains("--device"), "{error}");
-        assert!(library_in(None, None).is_err());
+        assert!(library_in(None, None, &[]).is_err());
         // An empty name is no name
-        assert!(library_in(Some("".into()), Some(&beside)).is_err());
+        assert!(library_in(Some("".into()), Some(&beside), &[]).is_err());
+        // One a package manager installed is found, after an installed folder that lacks it
+        let installed = [root.join("none"), root.join("lib")];
+        std::fs::create_dir_all(&installed[1]).unwrap();
+        std::fs::write(installed[1].join(&name), "").unwrap();
+        assert_eq!(library_in(None, Some(&beside), &installed).unwrap(), installed[1].join(&name));
+        // One beside the program comes before it
         std::fs::write(ort.join(&name), "").unwrap();
-        assert_eq!(library_in(None, Some(&beside)).unwrap(), ort.join(&name));
+        assert_eq!(library_in(None, Some(&beside), &installed).unwrap(), ort.join(&name));
         std::fs::write(beside.join(&name), "").unwrap();
-        assert_eq!(library_in(None, Some(&beside)).unwrap(), beside.join(&name));
+        assert_eq!(library_in(None, Some(&beside), &installed).unwrap(), beside.join(&name));
         // The named one wins, found or not
-        assert_eq!(library_in(Some("/elsewhere/lib.so".into()), Some(&beside)).unwrap(), PathBuf::from("/elsewhere/lib.so"));
+        assert_eq!(library_in(Some("/elsewhere/lib.so".into()), Some(&beside), &installed).unwrap(), PathBuf::from("/elsewhere/lib.so"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Breaks if Homebrew's ONNX Runtime is not looked for on a Mac, a prefix of one's own does not come first, or
+    /// Windows is given a folder that anyone may make. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn package_managers_folders_are_known_but_on_windows() {
+        assert_eq!(installed_dirs("macos", None), [PathBuf::from("/opt/homebrew/lib"), PathBuf::from("/usr/local/lib")]);
+        assert_eq!(installed_dirs("macos", Some("/my/brew".into()))[0], PathBuf::from("/my/brew").join("lib"));
+        assert_eq!(installed_dirs("macos", Some("".into())), installed_dirs("macos", None));
+        assert!(installed_dirs("linux", None).contains(&PathBuf::from("/usr/lib")));
+        assert!(installed_dirs("windows", Some("/my/brew".into())).is_empty());
     }
 
     #[test]

@@ -42,14 +42,14 @@ pub struct Start {
     pub screen: Snapshot,
 }
 
-/// Something run aside, and what it gave
+/// Something run aside, and what it gave or why it failed
 enum Job<T> {
     Idle,
-    Running(Receiver<T>),
+    Running(Receiver<Result<T, String>>),
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn start(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Self {
+    fn start(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
         let (done, wait) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -63,8 +63,9 @@ impl<T: Send + 'static> Job<T> {
         matches!(self, Job::Running(_))
     }
 
-    /// What it gave, once
-    fn take(&mut self) -> Option<T> {
+    /// What: what it gave, once. Why a thread that ended without a word is an error: it panicked, and the screen that
+    /// waited for it turned its spinner for ever. [Claude Opus 5.6, 2026-12-22]
+    fn take(&mut self) -> Option<Result<T, String>> {
         let Job::Running(wait) = self else { return None };
         match wait.try_recv() {
             Ok(out) => {
@@ -74,13 +75,15 @@ impl<T: Send + 'static> Job<T> {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 *self = Job::Idle;
-                None
+                Some(Err(crate::live::CRASHED.to_owned()))
             }
         }
     }
 }
 
 struct Home {
+    /// What lists the cameras. Why given: the tests must not touch the computer's own. [Claude Opus 5.6, 2026-12-22]
+    list_cameras: fn() -> Vec<(u32, String)>,
     /// The program's folder, where the released zip keeps its runtimes
     beside: PathBuf,
     models: PathBuf,
@@ -99,13 +102,15 @@ struct Home {
     typed: String,
     /// Why GStreamer cannot be used (None: it can). Kept, not asked every frame: the check looks into its registry
     gstreamer: Option<String>,
+    /// Why no ONNX Runtime can run the models on the engine chosen (None: one is there)
+    runtime: Option<String>,
     can_install: Option<bool>,
-    installing: Job<Result<(), String>>,
+    installing: Job<()>,
     install_failed: Option<String>,
     have_models: bool,
     /// Bytes received and to come
     downloaded: Arc<Mutex<(u64, Option<u64>)>>,
-    downloading: Job<Result<(), String>>,
+    downloading: Job<()>,
     download_failed: Option<String>,
     /// What could not be started, said on top
     problem: Option<String>,
@@ -149,7 +154,7 @@ fn now() -> u64 {
 }
 
 impl Home {
-    fn new(models: PathBuf, intel_graphics: bool) -> Self {
+    fn new(models: PathBuf, intel_graphics: bool, list_cameras: fn() -> Vec<(u32, String)>) -> Self {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
         let file = Settings::file();
         let settings = file.as_deref().map_or_else(Settings::default, Settings::load);
@@ -160,6 +165,7 @@ impl Home {
         cube.quarter_seconds = 0.45;
         Home {
             have_models: fetch::present(&models),
+            runtime: needs::runtime_problem(engine, &beside),
             beside,
             models,
             mirror: Arc::new(AtomicBool::new(settings.mirror)),
@@ -168,7 +174,8 @@ impl Home {
             file,
             engines,
             engine,
-            cameras: cube_capture::cameras(),
+            cameras: list_cameras(),
+            list_cameras,
             cube,
             turn_at: 1.0,
             seed: now() | 1,
@@ -196,9 +203,18 @@ impl Home {
 
     /// Back from a mode: what may have changed meanwhile is looked at again
     fn back(&mut self) {
-        self.cameras = cube_capture::cameras();
-        self.have_models = fetch::present(&self.models);
+        self.look_again();
         self.save();
+    }
+
+    /// What: what the modes need, looked for again: GStreamer, the cameras it lists, ONNX Runtime, the models. Why one
+    /// function: the cameras listed while GStreamer was missing are none, and stayed so where only one of the two was
+    /// looked at again. [Claude Opus 5.6, 2026-12-22]
+    fn look_again(&mut self) {
+        self.gstreamer = needs::gstreamer_problem();
+        self.cameras = if self.gstreamer.is_none() { (self.list_cameras)() } else { Vec::new() };
+        self.runtime = needs::runtime_problem(self.engine, &self.beside);
+        self.have_models = fetch::present(&self.models);
     }
 
     /// The models' runtime set for the engine chosen. False: this process already loaded another one, which it
@@ -233,11 +249,7 @@ impl Home {
 
     fn show(&mut self, ctx: &egui::Context) -> Option<Box<dyn Screen>> {
         if let Some(result) = self.installing.take() {
-            self.gstreamer = needs::gstreamer_problem();
-            // The cameras are listed again: the list made at the start (without GStreamer) was empty. [Claude Sonnet 5.5, 2026-12-22]
-            if self.gstreamer.is_none() {
-                self.cameras = cube_capture::cameras();
-            }
+            self.look_again();
             self.install_failed = match result {
                 Err(e) => Some(e),
                 // GStreamer's libraries are looked for again (see cube_capture's `libs`); one that still cannot be used
@@ -313,7 +325,15 @@ impl Home {
         if !self.have_models {
             self.models_missing(ui, ctx);
         }
-        let ready = self.have_models;
+        // What every mode needs is said on top, once: it was said in the Video card alone, while Live said there was no
+        // camera. [Claude Opus 5.6, 2026-12-22]
+        if self.gstreamer.is_some() {
+            self.gstreamer_missing(ui, ctx);
+        }
+        if let Some(why) = self.runtime.clone() {
+            self.runtime_missing(ui, &why);
+        }
+        let ready = self.have_models && self.runtime.is_none();
         let camera = !self.cameras.is_empty();
 
         theme::card(ui, Some(theme::LIVE), |ui| {
@@ -325,8 +345,14 @@ impl Home {
                 ))
                 .wrap(),
             );
-            if !camera {
-                ui.label(egui::RichText::new("No camera was found on this PC.").color(theme::WARNING));
+            if !camera && self.gstreamer.is_none() {
+                // The button here too: the one beside the list of cameras is out of view in most windows. [Claude Opus 5.6, 2026-12-22]
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("No camera was found. Plug one in, then:").color(theme::WARNING));
+                    if ui.button("Look again").clicked() {
+                        self.look_again();
+                    }
+                });
             }
             if theme::primary(ui, ready && camera, "Start live", theme::LIVE).clicked() && self.use_engine(ctx) {
                 self.problem = None;
@@ -362,9 +388,6 @@ impl Home {
                     false
                 }
             };
-            if self.gstreamer.is_some() {
-                self.gstreamer_missing(ui, ctx);
-            }
             let video = self.video.clone().filter(|video| video.is_file());
             if self.video.is_some() && video.is_none() {
                 ui.label(egui::RichText::new("That file was not found.").color(theme::ERROR));
@@ -417,6 +440,8 @@ impl Home {
 
         theme::card(ui, None, |ui| {
             ui.set_width(ui.available_width());
+            // What the words before the lists and the button after them leave, in a small window too. [Claude Opus 5.6, 2026-12-22]
+            let list = (ui.available_width() - 230.0).clamp(140.0, 280.0);
             egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                 ui.label(theme::muted("Camera"));
                 let shown = self.cameras.iter().find(|(index, _)| *index == self.settings.camera).or(self.cameras.first());
@@ -424,26 +449,38 @@ impl Home {
                 if let Some((index, _)) = shown {
                     self.settings.camera = *index;
                 }
-                egui::ComboBox::from_id_salt("camera").selected_text(name).width(280.0).show_ui(ui, |ui| {
-                    for (index, name) in &self.cameras {
-                        ui.selectable_value(&mut self.settings.camera, *index, name);
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("camera").selected_text(name).width(list).show_ui(ui, |ui| {
+                        for (index, name) in &self.cameras {
+                            ui.selectable_value(&mut self.settings.camera, *index, name);
+                        }
+                    });
+                    // A camera plugged in after the start was listed only once a mode had been left. [Claude Opus 5.6, 2026-12-22]
+                    if ui.button("Look again").on_hover_text("List the cameras again, after plugging one in").clicked() {
+                        self.look_again();
                     }
                 });
                 ui.end_row();
                 ui.label(theme::muted("Models run on"));
                 let before = self.engine;
-                egui::ComboBox::from_id_salt("engine").selected_text(self.engine.label()).width(280.0).show_ui(ui, |ui| {
+                let os = std::env::consts::OS;
+                egui::ComboBox::from_id_salt("engine").selected_text(self.engine.label(os)).width(list).show_ui(ui, |ui| {
                     for &engine in &self.engines {
-                        ui.selectable_value(&mut self.engine, engine, engine.label());
+                        ui.selectable_value(&mut self.engine, engine, engine.label(os));
                     }
                 });
                 if self.engine != before {
+                    self.runtime = needs::runtime_problem(self.engine, &self.beside);
                     self.save();
                     self.use_engine(ctx);
                 }
                 ui.end_row();
             });
-            ui.label(theme::faint("Intel graphics are fastest with OpenVINO, other graphics cards with DirectML. Changing it after a mode has run restarts cubevision."));
+            ui.add(egui::Label::new(theme::faint(Engine::advice(std::env::consts::OS))).wrap());
+            // Only the released zip has a runtime per engine, and only a change of runtime needs a restart. [Claude Opus 5.6, 2026-12-22]
+            if self.beside.join("runtime").is_dir() {
+                ui.label(theme::faint("Changing it after a mode has run restarts cubevision."));
+            }
         });
         next
     }
@@ -459,7 +496,8 @@ impl Home {
                 self.typed = path.display().to_string();
                 self.video = Some(path);
             }
-            let edit = theme::field(&mut self.typed, "The video's path").desired_width(ui.available_width() * 0.6);
+            // What the words after it leave: a share of the width pushed them past the edge of a small window. [Claude Opus 5.6, 2026-12-22]
+            let edit = theme::field(&mut self.typed, "The video's path").desired_width((ui.available_width() - 190.0).max(100.0));
             if ui.add(edit).changed() {
                 self.video = typed_video(&self.typed);
             }
@@ -492,11 +530,7 @@ impl Home {
                     self.installing = Job::start(ctx, || needs::install_gstreamer().map_err(|e| format!("{e:#}")));
                 }
                 if ui.button("Check again").clicked() {
-                    self.gstreamer = needs::gstreamer_problem();
-                    // Why: the camera list made while GStreamer was missing is empty, and stays so otherwise. [Claude Sonnet 5.5, 2026-12-22]
-                    if self.gstreamer.is_none() {
-                        self.cameras = cube_capture::cameras();
-                    }
+                    self.look_again();
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -507,6 +541,23 @@ impl Home {
                 }));
                 ui.label(egui::RichText::new(needs::gstreamer_command()).monospace().color(theme::TEXT));
             });
+        });
+    }
+
+    /// What: says no ONNX Runtime was found and how to get one. Why the reason too: it names the variable that names a
+    /// library, the way out where no command is known. [Claude Opus 5.6, 2026-12-22]
+    fn runtime_missing(&mut self, ui: &mut egui::Ui, why: &str) {
+        theme::banner(ui, theme::WARNING, "Running the models needs ONNX Runtime, which was not found", |ui| {
+            ui.add(egui::Label::new(theme::faint(why)).wrap());
+            if let Some(command) = needs::runtime_command() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::faint("Type this in a terminal, then press Check again:"));
+                    ui.label(egui::RichText::new(command).monospace().color(theme::TEXT));
+                });
+            }
+            if ui.button("Check again").clicked() {
+                self.look_again();
+            }
         });
     }
 
@@ -534,7 +585,7 @@ impl Home {
             if let Some(failed) = &self.download_failed {
                 ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
             }
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 if ui.button("Download the models").on_hover_text("About 70 MB, from cubevision's releases on GitHub").clicked() {
                     self.download_failed = None;
                     *self.downloaded.lock().unwrap() = (0, None);
@@ -545,8 +596,9 @@ impl Home {
                             .map_err(|e| format!("{e:#}"))
                     });
                 }
-                ui.label(theme::faint(format!("They go in {folder}")));
             });
+            // On a line of its own: beside the button, a long path was wrapped onto the cube. [Claude Opus 5.6, 2026-12-22]
+            ui.add(egui::Label::new(theme::faint(format!("They go in {folder}"))).wrap());
         });
     }
 }
@@ -557,7 +609,7 @@ struct ReadingScreen {
     request: Arc<Request>,
     progress: Arc<Mutex<Progress>>,
     cancel: Arc<AtomicBool>,
-    job: Job<Result<Option<Solve>, String>>,
+    job: Job<Option<Solve>>,
     failed: Option<(String, String)>,
     replay: Option<ReplayScreen>,
     started: Option<f64>,
@@ -718,7 +770,7 @@ pub fn run(start: Start) -> Result<()> {
     crate::window::run("cubevision", [1240.0, 780.0], move |cc| {
         // Intel's graphics, as the window's own renderer names them: OpenVINO is their fastest engine
         let intel = cc.wgpu_render_state.as_ref().is_some_and(|state| state.adapter.get_info().vendor == 0x8086);
-        let mut home = Home::new(start.models, intel);
+        let mut home = Home::new(start.models, intel, cube_capture::cameras);
         let ctx = &cc.egui_ctx;
         let screen: Option<Box<dyn Screen>> = match start.first {
             None => None,
@@ -767,5 +819,113 @@ mod tests {
         let kept = typed_video(spaced.to_str().unwrap());
         std::fs::remove_file(&spaced).unwrap();
         assert_eq!(kept, Some(spaced));
+    }
+
+    /// The words on the first screen, drawn without a window once `set` has changed what it knows. Why two passes: egui
+    /// measures some widgets in the first and shows them in the next. [Claude Opus 5.6, 2026-12-22]
+    fn words(models: &Path, set: impl FnOnce(&mut Home)) -> String {
+        drawn(models, egui::vec2(1240.0, 2400.0), set).into_iter().map(|(words, _)| words + "\n").collect()
+    }
+
+    /// The same in a window of a given size: each text drawn, with where it is. [Claude Opus 5.6, 2026-12-22]
+    fn drawn(models: &Path, size: egui::Vec2, set: impl FnOnce(&mut Home)) -> Vec<(String, egui::Rect)> {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut home = Home::new(models.to_path_buf(), false, Vec::new);
+        // Nothing of the test is kept in the user's settings
+        home.file = None;
+        set(&mut home);
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            shapes = ctx
+                .run(input(), |ctx| {
+                    assert!(home.show(ctx).is_none(), "no mode starts by itself");
+                })
+                .shapes;
+        }
+        fn text(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| text(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|clipped| text(&clipped.shape, &mut out));
+        out
+    }
+
+    /// Breaks if, in the smallest window, a text of the right side is drawn over the cube or past the window's edge, as the
+    /// models' folder was: seen only in a real window. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_first_screen_fits_the_smallest_window() {
+        let folder = PathBuf::from("/Users/somebody/Library/Application Support/cubevision/a folder with a long name/models");
+        let all = drawn(&folder, egui::vec2(900.0, 2400.0), |home| (home.gstreamer, home.cameras) = (None, Vec::new()));
+        for (words, at) in all.iter().filter(|(words, _)| !words.is_empty()) {
+            assert!(at.right() <= 900.0, "{words:?} goes past the edge: {at:?}");
+        }
+        let (_, models) = all.iter().find(|(words, _)| words.contains("They go in")).unwrap();
+        let (_, title) = all.iter().find(|(words, _)| words == "Live").unwrap();
+        assert!(models.left() >= title.left() - 8.0, "{models:?} is not on the right side, {title:?}");
+    }
+
+    /// Breaks if what a mode lacks is not said on the first screen, is said when nothing lacks, or a missing GStreamer
+    /// is blamed on the camera. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_first_screen_says_what_is_missing() {
+        let nowhere = std::env::temp_dir().join(format!("cubevision-app-{}-none", std::process::id()));
+        let nothing = |home: &mut Home| {
+            home.gstreamer = Some("GStreamer lacks videoflip".into());
+            home.runtime = Some("set ORT_DYLIB_PATH".into());
+            home.cameras = Vec::new();
+            home.download_failed = Some("the disk is full".into());
+        };
+        let lacking = words(&nowhere, nothing);
+        for said in ["needs GStreamer", "videoflip", "needs ONNX Runtime", "ORT_DYLIB_PATH", "Download the models", "the disk is full"] {
+            assert!(lacking.contains(said), "{said} is not said:\n{lacking}");
+        }
+        assert!(!lacking.contains("No camera was found"), "{lacking}");
+        let whole = words(&nowhere, |home| {
+            (home.gstreamer, home.runtime, home.have_models, home.cameras) = (None, None, true, Vec::new());
+        });
+        assert!(whole.contains("No camera was found") && whole.contains("Look again"), "{whole}");
+        assert!(whole.contains(Engine::advice(std::env::consts::OS)), "{whole}");
+        for said in ["needs GStreamer", "needs ONNX Runtime", "Download the models", "restarts cubevision"] {
+            assert!(!whole.contains(said), "{said} is said for nothing:\n{whole}");
+        }
+    }
+
+    /// Breaks if looking again does not find GStreamer (the tests run where it is), or takes a folder without models
+    /// for one with them. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn looking_again_finds_what_was_installed() {
+        let mut home = Home::new(std::env::temp_dir().join("cubevision-no-models"), false, Vec::new);
+        home.file = None;
+        (home.gstreamer, home.have_models) = (Some("missing".into()), true);
+        home.back();
+        assert_eq!(home.gstreamer, None);
+        assert!(!home.have_models);
+    }
+
+    /// Breaks if work that panicked leaves its screen waiting for ever, or what it gave comes twice. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn work_that_dies_is_an_error() {
+        let ctx = egui::Context::default();
+        let result = |mut job: Job<u32>| {
+            let since = std::time::Instant::now();
+            loop {
+                if let Some(result) = job.take() {
+                    assert!(!job.running() && job.take().is_none(), "given once");
+                    return result;
+                }
+                assert!(since.elapsed().as_secs() < 10, "no word of the end");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        assert_eq!(result(Job::start(&ctx, || Ok(7))), Ok(7));
+        assert_eq!(result(Job::start(&ctx, || Err("no".into()))), Err("no".into()));
+        let died = result(Job::start(&ctx, || panic!("a panic made by a test")));
+        assert_eq!(died, Err(crate::live::CRASHED.to_owned()));
     }
 }

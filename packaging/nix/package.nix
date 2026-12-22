@@ -10,7 +10,6 @@
   makeWrapper,
   gst_all_1,
   onnxruntime,
-  ffmpeg,
   vulkan-loader,
   libGL,
   libxkbcommon,
@@ -64,7 +63,7 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../../Cargo.lock;
   cargoBuildFlags = [ "-p" "cubevision" ];
 
-  # The tests take minutes and need ffmpeg and files; CI runs them on every change.
+  # The tests take minutes and need files the build does not have; CI runs them on every change.
   doCheck = false;
 
   nativeBuildInputs = [
@@ -87,9 +86,6 @@ rustPlatform.buildRustPackage {
       wrapArgs = [
         "--set-default ORT_DYLIB_PATH ${ortLibrary}"
         "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" gstPlugins}"
-        # ffmpeg and ffprobe: this base still reads video and Linux cameras through them (`needs::ffmpeg_ready` looks
-        # them up by name). Remove with the GStreamer port (PR 3), which drops ffmpeg. [Claude Sonnet 5.5, 2026-12-22]
-        "--prefix PATH : ${lib.makeBinPath [ ffmpeg ]}"
       ]
       ++ lib.optional stdenv.hostPlatform.isLinux "--prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath windowLibs}"
       ++ [ "--run 'export CUBE_MODELS=\"\${CUBE_MODELS:-${dataHome}/cubevision/models}\"'" ];

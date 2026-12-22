@@ -2,7 +2,8 @@
 //! checksums their own description gives
 
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,9 @@ pub const URL: &str = "https://github.com/10FX/cubevision/releases/latest/downlo
 
 /// Largest zip and largest file taken: several times the released ones, far under a zip bomb
 const MOST: u64 = 400 << 20;
+
+/// How long the server may say nothing before the download is given up
+const SILENT: Duration = Duration::from_secs(30);
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -96,7 +100,9 @@ pub fn fetch(dir: &Path, url: &str) -> Result<()> {
 /// The models' zip downloaded, unpacked into `dir` and checked: the files written and how many were checked.
 /// `progress` is told the bytes received so far, and how many are to come when the server says.
 pub fn download(dir: &Path, url: &str, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(Vec<String>, usize)> {
-    let response = ureq::get(url).call().with_context(|| format!("downloading {url}"))?;
+    // A server that goes silent ends the download with an error: ureq waits for ever by default. [Claude Opus 5.6, 2026-12-22]
+    let agent = ureq::AgentBuilder::new().timeout_connect(SILENT).timeout_read(SILENT).build();
+    let response = agent.get(url).call().with_context(|| format!("downloading {url}"))?;
     let all: Option<u64> = response.header("Content-Length").and_then(|length| length.parse().ok());
     let mut reader = response.into_reader().take(MOST);
     let mut zip = Vec::new();
@@ -109,12 +115,53 @@ pub fn download(dir: &Path, url: &str, progress: &mut dyn FnMut(u64, Option<u64>
         zip.extend_from_slice(&chunk[..n]);
         progress(zip.len() as u64, all);
     }
-    let written = unpack(&zip, dir)?;
-    let checked = verify(dir)?;
-    Ok((written, checked.len()))
+    install(&zip, dir)
 }
 
-/// Whether a folder holds models: the two descriptions the program reads first
+/// What: a models' zip put in `dir` once it is whole: unpacked in a folder of its own inside it, checked, then moved.
+/// Why: unpacked in place, a full disk or a wrong checksum left broken weights over the good ones, and `present` took
+/// them for models, so the window hid the error. The weights are moved before the descriptions, which `present` reads
+/// first. [Claude Opus 5.6, 2026-12-22]
+pub fn install(zip: &[u8], dir: &Path) -> Result<(Vec<String>, usize)> {
+    let part = dir.join(".download");
+    // Left by a download that was cut off
+    let _ = std::fs::remove_dir_all(&part);
+    let moved = (|| -> Result<(Vec<String>, usize)> {
+        let mut written = unpack(zip, &part)?;
+        let checked = verify(&part)?;
+        written.sort_by_key(|name| name.ends_with(".json"));
+        for name in &written {
+            std::fs::rename(part.join(name), dir.join(name)).with_context(|| format!("writing {}", dir.join(name).display()))?;
+        }
+        written.sort();
+        Ok((written, checked.len()))
+    })();
+    let _ = std::fs::remove_dir_all(&part);
+    moved
+}
+
+/// What: whether a folder holds models: the two descriptions, and every weights' file they name. Why the weights too:
+/// a folder with the descriptions alone was taken for whole, and the button that downloads them was gone. Their
+/// checksums are not read here (70 MB): `verify` does. [Claude Opus 5.6, 2026-12-22]
 pub fn present(dir: &Path) -> bool {
-    dir.join("cube-reader.json").is_file() && dir.join("cube-detector.json").is_file()
+    ["cube-detector.json", "cube-reader.json"].into_iter().all(|description| {
+        let read = std::fs::read_to_string(dir.join(description)).ok();
+        let Some(json) = read.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return false };
+        let Some(variants) = json["variants"].as_object().filter(|variants| !variants.is_empty()) else { return false };
+        variants.values().all(|variant| variant["file"].as_str().is_some_and(|file| dir.join(file).is_file()))
+    })
+}
+
+/// What: the models' folder when none is named: `models` beside the program when it is there or the program came with
+/// its own `runtime` folder (the released zip), else `cubevision/models` in the user's `data` folder. Why not beside
+/// the program always: an installed program's folder is often read-only, or wiped at each upgrade, and each build of
+/// the sources asked for its own download. [Claude Opus 5.6, 2026-12-22]
+pub fn folder(beside: Option<&Path>, data: Option<&Path>) -> Option<PathBuf> {
+    let own = beside.map(|dir| dir.join("models"));
+    let released = beside.is_some_and(|dir| dir.join("runtime").is_dir());
+    match (own, data) {
+        (Some(own), _) if released || own.is_dir() => Some(own),
+        (_, Some(data)) => Some(data.join("cubevision").join("models")),
+        (own, None) => own,
+    }
 }

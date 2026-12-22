@@ -90,3 +90,19 @@ fn engines_keep_their_names() {
     }
     assert_eq!(Engine::of("npu"), None);
 }
+
+/// Breaks if a system is told of an engine it cannot have, or a Mac that its processor is the slow choice (it measured
+/// faster than Core ML). [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn the_engines_words_follow_the_system() {
+    assert!(Engine::advice("windows").contains("DirectML"));
+    for os in ["macos", "linux"] {
+        assert!(!Engine::advice(os).contains("DirectML"), "{os}");
+    }
+    assert!(!Engine::Cpu.label("macos").contains("slow") && Engine::Cpu.label("windows").contains("slow"));
+    // Whatever the system, no two engines read the same in the list
+    for os in ["windows", "macos", "linux"] {
+        let labels: std::collections::HashSet<_> = Engine::ALL.iter().map(|engine| engine.label(os)).collect();
+        assert_eq!(labels.len(), Engine::ALL.len(), "{os}");
+    }
+}

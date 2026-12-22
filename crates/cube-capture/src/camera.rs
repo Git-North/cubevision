@@ -197,6 +197,19 @@ pub fn cameras() -> Vec<(u32, String)> {
     found.iter().enumerate().map(|(i, d)| (i as u32, d.display_name().to_string())).collect()
 }
 
+/// What: what is said when no camera opened: the one asked for, those found (`names`), and why the first one tried failed.
+/// Why apart: a test of it must not open the computer's real camera. [Claude Opus 5.6, 2026-12-22]
+fn not_opened(index: u32, names: &[String], problem: Option<String>) -> String {
+    let list = if names.is_empty() { "no camera found".to_string() } else { format!("cameras found: {}", names.join(", ")) };
+    match problem {
+        Some(why) if (index as usize) < names.len() => {
+            format!("camera {index} could not be opened, is it plugged in and free? {why} ({list})")
+        }
+        Some(why) => format!("camera {index} not found, and no other opens: {why} ({list})"),
+        None => format!("camera {index} not found: {list} (under WSL, Windows keeps the cameras)"),
+    }
+}
+
 pub struct Camera {
     latest: Latest<Image>,
     format: CameraFormat,
@@ -239,14 +252,7 @@ impl Camera {
                 }
             }
         }
-        let list = if names.is_empty() { "no camera found".to_string() } else { format!("cameras found: {}", names.join(", ")) };
-        match problem {
-            Some(why) if first < found.len() => {
-                bail!("camera {} could not be opened, is it plugged in and free? {why} ({list})", request.index)
-            }
-            Some(why) => bail!("camera {} not found, and no other opens: {why} ({list})", request.index),
-            None => bail!("camera {} not found: {list} (under WSL, Windows keeps the cameras)", request.index),
-        }
+        bail!(not_opened(request.index, &names, problem))
     }
 
     /// What: runs a pipeline from `source` in the best of `modes` and waits for its first frame. Why a source
@@ -433,6 +439,21 @@ mod tests {
 
     const fn mode(width: u32, height: u32, fps: u32, encoding: u8) -> Mode {
         Mode { width, height, fps, encoding }
+    }
+
+    /// Breaks if a camera that did not open is not told by its number, with the ones found and the reason. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn a_camera_that_did_not_open_is_explained() {
+        let names = ["0: Infrared".to_string(), "1: Webcam".to_string()];
+        let none = not_opened(99, &[], None);
+        assert!(none.contains("camera 99 not found: no camera found"), "{none}");
+        let busy = not_opened(1, &names, Some("in use".into()));
+        assert!(
+            busy.contains("camera 1 could not be opened") && busy.contains("in use") && busy.contains("0: Infrared, 1: Webcam"),
+            "{busy}"
+        );
+        let other = not_opened(2, &names, Some("in use".into()));
+        assert!(other.contains("camera 2 not found, and no other opens: in use"), "{other}");
     }
 
     #[test]

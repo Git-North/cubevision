@@ -25,7 +25,7 @@ struct Cli {
     /// Without a command: the window, on its first screen
     #[command(subcommand)]
     command: Option<Command>,
-    /// The folder of the models (default: `models` next to the program)
+    /// The folder of the models (default: `models` next to the program if it is there, else in the user's data folder)
     #[arg(long, env = "CUBE_MODELS")]
     models: Option<PathBuf>,
     #[arg(long, value_name = "PNG", hide = true)]
@@ -105,7 +105,7 @@ struct Shared {
     /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx, coreml, coreml-gpu, coreml-ane (default: the first that works)
     #[arg(long)]
     device: Option<Device>,
-    /// The folder of the models (default: `models` next to the program)
+    /// The folder of the models (default: `models` next to the program if it is there, else in the user's data folder)
     #[arg(long, env = "CUBE_MODELS")]
     models: Option<PathBuf>,
 }
@@ -132,7 +132,7 @@ struct LabelArgs {
 
 #[derive(clap::Args)]
 struct FetchArgs {
-    /// The folder to fill (default: `models` next to the program)
+    /// The folder to fill (default: `models` next to the program if it is there, else in the user's data folder)
     #[arg(long, env = "CUBE_MODELS")]
     models: Option<PathBuf>,
     /// Where the models' zip is
@@ -234,13 +234,14 @@ struct VideoArgs {
     shared: Shared,
 }
 
-/// The models' folder: the one named, else `models` next to the program
+/// The models' folder: the one named, else the default one (see `fetch::folder`)
 fn models_dir(named: &Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = named {
         return Ok(dir.clone());
     }
-    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("models")));
-    beside.context("the models' folder is not known: name it with --models")
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let data = cubevision::platform::data_dir(std::env::consts::OS, |name| std::env::var_os(name));
+    cubevision::fetch::folder(beside.as_deref(), data.as_deref()).context("the models' folder is not known: name it with --models")
 }
 
 /// What: the engine whose bundled runtime runs this device (None: none does, the system's is left to load).

@@ -159,7 +159,8 @@ pub fn chip(ui: &mut Ui, token: &str, kind: Chip) -> Response {
 
 /// The button of what a screen is for, in its colour
 pub fn primary(ui: &mut Ui, enabled: bool, text: &str, colour: Color32) -> Response {
-    let label = RichText::new(text).font(FontId::new(15.0, semibold())).color(PLASTIC);
+    // Light when it cannot be pressed: dark on the dimmed colour could not be read. [Claude Opus 5.6, 2026-12-22]
+    let label = RichText::new(text).font(FontId::new(15.0, semibold())).color(if enabled { PLASTIC } else { TEXT });
     let fill = if enabled { colour } else { colour.gamma_multiply(0.35) };
     ui.add_enabled(enabled, egui::Button::new(label).fill(fill).min_size(vec2(0.0, 36.0)))
 }
@@ -211,6 +212,8 @@ pub fn banner<R>(ui: &mut Ui, colour: Color32, headline: &str, add: impl FnOnce(
     );
     let frame = egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(14, 10));
     let shown = frame.show(ui, |ui| {
+        // As wide as the cards under it. [Claude Opus 5.6, 2026-12-22]
+        ui.set_width(ui.available_width());
         ui.label(RichText::new(headline).font(FontId::new(15.0, semibold())).color(colour));
         add(ui)
     });

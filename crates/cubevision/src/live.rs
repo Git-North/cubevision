@@ -298,6 +298,17 @@ pub(crate) fn wait_for(worker: Option<std::thread::JoinHandle<()>>) {
     }
 }
 
+/// What: what to say when the reading thread is over though nobody stopped it and it told no error: it panicked. Why:
+/// the screen kept its last picture for ever, as if the camera had frozen. To ask before the thread's own error is
+/// read: a thread seen over has told it by then. [Claude Opus 5.6, 2026-12-22]
+pub(crate) fn died(worker: Option<&std::thread::JoinHandle<()>>) -> Option<String> {
+    worker.is_some_and(std::thread::JoinHandle::is_finished).then(|| CRASHED.to_owned())
+}
+
+/// Said of work that ended without a word of its own
+pub(crate) const CRASHED: &str =
+    "cubevision made a mistake of its own and this stopped. Go back Home and start again; the terminal it was started from tells more.";
+
 /// The camera's picture drawn as large as fits above `below` points of text, its corners rounded; where it is
 pub(crate) fn picture(ui: &mut egui::Ui, texture: &egui::TextureHandle, below: f32) -> egui::Rect {
     let size = texture.size_vec2();
@@ -389,6 +400,9 @@ impl LiveScreen {
 impl Screen for LiveScreen {
     fn show(&mut self, ctx: &egui::Context) -> Next {
         self.snapshot.tick(ctx);
+        // Drawn again without a frame too, or a thread that died would be seen only once the mouse moves
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let died = died(self.worker.as_ref());
         let (again, back, escape) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::R) || i.key_pressed(egui::Key::Space),
@@ -430,6 +444,7 @@ impl Screen for LiveScreen {
                 s.dropped,
             )
         };
+        let error = error.or(died);
         // The moves written since the last frame go to the 3D cube; fewer than played: a new start, or one taken back
         if confirmed.len() < self.played {
             let made: Vec<&str> = confirmed.iter().map(|&m| MOVES[m]).collect();
@@ -552,5 +567,29 @@ impl Screen for LiveScreen {
     fn leave(&mut self) {
         self.asked.stop.store(true, Ordering::Relaxed);
         wait_for(self.worker.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if a reading thread that panicked is not told from one at work (the screen would freeze without a word).
+    /// [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn a_reading_thread_that_died_is_noticed() {
+        assert_eq!(died(None), None);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        assert_eq!(died(Some(&worker)), None);
+        drop(go);
+        let since = Instant::now();
+        while died(Some(&worker)).is_none() {
+            assert!(since.elapsed() < Duration::from_secs(10), "the end went unnoticed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(died(Some(&worker)).as_deref(), Some(CRASHED));
     }
 }
