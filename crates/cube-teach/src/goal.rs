@@ -93,6 +93,23 @@ pub fn upright(cube: &Cube) -> Option<Cube> {
     ORIENTATIONS.iter().map(|turn| cube.apply(turn)).find(home)
 }
 
+/// What: an upright cube turned whole by `hold`, its pieces then named as if it were held white on top and green in front.
+/// Why: the goals and the cases know one hold only, and this shows them the cube from any other. None for stickers that are
+/// no cube's.
+pub fn held(cube: &Cube, hold: &str) -> Option<Cube> {
+    let (turned, solved) = (cube.apply(hold), Cube::solved().apply(hold));
+    let mut stickers = [0u8; 54];
+    for (named, sticker) in stickers.iter_mut().zip(turned.stickers()) {
+        *named = solved.stickers().iter().position(|s| s == sticker)? as u8;
+    }
+    Some(Cube::from_stickers(stickers))
+}
+
+/// The hold that puts the last layer on top, once the two others are done; None before
+pub fn last_layer_up(cube: &Cube) -> Option<&'static str> {
+    ORIENTATIONS.into_iter().find(|hold| held(cube, hold).is_some_and(|cube| two_layers_but(&cube, None)))
+}
+
 fn at_home(cube: &Cube, places: &[usize]) -> bool {
     places.iter().all(|&i| cube.stickers()[i] as usize == i)
 }

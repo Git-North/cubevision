@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use cube_core::{Cube, Family, ORIENTATIONS, format_alg, invert_alg, parse_alg};
 
-use crate::goal::{Goal, Slot, TOP_TURNS, two_layers_but};
+use crate::goal::{Goal, Slot, TOP_TURNS, held, two_layers_but};
 
 /// Who a set is for
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +66,13 @@ impl Set {
         self.cases.iter().find_map(|case| self.goal.solved_by(cube, &case.algs[0]).map(|turn| (case, turn)))
     }
 
+    /// What: the same for a cube held anyhow, its cross of any colour: the case, the hold it is recognised in (a turn of the
+    /// whole cube) and the turn of the top. Why: a solve is followed with the centres where they started, and most cubers
+    /// have white at the bottom.
+    pub fn recognise_any(&self, cube: &Cube) -> Option<(&Case, &'static str, &'static str)> {
+        ORIENTATIONS.iter().find_map(|hold| self.recognise(&held(cube, hold)?).map(|(case, turn)| (case, *hold, turn)))
+    }
+
     /// What: every mark this case can show: each turn of the top before it, and each in which the layers under it may stand.
     fn marks(&self, case: &Case) -> Vec<Vec<u8>> {
         let cube = case.cube();
@@ -108,7 +115,7 @@ impl Set {
     }
 }
 
-fn level(word: &str) -> Option<Level> {
+pub(crate) fn level(word: &str) -> Option<Level> {
     Some(match word {
         "beginner" => Level::Beginner,
         "intermediate" => Level::Intermediate,
@@ -232,6 +239,23 @@ mod tests {
             assert_eq!(before(alg), before(plain), "{alg}");
             assert_eq!(upright(&before(alg).apply(alg)), Some(Cube::solved()), "{alg}");
         }
+    }
+
+    /// Breaks if a case is only recognised with the last layer white: the same T, on a cube solved from the white side up.
+    /// [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_case_is_recognised_whatever_the_cross() {
+        let pll = set("pll").unwrap();
+        for cross in ["", "x2", "x", "z'"] {
+            // Turned over, the T made, turned back: the last layer is on another side
+            let cube = Cube::solved().apply(cross).apply("R U R' U' R' F R2 U' R' U' R U R' F'").apply(&invert_alg(cross));
+            let (case, hold, turn) = pll.recognise_any(&cube).unwrap_or_else(|| panic!("{cross}: no case"));
+            assert_eq!(case.id, "t", "{cross}");
+            let end = cube.apply(hold).apply(turn).apply(&case.algs[0]);
+            assert!(TOP_TURNS.iter().any(|turn| end.apply(turn).colors().chunks(9).all(|face| face.iter().all(|c| *c == face[0]))));
+            assert!(crate::goal::last_layer_up(&cube).is_some());
+        }
+        assert!(pll.recognise_any(&Cube::solved().apply("R U F")).is_none());
     }
 
     /// Breaks if the turns of the top at an algorithm's ends are kept, or one that is not only moves is taken.
