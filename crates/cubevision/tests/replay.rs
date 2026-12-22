@@ -391,15 +391,14 @@ fn the_replay_goes_to_its_ends_and_tells_its_keys() {
     rig.frame(0.0, None);
     rig.frame(0.01, Some(egui::Key::End));
     let end = rig.frame(0.001, None).1;
-    assert!(shown_time(&end) > 0.2, "{end}");
+    let whole = format!("of {:.2} s", shown_time(&end));
+    assert!(shown_time(&end) > 0.2 && end.lines().any(|line| line == whole), "{whole} is not the solve's time:\n{end}");
     rig.frame(0.01, Some(egui::Key::Home));
     let start = rig.frame(0.001, None).1;
     assert_eq!(shown_time(&start), 0.0, "{start}");
     for told in ["Space", "play", "Left Right", "Up Down", "speed", "the ends", "leave"] {
         assert!(start.contains(told), "{told} is not told:\n{start}");
     }
-    // The speeds' keys do not leave the screen
-    assert_eq!(rig.frame(0.01, Some(egui::Key::ArrowUp)).0, Next::Stay);
 }
 
 /// Breaks if the example needs a video, tells of frames nobody read, or does not show its stages. [Claude Opus 5.6, 2026-12-22]

@@ -107,6 +107,8 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(fixture).unwrap();
         let (found, made) = (&fixture["result"]["reconstruction"], &example.result.reconstruction);
         assert_eq!(fixture["scramble"].as_str(), Some(SCRAMBLE));
+        let turns = fixture["result"]["timed"].as_array().unwrap().iter();
+        assert!(turns.map(|turn| (turn["move"].as_str().unwrap(), turn["t"].as_f64().unwrap())).eq(TURNS), "the turns and their times");
         assert_eq!((found["moves"].as_u64(), found["time"].as_f64()), (Some(u64::from(made.moves)), Some(made.time)));
         assert_eq!(found["solution"].as_str(), Some(made.solution.as_str()));
         let stages = |i: usize| (made.splits[i].duration, made.splits[i].alg.as_str());

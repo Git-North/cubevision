@@ -497,4 +497,18 @@ mod tests {
         assert_eq!(steps(0.25, true), [0.25, 0.5, 1.0, 2.0, 2.0]);
         assert_eq!(steps(2.0, false), [2.0, 1.0, 0.5, 0.25, 0.25]);
     }
+
+    /// Breaks if the up arrow does not play faster, or the down arrow slower. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_arrows_change_the_speed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = ReplayScreen::new(crate::example::shown(), &ctx);
+        let mut press = |key| {
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |ctx| assert_eq!(screen.show(ctx), Next::Stay));
+            screen.play.speed
+        };
+        assert_eq!([egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowDown].map(&mut press), [2.0, 1.0, 0.5]);
+    }
 }
