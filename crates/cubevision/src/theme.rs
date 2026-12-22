@@ -224,6 +224,17 @@ pub fn banner<R>(ui: &mut Ui, colour: Color32, headline: &str, add: impl FnOnce(
     shown.inner
 }
 
+/// What: a command to type in a terminal, on a line of its own, with a button that copies it. Why: beside other words it
+/// was cut in the middle in a small window, and had to be typed by hand. [Claude Opus 5.6, 2026-12-23]
+pub fn command(ui: &mut Ui, command: &str) {
+    ui.horizontal(|ui| {
+        if ui.button("Copy").on_hover_text("Copies the command").clicked() {
+            ui.ctx().copy_text(command.to_owned());
+        }
+        ui.add(egui::Label::new(RichText::new(command).monospace().color(TEXT)).wrap());
+    });
+}
+
 /// A key of the keyboard and what it does
 pub fn key(ui: &mut Ui, name: &str, does: &str) {
     ui.horizontal(|ui| {

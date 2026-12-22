@@ -168,6 +168,8 @@ pub struct ReplayScreen {
     last: Option<f64>,
     /// When the solve was last copied, in the window's clock: said for a moment
     copied: Option<f64>,
+    /// The turn the list of moves was last brought to
+    in_view: usize,
 }
 
 impl ReplayScreen {
@@ -193,6 +195,7 @@ impl ReplayScreen {
             cube,
             last: None,
             copied: None,
+            in_view: 0,
         }
     }
 
@@ -426,12 +429,14 @@ impl Screen for ReplayScreen {
                     ui.horizontal(|ui| row.iter().for_each(|(name, does)| theme::key(ui, name, does)));
                 }
             });
-            // The video and the cube side by side, the same height; the cube alone in the middle. [Claude Opus 5.6, 2026-12-22]
+            // The video and the cube side by side, the same height, in the middle together. [Claude Opus 5.6, 2026-12-23]
             let height = (ui.available_height() * 0.6).min(ui.available_width() * 0.5);
             ui.horizontal(|ui| {
                 if let Some(picture) = &self.picture {
                     let size = picture.size_vec2();
                     let scale = (height / size.y).min((ui.available_width() - height) / size.x).max(0.05);
+                    let both = size.x * scale + ui.spacing().item_spacing.x + height;
+                    ui.add_space(((ui.available_width() - both) / 2.0).max(0.0));
                     ui.add(egui::Image::new(egui::load::SizedTexture::new(picture.id(), size * scale)).corner_radius(10.0));
                 } else if let Some(error) = self.frames.error() {
                     ui.add_sized(
@@ -457,7 +462,14 @@ impl Screen for ReplayScreen {
                             _ => Chip::Ahead,
                         };
                         for token in moves {
-                            if theme::chip(ui, token, kind).on_hover_text("Go to this move").clicked() {
+                            let chip = theme::chip(ui, token, kind);
+                            // The list follows the replay: in a small window the move being made was out of view.
+                            // Only as it changes, so the list can still be scrolled by hand. [Claude Opus 5.6, 2026-12-23]
+                            if i + 1 == self.play.made && self.play.made != self.in_view {
+                                chip.scroll_to_me(None);
+                                self.in_view = self.play.made;
+                            }
+                            if chip.on_hover_text("Go to this move").clicked() {
                                 go = Some(i + 1);
                             }
                         }

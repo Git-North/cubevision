@@ -283,6 +283,9 @@ struct Rig {
     ctx: egui::Context,
     screen: ReplayScreen,
     time: f64,
+    size: egui::Vec2,
+    /// What the last frame drew
+    drawn: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Rig {
@@ -307,7 +310,7 @@ impl Rig {
         let ctx = egui::Context::default();
         cubevision::theme::install(&ctx);
         let screen = ReplayScreen::new(shown, &ctx);
-        Rig { ctx, screen, time: 0.0 }
+        Rig { ctx, screen, time: 0.0, size: egui::vec2(1240.0, 900.0), drawn: Vec::new() }
     }
 
     /// A frame `after` seconds later in which `key` is pressed: what the screen asks for, and its words
@@ -315,7 +318,7 @@ impl Rig {
         self.time += after;
         let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 900.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             time: Some(self.time),
             events: key.map(press).into_iter().collect(),
             ..Default::default()
@@ -324,6 +327,7 @@ impl Rig {
         let drawn = self.ctx.run(input, |ctx| next = self.screen.show(ctx));
         let mut words = String::new();
         drawn.shapes.iter().for_each(|clipped| text(&clipped.shape, &mut words));
+        self.drawn = drawn.shapes;
         (next, words)
     }
 }
@@ -414,4 +418,21 @@ fn the_example_plays_without_a_video() {
     for said in ["cannot be shown", "Frames read", "Models on", "Stickers read"] {
         assert!(!words.contains(said), "{said} is said of the example:\n{words}");
     }
+}
+
+/// Breaks if the list of moves does not follow the replay in the smallest window, where it does not fit: the move being
+/// made was out of view. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn the_list_follows_the_move_being_made() {
+    let mut rig = Rig::of(cubevision::example::shown());
+    rig.size = egui::vec2(900.0, 600.0);
+    rig.frame(0.0, None);
+    rig.frame(0.01, Some(egui::Key::End));
+    // The list slides there
+    (0..20).for_each(|_| drop(rig.frame(0.1, None)));
+    // The solve's last move, the last "U2" drawn: whole, inside the part of the list that shows
+    let is_last = |shape: &&egui::epaint::ClippedShape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "U2");
+    let last = rig.drawn.iter().rfind(is_last).expect("the last move is drawn");
+    let at = last.shape.visual_bounding_rect();
+    assert!(last.clip_rect.contains_rect(at), "the last move, {at:?}, is out of what shows, {:?}", last.clip_rect);
 }

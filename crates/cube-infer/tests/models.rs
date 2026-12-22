@@ -135,6 +135,9 @@ fn against_python(device: Device, tolerance: f32) {
     assert_eq!((models.device, &models.fallback), (device, &None));
     let (boxed, score) = models.detector.run(&fixed_input(320), 1).unwrap().remove(0);
     let out = models.reader.run(&fixed_input(224), 1).unwrap().remove(0);
+    // Every gap past the tolerance is told, not the first alone: a rounding of the processor's own is small everywhere, a
+    // wrong model is far off somewhere. [Claude Opus 5.6, 2026-12-23]
+    let mut past = Vec::new();
     for (name, got, want) in [
         ("box", &boxed[..], want("box")),
         ("score", &[score][..], want("score")),
@@ -144,8 +147,11 @@ fn against_python(device: Device, tolerance: f32) {
         ("orientation", &out.orientation.expect("the reader gives the orientation")[..], want("orientation")),
     ] {
         let gap = worst(got, &want);
-        assert!(gap <= tolerance, "{name}: max gap {gap} > {tolerance}");
+        if gap > tolerance {
+            past.push(format!("{name}: {gap}"));
+        }
     }
+    assert!(past.is_empty(), "gaps past {tolerance}: {}", past.join(", "));
 }
 
 #[test]
@@ -195,8 +201,12 @@ fn a_batch_reads_as_one_by_one() {
     assert_eq!(together.len(), 9);
     for (i, crop) in views.iter().enumerate() {
         let alone = models.reader.read(&[crop]).unwrap().remove(0);
-        assert!(worst(&alone.stickers, &together[i].stickers) <= 1e-4 && worst(&alone.present, &together[i].present) <= 1e-4, "crop {i}");
-        assert!((alone.turning - together[i].turning).abs() <= 1e-4, "crop {i}: turning");
+        let gaps = [
+            worst(&alone.stickers, &together[i].stickers),
+            worst(&alone.present, &together[i].present),
+            (alone.turning - together[i].turning).abs(),
+        ];
+        assert!(gaps.iter().all(|&gap| gap <= 1e-4), "crop {i}: stickers, present, turning differ by {gaps:?}");
     }
     assert!(models.reader.read(&[]).unwrap().is_empty());
     // A crop of another size is refused, not read askew

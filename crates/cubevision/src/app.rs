@@ -543,38 +543,41 @@ impl Home {
     /// GStreamer is told from none. [Claude Sonnet 5.5, 2026-12-18]
     fn gstreamer_missing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let can = *self.can_install.get_or_insert_with(needs::can_install_gstreamer);
-        theme::banner(ui, theme::WARNING, "Reading a video or a camera needs GStreamer, which this PC lacks or has only in part", |ui| {
-            if self.installing.running() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Installing GStreamer: a few minutes, a few hundred MB to download.");
+        theme::banner(
+            ui,
+            theme::WARNING,
+            "Reading a video or a camera needs GStreamer, which this computer lacks or has only in part",
+            |ui| {
+                if self.installing.running() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Installing GStreamer: a few minutes, a few hundred MB to download.");
+                    });
+                    return;
+                }
+                if let Some(why) = self.gstreamer.clone() {
+                    ui.add(egui::Label::new(theme::faint(why)).wrap());
+                }
+                if let Some(failed) = &self.install_failed {
+                    ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if can && ui.button("Install GStreamer").on_hover_text("With winget, Windows' own installer").clicked() {
+                        self.install_failed = None;
+                        self.installing = Job::start(ctx, || needs::install_gstreamer().map_err(|e| format!("{e:#}")));
+                    }
+                    if ui.button("Check again").clicked() {
+                        self.look_again();
+                    }
                 });
-                return;
-            }
-            if let Some(why) = self.gstreamer.clone() {
-                ui.add(egui::Label::new(theme::faint(why)).wrap());
-            }
-            if let Some(failed) = &self.install_failed {
-                ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
-            }
-            ui.horizontal_wrapped(|ui| {
-                if can && ui.button("Install GStreamer").on_hover_text("With winget, Windows' own installer").clicked() {
-                    self.install_failed = None;
-                    self.installing = Job::start(ctx, || needs::install_gstreamer().map_err(|e| format!("{e:#}")));
-                }
-                if ui.button("Check again").clicked() {
-                    self.look_again();
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
                 ui.label(theme::faint(if can {
                     "Or type this in a terminal, then press Check again:"
                 } else {
                     "Type this in a terminal, then press Check again:"
                 }));
-                ui.label(egui::RichText::new(needs::gstreamer_command()).monospace().color(theme::TEXT));
-            });
-        });
+                theme::command(ui, needs::gstreamer_command());
+            },
+        );
     }
 
     /// What: says no ONNX Runtime was found and how to get one. Why the reason too: it names the variable that names a
@@ -583,10 +586,8 @@ impl Home {
         theme::banner(ui, theme::WARNING, "Running the models needs ONNX Runtime, which was not found", |ui| {
             ui.add(egui::Label::new(theme::faint(why)).wrap());
             if let Some(command) = needs::runtime_command() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::faint("Type this in a terminal, then press Check again:"));
-                    ui.label(egui::RichText::new(command).monospace().color(theme::TEXT));
-                });
+                ui.label(theme::faint("Type this in a terminal, then press Check again:"));
+                theme::command(ui, command);
             }
             if ui.button("Check again").clicked() {
                 self.look_again();
@@ -596,7 +597,7 @@ impl Home {
 
     fn models_missing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let folder = self.models.display().to_string();
-        theme::banner(ui, theme::WARNING, "The models that read the cube are not on this PC yet", |ui| {
+        theme::banner(ui, theme::WARNING, "The models that read the cube are not on this computer yet", |ui| {
             if self.downloading.running() {
                 let (got, all) = *self.downloaded.lock().unwrap();
                 let megabytes = got as f32 / (1 << 20) as f32;
@@ -895,7 +896,12 @@ mod tests {
     fn the_first_screen_fits_the_smallest_window() {
         let folder = PathBuf::from("/Users/somebody/Library/Application Support/cubevision/a folder with a long name/models");
         let all = drawn(&folder, egui::vec2(900.0, 2400.0), |home| (home.gstreamer, home.cameras) = (None, Vec::new()));
-        for (words, at) in all.iter().filter(|(words, _)| !words.is_empty()) {
+        let lacking = drawn(&folder, egui::vec2(900.0, 2400.0), |home| {
+            home.gstreamer = Some("GStreamer is there but lacks videoflip (gst-plugins-good), avdec_h265 (gst-libav)".into());
+            home.runtime = Some("ONNX Runtime not found: set ORT_DYLIB_PATH to its library, or put it next to the executable".into());
+        });
+        assert!(lacking.iter().any(|(words, _)| words == needs::gstreamer_command()), "the command stands alone, to be copied");
+        for (words, at) in all.iter().chain(&lacking).filter(|(words, _)| !words.is_empty()) {
             assert!(at.right() <= 900.0, "{words:?} goes past the edge: {at:?}");
         }
         let (_, models) = all.iter().find(|(words, _)| words.contains("They go in")).unwrap();
