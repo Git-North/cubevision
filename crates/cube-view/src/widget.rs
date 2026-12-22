@@ -52,14 +52,25 @@ pub fn face_turn(token: &str) -> Option<(usize, f32)> {
     }
 }
 
+/// The eye's yaw and pitch (degrees) a new view starts at, and `reset_view` returns to.
+/// What: one pair of numbers. Why: `new` and `reset_view` must agree, so both read these. [Claude Sonnet 5.5, 2026-12-22]
+const START_YAW: f32 = -30.0;
+const START_PITCH: f32 = 25.0;
+
 impl CubeView {
+    /// Turns the eye back to where a new view starts, after a drag has moved it.
+    /// Why: the drag has no way back otherwise; `show` calls this on a double click. [Claude Sonnet 5.5, 2026-12-22]
+    pub fn reset_view(&mut self) {
+        (self.yaw, self.pitch) = (START_YAW, START_PITCH);
+    }
+
     pub fn new(cube: Cube) -> Self {
         CubeView {
             cube,
             waiting: VecDeque::new(),
             playing: None,
-            yaw: -30.0,
-            pitch: 25.0,
+            yaw: START_YAW,
+            pitch: START_PITCH,
             quarter_seconds: 0.18,
             held: IDENTITY,
             gpu: true,
@@ -118,7 +129,11 @@ impl CubeView {
     /// The cube drawn in a square of `side` points; dragging turns it. On the GPU when `gpu` is set and
     /// `gpu::init` has run, else with egui's painter. Both draw the same pieces, from `geometry::quads`.
     pub fn show(&mut self, ui: &mut Ui, side: f32) -> Response {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::drag());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+        // Double click puts the eye back. Why: see `reset_view`. [Claude Sonnet 5.5, 2026-12-22]
+        if response.double_clicked() {
+            self.reset_view();
+        }
         if response.dragged() {
             (self.yaw, self.pitch) = dragged(self.yaw, self.pitch, response.drag_delta());
         }
@@ -175,6 +190,17 @@ mod tests {
         assert_eq!(dragged(0.0, -80.0, Vec2::new(0.0, -1000.0)).1, -89.0);
         assert_eq!(dragged(359.0, 0.0, Vec2::new(4.0, 0.0)).0, 1.0);
         assert_eq!(dragged(1.0, 0.0, Vec2::new(-4.0, 0.0)).0, -1.0);
+    }
+
+    /// Fails if `reset_view` leaves the eye anywhere but where `new` put it. [Claude Sonnet 5.5, 2026-12-22]
+    #[test]
+    fn reset_view_returns_to_the_start() {
+        let mut view = CubeView::new(Cube::solved());
+        let start = (view.yaw, view.pitch);
+        (view.yaw, view.pitch) = dragged(view.yaw, view.pitch, Vec2::new(50.0, 70.0));
+        assert_ne!((view.yaw, view.pitch), start);
+        view.reset_view();
+        assert_eq!((view.yaw, view.pitch), start);
     }
 
     #[test]
