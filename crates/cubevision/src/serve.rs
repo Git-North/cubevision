@@ -225,6 +225,8 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest) -> Result
             // As filmed, at its own pace; cut to the crop and size below
             let options = VideoOptions { max_width: None, realtime: true, ..VideoOptions::default() };
             let mut reader = VideoReader::open(video, &options)?;
+            // The flag also ends a wait for a frame, so dropping this camera never waits for a stuck decoder
+            reader.stop_when(stop.clone());
             let (crop, flag) = (config.crop, stop.clone());
             let thread = std::thread::spawn(move || {
                 let ended =
@@ -954,6 +956,17 @@ mod tests {
         let dropped = Instant::now();
         drop(camera);
         assert!(dropped.elapsed() < Duration::from_secs(5));
+        // The thread is joined, not detached: it held the only sender, so once the frames sent before are read out
+        // the channel is closed at once (a thread still running would leave it open)
+        loop {
+            match inbox.try_recv() {
+                Ok(_) => {}
+                Err(e) => {
+                    assert_eq!(e, std::sync::mpsc::TryRecvError::Disconnected, "the camera's thread is still running");
+                    break;
+                }
+            }
+        }
     }
 
     /// Breaks if a stand-in video that cannot be read is not said at opening, with its name.

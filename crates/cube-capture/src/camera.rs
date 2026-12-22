@@ -90,6 +90,9 @@ struct Candidate {
 
 /// How long a camera may take to open and give its first frame (a permission prompt may be waiting)
 const OPENING: Duration = Duration::from_secs(15);
+/// All the cameras tried to open one may take together, a little under the 20 s a timer waits for `/arm`: past it
+/// the caller has given up, and a camera opened then would be held for nobody. [Claude Sonnet 5.5, 2026-12-22]
+const OPEN_BUDGET: Duration = Duration::from_secs(18);
 /// A camera that gave frames and then none for this long has stalled
 const STALLED: Duration = Duration::from_secs(3);
 
@@ -106,10 +109,22 @@ fn rate_in(low: gst::Fraction, high: gst::Fraction, fps: u32) -> gst::Fraction {
     }
 }
 
+/// What: a size field of a mode: the number, or for a span the size inside it closest to the one wanted (on the
+/// span's step). Why: some cameras (virtual ones) give a span, and skipping it left them to negotiate their own
+/// default mode. [Claude Sonnet 5.5, 2026-12-22]
+fn size_in(structure: &gst::StructureRef, field: &str, wanted: u32) -> Option<i32> {
+    if let Ok(one) = structure.get::<i32>(field) {
+        return Some(one);
+    }
+    let span = structure.get::<gst::IntRange<i32>>(field).ok()?;
+    let near = i32::try_from(wanted).unwrap_or(i32::MAX).clamp(span.min(), span.max());
+    let step = span.step().max(1);
+    Some(near - (near - span.min()) % step)
+}
+
 /// What: the modes in a device's caps that arrive in ordinary memory and that a pipeline can use: MJPEG, and
 /// raw video of any format (`videoconvert` turns it into RGBA). Why leave the others out: frames in GPU memory
-/// (GLMemory) cannot be read by the appsink without an extra download step; a span of sizes (some virtual
-/// cameras) is not handled. [Claude Sonnet 5.5, 2026-12-18]
+/// (GLMemory) cannot be read by the appsink without an extra download step; a span of sizes is taken at the size closest to the request. [Claude Sonnet 5.5, 2026-12-18]
 fn candidates(caps: &gst::CapsRef, request: &CameraRequest) -> Vec<Candidate> {
     let mut found: Vec<Candidate> = Vec::new();
     for (structure, features) in caps.iter_with_features() {
@@ -121,7 +136,9 @@ fn candidates(caps: &gst::CapsRef, request: &CameraRequest) -> Vec<Candidate> {
             "video/x-raw" => ("video/x-raw", 1),
             _ => continue,
         };
-        let (Ok(width), Ok(height)) = (structure.get::<i32>("width"), structure.get::<i32>("height")) else { continue };
+        let (Some(width), Some(height)) = (size_in(structure, "width", request.width), size_in(structure, "height", request.height)) else {
+            continue;
+        };
         if width <= 0 || height <= 0 {
             continue;
         }
@@ -149,11 +166,13 @@ fn candidates(caps: &gst::CapsRef, request: &CameraRequest) -> Vec<Candidate> {
 
 /// The caps that ask a source for one candidate
 fn asked(candidate: &Candidate) -> gst::Caps {
-    gst::Caps::builder(candidate.media)
+    let caps = gst::Caps::builder(candidate.media)
         .field("width", candidate.mode.width as i32)
         .field("height", candidate.mode.height as i32)
-        .field("framerate", candidate.rate)
-        .build()
+        .field("framerate", candidate.rate);
+    // The raw format too, so the one reported is the one that arrives (a device may list several for a size)
+    let named = candidate.media == "video/x-raw" && candidate.pixels != "raw";
+    if named { caps.field("format", candidate.pixels.as_str()).build() } else { caps.build() }
 }
 
 /// What: the cameras GStreamer finds. Why DeviceMonitor: one call on every system, and each device builds its
@@ -170,7 +189,12 @@ fn devices() -> Result<Vec<gst::Device>> {
 
 /// The cameras of this PC: their index and name
 pub fn cameras() -> Vec<(u32, String)> {
-    devices().unwrap_or_default().iter().enumerate().map(|(i, d)| (i as u32, d.display_name().to_string())).collect()
+    // A device monitor that fails is said on stderr: the list is then empty, as for a PC without a camera
+    let found = devices().unwrap_or_else(|e| {
+        eprintln!("note: the cameras could not be listed: {e:#}");
+        Vec::new()
+    });
+    found.iter().enumerate().map(|(i, d)| (i as u32, d.display_name().to_string())).collect()
 }
 
 pub struct Camera {
@@ -196,11 +220,17 @@ impl Camera {
         let first = request.index as usize;
         let order = std::iter::once(first).filter(|&i| i < found.len()).chain((0..found.len()).filter(|&i| i != first));
         let mut problem = None;
+        let began = Instant::now();
         for index in order {
+            let left = OPEN_BUDGET.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                problem.get_or_insert(format!("the cameras took longer than {} s to open", OPEN_BUDGET.as_secs()));
+                break;
+            }
             let device = &found[index];
             let opened = device.create_element(Some("source")).context("the camera's source element cannot be made").and_then(|source| {
                 let modes = device.caps().map(|caps| candidates(&caps, request)).unwrap_or_default();
-                Camera::run(source, index as u32, &device.display_name(), &modes, request, shape, STALLED)
+                Camera::run(source, index as u32, &device.display_name(), &modes, request, shape, (STALLED, OPENING.min(left)))
             });
             match opened {
                 Ok(camera) => return Ok(camera),
@@ -221,7 +251,7 @@ impl Camera {
 
     /// What: runs a pipeline from `source` in the best of `modes` and waits for its first frame. Why a source
     /// given and not a device: a test can put a test pattern (or one that fails) in its place.
-    /// `stalled` is how long a silent camera is waited for. [Claude Sonnet 5.5, 2026-12-18]
+    /// `stalled` is how long a silent camera is waited for, `opening` how long for its first frame. [Claude Sonnet 5.5, 2026-12-18]
     fn run(
         source: gst::Element,
         index: u32,
@@ -229,7 +259,7 @@ impl Camera {
         modes: &[Candidate],
         request: &CameraRequest,
         shape: &CameraShape,
-        stalled: Duration,
+        (stalled, opening): (Duration, Duration),
     ) -> Result<Camera> {
         if request.width == 0 || request.height == 0 || request.width > 16384 || request.height > 16384 {
             bail!("no camera gives {}×{} frames", request.width, request.height);
@@ -307,8 +337,8 @@ impl Camera {
             if let Some(error) = camera.latest.error() {
                 bail!("{error}");
             }
-            if waiting.elapsed() > OPENING {
-                bail!("camera {index} opened but gave no frame within {} s", OPENING.as_secs());
+            if waiting.elapsed() > opening {
+                bail!("camera {index} opened but gave no frame within {} s", opening.as_secs());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -452,7 +482,7 @@ mod tests {
 
     fn open(source: &str, modes: &[Candidate], shape: &CameraShape) -> Result<Camera> {
         let request = CameraRequest { index: 0, width: 320, height: 240, fps: 30 };
-        Camera::run(super::tests::source(source), 0, "test camera", modes, &request, shape, Duration::from_millis(400))
+        Camera::run(super::tests::source(source), 0, "test camera", modes, &request, shape, (Duration::from_millis(400), OPENING))
     }
 
     /// Breaks if the modes of a device are read wrong: a size, a list or a span of rates, the memory of the
@@ -472,12 +502,27 @@ mod tests {
         let found = candidates(&caps, &CameraRequest::default());
         let seen: Vec<(u32, u32, u32, u8, &str)> =
             found.iter().map(|c| (c.mode.width, c.mode.height, c.mode.fps, c.mode.encoding, c.pixels.as_str())).collect();
-        // MJPEG at both rates, then the raw mode with the rate wanted inside its span; no GL memory, no H.264, no
-        // span of sizes, no mode without a rate
-        assert_eq!(seen, [(1280, 720, 30, 0, "MJPEG"), (1280, 720, 15, 0, "MJPEG"), (640, 480, 30, 1, "NV12")]);
+        // MJPEG at both rates, then the raw mode with the rate wanted inside its span, then the span of widths at the
+        // one nearest the request (the default asks 1920); no GL memory, no H.264, no mode without a rate
+        let width = i32::try_from(CameraRequest::default().width).unwrap().clamp(160, 1920) as u32;
+        assert_eq!(
+            seen,
+            [(1280, 720, 30, 0, "MJPEG"), (1280, 720, 15, 0, "MJPEG"), (640, 480, 30, 1, "NV12"), (width, 480, 30, 1, "YUY2")]
+        );
+        // A span is taken at the size nearest the one wanted, on its step
+        let spans = gst::Caps::from_str("video/x-raw, width=[ 100, 1000, 10 ], height=[ 100, 400 ]").unwrap();
+        let structure = spans.structure(0).unwrap();
+        assert_eq!(size_in(structure, "width", 5000), Some(1000));
+        assert_eq!(size_in(structure, "width", 10), Some(100));
+        assert_eq!(size_in(structure, "width", 457), Some(450));
+        assert_eq!(size_in(structure, "height", 240), Some(240));
+        assert_eq!(size_in(structure, "missing", 240), None);
         // A span the rate wanted is outside of gives its nearest end
         assert_eq!(rate_in(gst::Fraction::new(1, 1), gst::Fraction::new(15, 1), 30), gst::Fraction::new(15, 1));
         assert_eq!(rate_in(gst::Fraction::new(24, 1), gst::Fraction::new(60, 1), 10), gst::Fraction::new(24, 1));
+        // The raw format asked is the one listed, so the one reported arrives
+        let named = asked(&found[2]).to_string();
+        assert!(named.contains("format=(string)NV12"), "{named}");
         let asked = asked(&found[0]).to_string();
         assert!(asked.contains("image/jpeg") && asked.contains("width=(int)1280") && asked.contains("framerate=(fraction)30/1"), "{asked}");
     }
@@ -518,6 +563,21 @@ mod tests {
         let image = open("videotestsrc is-live=true", &[raw(320, 240)], &plain).unwrap().wait(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!((image.width, image.height), (100, 50));
         // A crop reaching past the frame is cut to it
+        // The part is the one at the place asked: its pixels are those of the whole frame at that place (a still
+        // pattern with different colours in different places, so a wrong origin shows)
+        let whole = open("videotestsrc pattern=smpte is-live=true", &[raw(320, 240)], &CameraShape::default())
+            .unwrap()
+            .wait(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let at = CameraShape { crop: Some((40, 20, 100, 60)), out: None };
+        let part =
+            open("videotestsrc pattern=smpte is-live=true", &[raw(320, 240)], &at).unwrap().wait(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!((part.width, part.height), (40, 20));
+        for row in 0..20 {
+            let (from, to) = (((60 + row) * 320 + 100) * 4, row * 40 * 4);
+            assert_eq!(part.data[to..to + 160], whole.data[from..from + 160], "row {row}");
+        }
         let past = CameraShape { crop: Some((1000, 1000, 300, 200)), out: None };
         let image = open("videotestsrc is-live=true", &[raw(320, 240)], &past).unwrap().wait(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!((image.width, image.height), (20, 40));
@@ -531,7 +591,7 @@ mod tests {
         assert!(camera.wait(Duration::from_secs(5)).unwrap().is_some());
         assert_eq!(camera.format().pixels, "?");
         let request = CameraRequest { index: 0, width: 0, height: 240, fps: 30 };
-        let refused = Camera::run(source("videotestsrc is-live=true"), 0, "t", &[], &request, &CameraShape::default(), STALLED);
+        let refused = Camera::run(source("videotestsrc is-live=true"), 0, "t", &[], &request, &CameraShape::default(), (STALLED, OPENING));
         assert!(format!("{:#}", refused.err().unwrap()).contains("0×240"));
     }
 
