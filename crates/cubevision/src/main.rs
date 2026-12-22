@@ -338,6 +338,7 @@ fn video(args: &VideoArgs) -> Result<bool> {
             for step in &r.splits {
                 println!("  {:<6} {:>6.2} s  {}", format!("{:?}", step.phase).to_lowercase(), step.duration / 1000.0, step.alg);
             }
+            println!("{}", cubevision::replay::stillness(r));
             println!("stickers read that fit the moves: {:.1} %", result.agreement * 100.0);
         }
     }

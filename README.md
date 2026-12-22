@@ -45,7 +45,8 @@ are named by the colour of their centre, so you can hold and rotate the cube any
 cubevision returns every move of the solve, played on a 3D cube that turns as the cube did in the
 cuber's hands (the orientation read in the video), cross down from the first move, with a playback bar
 that keeps the cube and the move list in step (by move, at a quarter, half or full speed). It also gives
-the rotations, wide moves and slices, the CFOP steps and their times, and the turns per second. The video
+the rotations, wide moves and slices, the CFOP steps and their times, the turns per second, and
+how long the solve stood still: in all, before each step, and as pale lines on the playback bar. The video
 plays next to the cube, on the same clock. If the
 scramble was done with other colours on top and in front, say so with `--top` and `--front`. With
 `--json` you get the same result without a window.

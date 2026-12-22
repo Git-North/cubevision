@@ -10,9 +10,9 @@ use cube_decode::pipeline::VisionResult;
 use cube_view::CubeView;
 use eframe::egui;
 
-use cube_decode::reconstruct::Phase;
+use cube_decode::reconstruct::{PAUSE, Phase};
 
-use crate::replay::{Change, Playback, Replay, Stage, stages, written};
+use crate::replay::{Change, Playback, Replay, Stage, finished_with, pauses, stages, stillness, written};
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -132,6 +132,12 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
             egui::Stroke::new(1.0_f32, theme::PLASTIC.gamma_multiply(0.7)),
         );
     }
+    // The pauses, as a pale line along the top. [Claude Opus 5.6, 2026-12-23]
+    let pauses = pauses(turns);
+    for &(start, end) in &pauses {
+        let still = egui::Rect::from_min_max(egui::pos2(x_of(start) + 1.0, bar.top()), egui::pos2(x_of(end) - 1.0, bar.top() + 4.0));
+        painter.rect_filled(still, 2.0, theme::TEXT.gamma_multiply(0.8));
+    }
     let x = x_of(clock);
     painter.line_segment(
         [egui::pos2(x, bar.top() - 4.0), egui::pos2(x, bar.bottom() + 4.0)],
@@ -142,8 +148,10 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
     if let Some(at) = response.hover_pos() {
         let t = time_at(at.x);
         if let Some(stage) = stages.iter().find(|stage| t >= stage.from && t < stage.to) {
+            let still = pauses.iter().find(|(start, end)| t >= *start && t < *end);
+            let still = still.map_or(String::new(), |(start, end)| format!("\nStill for {:.2} s here", (end - start) / 1000.0));
             response.on_hover_text_at_pointer(format!(
-                "{}: {:.2} s, {} moves",
+                "{}: {:.2} s, {} moves{still}",
                 stage.name(),
                 (stage.to - stage.from) / 1000.0,
                 stage.moves
@@ -351,6 +359,8 @@ impl Screen for ReplayScreen {
                         ui.label(theme::muted("seconds"));
                     });
                     ui.label(theme::muted(format!("{} moves, {:.2} turns a second", rec.moves, rec.tps)));
+                    ui.label(theme::muted(stillness(rec)))
+                        .on_hover_text("Pauses of half a second or more between two turns: the pale lines on the bar below");
                     if let Some(warning) = &self.shown.warning {
                         theme::banner(ui, theme::WARNING, "Not followed to the end", |ui| {
                             ui.add(egui::Label::new(warning.as_str()).wrap());
@@ -361,7 +371,7 @@ impl Screen for ReplayScreen {
                     theme::card(ui, None, |ui| {
                         ui.set_width(ui.available_width());
                         egui::Grid::new("stages").num_columns(4).spacing([14.0, 8.0]).show(ui, |ui| {
-                            for (stage, split) in self.stages.iter().zip(&rec.splits) {
+                            for (i, (stage, split)) in self.stages.iter().zip(&rec.splits).enumerate() {
                                 let now = self.play.clock >= stage.from && self.play.clock < stage.to;
                                 ui.horizontal(|ui| {
                                     let (sticker, _) = ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
@@ -375,8 +385,26 @@ impl Screen for ReplayScreen {
                                         go = Some(stage.from);
                                     }
                                 });
+                                if let Some(before) = finished_with(&self.stages, i) {
+                                    ui.label(theme::faint("with"));
+                                    ui.label(theme::faint(before.name())).on_hover_text("Already made when that one was done");
+                                    ui.end_row();
+                                    continue;
+                                }
                                 ui.label(format!("{:.2} s", split.duration / 1000.0));
-                                ui.label(theme::muted(format!("{} moves", split.moves)));
+                                // Never cut: a column of a grid starts narrow, and "moves" was broken in two. [Claude Opus 5.6, 2026-12-23]
+                                let moves = egui::Label::new(theme::muted(format!("{} moves", split.moves))).extend();
+                                if stage.still < PAUSE {
+                                    ui.add(moves);
+                                } else {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.add(moves);
+                                        let still = theme::faint(format!("{:.2} s still", stage.still / 1000.0));
+                                        ui.add(egui::Label::new(still).extend())
+                                            .on_hover_text("The pause before its first turn: looking for its pieces");
+                                    });
+                                }
                                 ui.add(egui::Label::new(theme::faint(split.alg.as_str())).wrap());
                                 ui.end_row();
                             }

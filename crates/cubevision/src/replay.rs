@@ -4,7 +4,7 @@ use cube_core::Cube;
 use cube_decode::orientation::{OrientationTrack, Quat, decode_track, orientation_at, quat_conj, quat_mul, quat_of, rotation_of};
 use cube_decode::pipeline::VisionResult;
 use cube_decode::present::leading_rotation;
-use cube_decode::reconstruct::{Phase, Reconstruction};
+use cube_decode::reconstruct::{PAUSE, Phase, Reconstruction};
 
 /// Time shown before the first turn and after the last, ms
 const MARGIN: f64 = 600.0;
@@ -190,6 +190,8 @@ pub struct Stage {
     pub from: f64,
     pub to: f64,
     pub moves: u32,
+    /// The pause before its first turn, ms (looking for its pieces)
+    pub still: f64,
 }
 
 impl Stage {
@@ -214,24 +216,66 @@ pub fn stages(solve: &Reconstruction) -> Vec<Stage> {
         .splits
         .iter()
         .map(|split| {
-            let stage = Stage { phase: split.phase, from, to: solve.start + split.end, moves: split.moves };
+            let stage = Stage { phase: split.phase, from, to: solve.start + split.end, moves: split.moves, still: split.recognition };
             from = stage.to;
             stage
         })
         .collect()
 }
 
+/// What: the stage that `stages[i]` was finished along with: a pair already made when the cross was done has no turn and no
+/// time of its own. Why: it was shown as a stage of 0 moves in 0.00 s, which looks like a fault. [Claude Opus 5.6, 2026-12-23]
+pub fn finished_with(stages: &[Stage], i: usize) -> Option<&Stage> {
+    if stages[i].moves > 0 || stages[i].to > stages[i].from {
+        return None;
+    }
+    stages[..i].iter().rev().find(|before| before.moves > 0)
+}
+
+/// What: the pauses of a solve, from the end of a turn to the end of the next, for those that take `PAUSE` or more: the
+/// ones `Reconstruction::pause` adds up. Why: to show on the bar where the time went. [Claude Opus 5.6, 2026-12-23]
+pub fn pauses(times: &[f64]) -> Vec<(f64, f64)> {
+    times.windows(2).filter(|two| two[1] - two[0] >= PAUSE).map(|two| (two[0], two[1])).collect()
+}
+
+/// What: how long a solve stood still, in words. Why the share too: it says at once whether looking or turning is what to
+/// work on. [Claude Opus 5.6, 2026-12-23]
+pub fn stillness(solve: &Reconstruction) -> String {
+    if solve.pause <= 0.0 || solve.time <= 0.0 {
+        return format!("No pause of {:.1} s or more", PAUSE / 1000.0);
+    }
+    format!("Still for {:.2} s of it ({:.0} %)", solve.pause / 1000.0, 100.0 * solve.pause / solve.time)
+}
+
+/// What: each stage as a line: its moves, its name, its time in ms. A stage finished along with an earlier one is named
+/// there, as cubers write it ("Cross + Pair 1"), not on an empty line. [Claude Opus 5.6, 2026-12-23]
+fn lines(solve: &Reconstruction) -> Vec<(&str, String, f64)> {
+    let stages = stages(solve);
+    let mut lines: Vec<(&str, String, f64)> = Vec::new();
+    for (i, split) in solve.splits.iter().enumerate() {
+        match lines.last_mut() {
+            Some((_, name, _)) if finished_with(&stages, i).is_some() => {
+                name.push_str(" + ");
+                name.push_str(stages[i].name());
+            }
+            _ => lines.push((split.alg.trim(), stages[i].name().to_owned(), split.duration)),
+        }
+    }
+    lines
+}
+
 /// A solve as text, to paste elsewhere: its scramble, then each stage's moves with its name and time
 pub fn written(scramble: &str, solve: &Reconstruction) -> String {
     let mut out = format!("Scramble: {}\n\n", scramble.trim());
-    for (split, stage) in solve.splits.iter().zip(stages(solve)) {
-        out.push_str(&format!("{} // {} ({:.2} s)\n", split.alg.trim(), stage.name(), split.duration / 1000.0));
+    for (alg, name, duration) in lines(solve) {
+        out.push_str(&format!("{alg} // {name} ({:.2} s)\n", duration / 1000.0));
     }
     out.push_str(&format!(
-        "\n{} moves in {:.2} s, {:.2} turns a second (read by cubevision)\n",
+        "\n{} moves in {:.2} s, {:.2} turns a second\n{} (read by cubevision)\n",
         solve.moves,
         solve.time / 1000.0,
-        solve.tps
+        solve.tps,
+        stillness(solve)
     ));
     out
 }

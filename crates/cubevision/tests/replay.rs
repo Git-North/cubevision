@@ -274,8 +274,39 @@ fn a_solve_is_written_with_its_scramble_and_its_stages() {
     let text = cubevision::replay::written(" R U F ", &solve());
     assert_eq!(
         text,
-        "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second (read by cubevision)\n"
+        "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second\nNo pause of 0.5 s or more (read by cubevision)\n"
     );
+}
+
+/// Breaks if a stage made along with an earlier one is shown as one of its own, with no moves and no time; if a stage with
+/// moves loses its line; or if the pauses drawn are not those added up. The example has two pairs made with its cross.
+/// [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn the_time_spent_still_and_the_stages_made_together_are_told() {
+    use cubevision::replay::{finished_with, pauses, stages, stillness, written};
+    let example = cubevision::example::shown().result;
+    let solve = &example.reconstruction;
+    let stages = stages(solve);
+    let with: Vec<Option<&str>> = (0..stages.len()).map(|i| finished_with(&stages, i).map(|stage| stage.name())).collect();
+    assert_eq!(with, [None, Some("Cross"), Some("Cross"), None, None, None, None]);
+    let text = written(cubevision::example::SCRAMBLE, solve);
+    assert!(text.contains("// Cross + Pair 1 + Pair 2 (0.67 s)\n") && text.contains("// Pair 3 (4.20 s)\n"), "{text}");
+    assert!(!text.contains("(0.00 s)"), "{text}");
+    let times: Vec<f64> = example.timed.iter().map(|turn| turn.t).collect();
+    let pauses = pauses(&times);
+    assert_eq!(pauses.first(), Some(&(2867.0, 4100.0)));
+    assert!((pauses.iter().map(|(from, to)| to - from).sum::<f64>() - solve.pause).abs() < 1e-6);
+    assert_eq!(stages[3].still, 4100.0 - 2867.0);
+    assert_eq!(stillness(solve), format!("Still for {:.2} s of it ({:.0} %)", solve.pause / 1000.0, solve.pause / 106.0));
+    assert!(text.contains(&stillness(solve)));
+    // On the screen too
+    let mut rig = Rig::of(cubevision::example::shown());
+    rig.frame(0.0, None);
+    let words = rig.frame(0.01, None).1;
+    for said in [stillness(solve).as_str(), "with", "1.23 s still"] {
+        assert!(words.lines().any(|line| line == said), "{said} is not shown:\n{words}");
+    }
+    assert!(!words.lines().any(|line| line == "0 moves"), "{words}");
 }
 
 /// The replay's screen of the solve above, drawn without a window
@@ -439,5 +470,8 @@ fn the_list_follows_the_move_being_made() {
         let last = rig.drawn.iter().rfind(|shape| shown(shape, "U2")).expect("the last move is drawn");
         let at = last.shape.visual_bounding_rect();
         assert!(last.clip_rect.contains_rect(at), "the last move, {at:?}, is out of what shows, {:?}", last.clip_rect);
+        // On one line: a column too narrow broke the word
+        let moves = rig.drawn.iter().find(|shape| shown(shape, "10 moves")).expect("a stage's moves");
+        assert!(moves.shape.visual_bounding_rect().height() < 20.0, "{:?}", moves.shape.visual_bounding_rect());
     }
 }
