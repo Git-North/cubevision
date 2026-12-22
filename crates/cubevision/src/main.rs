@@ -58,6 +58,8 @@ enum Command {
     Bench(BenchArgs),
     /// Scores a video's reconstruction against the truth of a synthetic solve
     Eval(EvalArgs),
+    /// Tells, without a window, whether GStreamer (to read a camera or a video) can be used, and what to do if not
+    Needs,
     /// A localhost API for a timer: the camera read during each solve, its moves and CFOP splits answered
     Serve(ServeArgs),
 }
@@ -436,6 +438,20 @@ fn run() -> Result<bool> {
         Some(Command::Eval(args)) => {
             let truth = args.truth.clone().unwrap_or_else(|| args.video.with_extension("truth.json"));
             cubevision::tools::eval(&args.video, &truth, load(&args.shared)?)
+        }
+        // Exit 3 when GStreamer cannot be used: the first thing that fails on a PC that lacks it, so it is a test's
+        Some(Command::Needs) => {
+            // One check, for the text and the exit status both: two could disagree if GStreamer appeared between them.
+            // [Claude Sonnet 5.5, 2026-12-22]
+            let problem = cubevision::needs::gstreamer_problem();
+            match &problem {
+                None => println!("GStreamer: ready"),
+                Some(problem) => {
+                    println!("GStreamer: {problem}");
+                    println!("To install it: {}", cubevision::needs::gstreamer_command());
+                }
+            }
+            Ok(problem.is_none())
         }
         Some(Command::Serve(args)) => {
             let camera = cubevision::serve::CameraConfig {

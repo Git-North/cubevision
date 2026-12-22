@@ -3,6 +3,7 @@
 
 pub mod camera;
 pub mod latest;
+mod libs;
 mod media;
 pub mod video;
 

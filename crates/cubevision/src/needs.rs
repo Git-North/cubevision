@@ -30,8 +30,8 @@ pub fn gstreamer_command() -> &'static str {
 }
 
 /// What: GStreamer installed with winget. Why `--exact --id`: the name alone could match another package. It is
-/// found only after cubevision is started again: the program was started without GStreamer's folder in its path
-/// and its libraries are loaded once. [Claude Sonnet 5.5, 2026-12-18]
+/// found at once: the program loads its libraries late and looks in the installer's folders (cube_capture's `libs`),
+/// though it was started without GStreamer's folder in its path. [Claude Sonnet 5.5, 2026-12-22]
 pub fn install_gstreamer() -> Result<()> {
     let run = quiet(std::process::Command::new("winget").args([
         "install",

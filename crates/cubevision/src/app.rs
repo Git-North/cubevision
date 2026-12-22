@@ -201,9 +201,14 @@ impl Home {
     fn show(&mut self, ctx: &egui::Context) -> Option<Box<dyn Screen>> {
         if let Some(result) = self.installing.take() {
             self.gstreamer = needs::gstreamer_problem();
+            // The cameras are listed again: the list made at the start (without GStreamer) was empty. [Claude Sonnet 5.5, 2026-12-22]
+            if self.gstreamer.is_none() {
+                self.cameras = cube_capture::cameras();
+            }
             self.install_failed = match result {
                 Err(e) => Some(e),
-                // GStreamer's libraries are loaded when cubevision starts: a new install is found at the next start
+                // GStreamer's libraries are looked for again (see cube_capture's `libs`); one that still cannot be used
+                // is found at the next start. [Claude Sonnet 5.5, 2026-12-22]
                 Ok(()) if self.gstreamer.is_some() => {
                     Some("GStreamer was installed but cannot be used yet: close cubevision and open it again".into())
                 }
@@ -469,13 +474,17 @@ impl Home {
                 }
                 if ui.button("Check again").clicked() {
                     self.gstreamer = needs::gstreamer_problem();
+                    // Why: the camera list made while GStreamer was missing is empty, and stays so otherwise. [Claude Sonnet 5.5, 2026-12-22]
+                    if self.gstreamer.is_none() {
+                        self.cameras = cube_capture::cameras();
+                    }
                 }
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::faint(if can {
-                    "Or type this in a terminal, then start cubevision again:"
+                    "Or type this in a terminal, then press Check again:"
                 } else {
-                    "Type this in a terminal, then start cubevision again:"
+                    "Type this in a terminal, then press Check again:"
                 }));
                 ui.label(egui::RichText::new(needs::gstreamer_command()).monospace().color(theme::TEXT));
             });
