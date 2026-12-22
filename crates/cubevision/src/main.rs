@@ -489,7 +489,8 @@ fn run() -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    cube_infer::providers::prepare();
+    // SAFETY: first thing in the program, while it has a single thread
+    unsafe { cube_infer::providers::prepare() };
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         // Read, but not to a solved cube (2 is the command line's own, for a usage error)

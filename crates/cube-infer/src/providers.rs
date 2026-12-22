@@ -37,7 +37,7 @@ pub struct Provider {
     /// The provider `ort` gets for a device of this row; None: ONNX Runtime's own (the processor)
     pub build: fn(Device) -> Option<ExecutionProviderDispatch>,
     /// What to set up before any thread starts (the environment is read then), if anything
-    pub prepare: Option<fn()>,
+    pub prepare: Option<unsafe fn()>,
 }
 
 /// In the order the automatic choice tries them: the processor last, always. [Claude Sonnet 5.5, 2026-12-18]
@@ -131,8 +131,10 @@ pub static PROVIDERS: [Provider; 6] = [
 pub const AUTO_BUNDLES: [&str; 3] = ["directml", "cuda", "openvino"];
 
 impl Provider {
-    /// The provider `ort` gets for `device`, a device of this row
+    /// The provider `ort` gets for `device`, a device of this row. A device of another row is a mistake of the
+    /// caller and panics: it would run the wrong backend (said by a Sourcery review). [Claude Sonnet 5.5, 2026-12-22]
     pub fn provider(&self, device: Device) -> Option<ExecutionProviderDispatch> {
+        assert!(self.devices.iter().any(|(d, _)| *d == device), "{device:?} is not a device of {}", self.vendor);
         (self.build)(device)
     }
 
@@ -156,12 +158,17 @@ pub fn auto() -> Vec<Device> {
 }
 
 /// What: sets up the vendors that run on this system, to call first thing in `main`, while the program has one
-/// thread. Why: MIGraphX reads its cache folder from the environment, which cannot be changed safely later.
-/// [Claude Sonnet 5.5, 2026-12-18]
-pub fn prepare() {
+/// thread. Why: MIGraphX reads its cache folder from the environment, which cannot be changed safely later; it is
+/// `unsafe` since it sets environment variables, which no other thread may touch meanwhile (a Sourcery review
+/// pointed out that a safe function hid that precondition). [Claude Sonnet 5.5, 2026-12-22]
+///
+/// # Safety
+/// No other thread of the process may read or write the environment while it runs.
+pub unsafe fn prepare() {
     for row in PROVIDERS.iter().filter(|row| row.on(std::env::consts::OS)) {
         if let Some(prepare) = row.prepare {
-            prepare();
+            // SAFETY: the caller's promise above
+            unsafe { prepare() };
         }
     }
 }
@@ -214,7 +221,10 @@ fn migraphx_cache_dir(xdg_cache_home: Option<std::ffi::OsString>, home: Option<s
 /// MIGraphX compiles the models for minutes and saves them to this folder; ONNX Runtime 1.29 writes them to "/"
 /// when none is named. Set before any thread starts, as the environment must be. Moved here from `main.rs`.
 /// [Claude Sonnet 5.5, 2026-12-18]
-fn default_migraphx_cache() {
+///
+/// # Safety
+/// As `prepare`: no other thread may touch the environment meanwhile.
+unsafe fn default_migraphx_cache() {
     if std::env::var_os("ORT_MIGRAPHX_MODEL_CACHE_PATH").is_some() {
         return;
     }
@@ -301,6 +311,8 @@ mod tests {
             assert!(!migraphx_fp16(setting), "{setting:?}");
         }
         assert!(Device::Cpu.provider().provider(Device::Cpu).is_none());
+        // A device handed to another vendor's row is refused, not built as that vendor's provider
+        assert!(std::panic::catch_unwind(|| Device::Cuda.provider().provider(Device::Cpu)).is_err());
         for row in PROVIDERS.iter().filter(|row| row.vendor != "Processor") {
             for (device, _) in row.devices {
                 assert!(row.provider(*device).is_some(), "{device:?}");
