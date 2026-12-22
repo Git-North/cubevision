@@ -57,6 +57,9 @@ fn a_released_folder_offers_the_engines_it_has_a_runtime_for() {
     // A runtime of a vendor that is not on the system is not offered, though its folder is there
     assert!(!engines(&beside, "linux").contains(&Engine::DirectMl));
     assert!(engines(&beside, "windows").contains(&Engine::DirectMl));
+    // Core ML has no runtime of its own (the system's has it): offered on the Mac with a runtime folder, not elsewhere
+    assert!(engines(&beside, "macos").contains(&Engine::CoreMl));
+    assert!(!engines(&beside, "linux").contains(&Engine::CoreMl));
 }
 
 #[test]

@@ -100,10 +100,12 @@ pub fn library(engine: Engine, beside: &Path) -> Option<PathBuf> {
 /// The engines offered: with a `runtime` folder beside the program, those it holds a runtime for; without one
 /// (a build run from its sources), those the table has for `os` (`std::env::consts::OS`). Both only keep the
 /// engines the table has for `os`: a runtime folder of a vendor that is not on this system is not offered (said by
-/// a Sourcery review). [Claude Sonnet 5.5, 2026-12-22]
+/// a Sourcery review). An engine with no folder of its own in the table (Core ML) runs on the system's ONNX Runtime
+/// and is offered with a `runtime` folder too, or a packaged install could not choose it. [Claude Sonnet 5.5, 2026-12-22]
 pub fn engines(beside: &Path, os: &str) -> Vec<Engine> {
     let released = beside.join("runtime").is_dir();
-    Engine::ALL.into_iter().filter(|&engine| engine.on(os) && (!released || library(engine, beside).is_some())).collect()
+    let has_runtime = |engine: Engine| engine.folders().is_empty() || library(engine, beside).is_some();
+    Engine::ALL.into_iter().filter(|&engine| engine.on(os) && (!released || has_runtime(engine))).collect()
 }
 
 /// The engine of a first start: Intel graphics run the models about twice as fast with OpenVINO as with DirectML

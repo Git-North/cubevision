@@ -137,7 +137,8 @@ The models are trained once and exported to ONNX. The same file runs everywhere 
 On a Mac the automatic order is the processor alone; on Windows CUDA, DirectML, OpenVINO's GPU, then the
 processor; on Linux CUDA, MIGraphX, OpenVINO's GPU, then the processor (`crates/cube-infer/src/providers.rs`
 holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew install onnxruntime`, then
-`ORT_DYLIB_PATH=/opt/homebrew/lib/libonnxruntime.dylib`) does. `--device coreml|coreml-gpu|coreml-ane` picks the
+`ORT_DYLIB_PATH="$(brew --prefix)/lib/libonnxruntime.dylib"`, the prefix being `/opt/homebrew` on Apple silicon and
+`/usr/local` on an Intel Mac) does. `--device coreml|coreml-gpu|coreml-ane` picks the
 processor with all units, the GPU or the Neural Engine, and so does the engine choice in the settings. On an M2
 Max both models ran slower on Core ML than on the processor (34 to 45 ms a frame against 29 ms; a batch of 8
 180 to 191 ms against 138 ms), so the automatic order does not take it: the window shows the device and the
