@@ -401,26 +401,6 @@ fn label(args: &LabelArgs) -> Result<bool> {
     Ok(true)
 }
 
-/// Started by a double click, the program owns a console of its own, empty: it is let go (a command typed in a
-/// terminal shares the terminal's, and keeps it)
-#[cfg(windows)]
-fn leave_own_console() {
-    unsafe extern "system" {
-        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
-        fn FreeConsole() -> i32;
-    }
-    let mut list = [0u32; 2];
-    // SAFETY: the list is as long as told; FreeConsole takes nothing
-    unsafe {
-        if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
-            FreeConsole();
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn leave_own_console() {}
-
 fn run() -> Result<bool> {
     let cli = Cli::parse();
     match cli.command {
@@ -481,7 +461,7 @@ fn run() -> Result<bool> {
             Ok(true)
         }
         None => {
-            leave_own_console();
+            cubevision::platform::leave_own_console();
             let snapshot = Snapshot::new(cli.screenshot, cli.after);
             let first = cli.try_video.zip(cli.try_scramble).map(|(video, scramble)| {
                 point_at_runtime(None);

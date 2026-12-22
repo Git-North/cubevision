@@ -30,9 +30,18 @@ ureq = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 
-# The window's "Choose a video" dialog
-[target.'cfg(windows)'.dependencies]
-rfd = { version = "0.15", default-features = false }
+# What: the window's "Choose a video" dialog on every system. Why: Windows and macOS have their own dialogs and
+# need no feature; Linux has none of its own, so it asks the desktop portal (xdg-portal, pure Rust: no GTK to
+# build against), which every current desktop runs. Without a backend rfd does not build on Linux.
+# [Claude Sonnet 5.5, 2026-12-18]
+[dependencies.rfd]
+version = "0.15"
+default-features = false
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.rfd]
+version = "0.15"
+default-features = false
+features = ["xdg-portal", "async-std"]
 
 [dev-dependencies]
 # serve's tests make a small video with GStreamer, as cube-capture's do
