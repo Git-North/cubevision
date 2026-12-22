@@ -24,9 +24,12 @@ const NEEDED: [(&str, &str); 6] = [
 ];
 
 /// What: starts GStreamer once, whoever asks first, and says the same thing to everyone after. Why a `OnceLock`:
-/// `gst::init` may be called again, but a second failure would not carry the first one's words.
+/// `gst::init` may be called again, but a second failure would not carry the first one's words. The libraries are
+/// checked first (Windows loads them late), and a failure there is tried again at the next call.
 /// [Claude Sonnet 5.5, 2026-12-18]
 pub fn init() -> Result<()> {
+    // The libraries are looked for before every call until they are found (not cached): see `libs`
+    crate::libs::ensure()?;
     static START: OnceLock<std::result::Result<(), String>> = OnceLock::new();
     START.get_or_init(|| gst::init().map_err(|e| format!("GStreamer did not start: {e}. Is it installed?"))).clone().map_err(|e| anyhow!(e))
 }
