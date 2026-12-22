@@ -424,15 +424,20 @@ fn the_example_plays_without_a_video() {
 /// made was out of view. [Claude Opus 5.6, 2026-12-23]
 #[test]
 fn the_list_follows_the_move_being_made() {
-    let mut rig = Rig::of(cubevision::example::shown());
-    rig.size = egui::vec2(900.0, 600.0);
-    rig.frame(0.0, None);
-    rig.frame(0.01, Some(egui::Key::End));
-    // The list slides there
-    (0..20).for_each(|_| drop(rig.frame(0.1, None)));
-    // The solve's last move, the last "U2" drawn: whole, inside the part of the list that shows
-    let is_last = |shape: &&egui::epaint::ClippedShape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "U2");
-    let last = rig.drawn.iter().rfind(is_last).expect("the last move is drawn");
-    let at = last.shape.visual_bounding_rect();
-    assert!(last.clip_rect.contains_rect(at), "the last move, {at:?}, is out of what shows, {:?}", last.clip_rect);
+    let shown = |shape: &egui::epaint::ClippedShape, words: &str| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == words);
+    // At its size from the start, then made that small once the replay is at its end
+    for before in [egui::vec2(900.0, 600.0), egui::vec2(1240.0, 900.0)] {
+        let mut rig = Rig::of(cubevision::example::shown());
+        rig.size = before;
+        rig.frame(0.0, None);
+        rig.frame(0.01, Some(egui::Key::End));
+        rig.frame(0.1, None);
+        rig.size = egui::vec2(900.0, 600.0);
+        // The list slides there
+        (0..20).for_each(|_| drop(rig.frame(0.1, None)));
+        // The solve's last move, the last "U2" drawn: whole, inside the part of the list that shows
+        let last = rig.drawn.iter().rfind(|shape| shown(shape, "U2")).expect("the last move is drawn");
+        let at = last.shape.visual_bounding_rect();
+        assert!(last.clip_rect.contains_rect(at), "the last move, {at:?}, is out of what shows, {:?}", last.clip_rect);
+    }
 }

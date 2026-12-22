@@ -168,8 +168,8 @@ pub struct ReplayScreen {
     last: Option<f64>,
     /// When the solve was last copied, in the window's clock: said for a moment
     copied: Option<f64>,
-    /// The turn the list of moves was last brought to
-    in_view: usize,
+    /// The turn the list of moves was last brought to, and the room the list had then
+    in_view: (usize, egui::Vec2),
 }
 
 impl ReplayScreen {
@@ -195,7 +195,7 @@ impl ReplayScreen {
             cube,
             last: None,
             copied: None,
-            in_view: 0,
+            in_view: (0, egui::Vec2::ZERO),
         }
     }
 
@@ -452,6 +452,7 @@ impl Screen for ReplayScreen {
             });
             ui.add_space(4.0);
             let mut go = None;
+            let room = ui.available_size();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -464,10 +465,10 @@ impl Screen for ReplayScreen {
                         for token in moves {
                             let chip = theme::chip(ui, token, kind);
                             // The list follows the replay: in a small window the move being made was out of view.
-                            // Only as it changes, so the list can still be scrolled by hand. [Claude Opus 5.6, 2026-12-23]
-                            if i + 1 == self.play.made && self.play.made != self.in_view {
+                            // Only as it changes, or the window does, so the list can still be scrolled by hand. [Claude Opus 5.6, 2026-12-23]
+                            if i + 1 == self.play.made && self.in_view != (self.play.made, room) {
                                 chip.scroll_to_me(None);
-                                self.in_view = self.play.made;
+                                self.in_view = (self.play.made, room);
                             }
                             if chip.on_hover_text("Go to this move").clicked() {
                                 go = Some(i + 1);
