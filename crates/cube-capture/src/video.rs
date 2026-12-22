@@ -57,9 +57,13 @@ pub struct VideoReader {
     path: PathBuf,
     /// Where the reading started, seconds
     start: f64,
-    /// Whether the seek to `start` was refused (a start past the end): there is nothing to read
+    /// Whether there is nothing more to read: the end or a failure was reached, which stays so for later calls
     empty: bool,
     read: u64,
+    /// Where to drop frames before, ms, when the seek to `start` was refused: the file is then read from its beginning
+    skip_before: Option<f64>,
+    /// Set by the caller to end a wait for a frame early (the camera that plays this video is being dropped)
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// How long a file may take to be looked at before it is read
@@ -119,7 +123,17 @@ impl VideoReader {
         let head = media::tail(&pipeline, &sink, &shape)?;
         pipeline.add(&decode)?;
         media::link_video(&decode, &head);
-        let mut reader = VideoReader { pipeline: Stopped(pipeline), sink, info, path: path.to_path_buf(), start, empty: false, read: 0 };
+        let mut reader = VideoReader {
+            pipeline: Stopped(pipeline),
+            sink,
+            info,
+            path: path.to_path_buf(),
+            start,
+            empty: false,
+            read: 0,
+            skip_before: None,
+            stop: None,
+        };
         reader.begin()?;
         Ok(reader)
     }
@@ -175,7 +189,11 @@ impl VideoReader {
         }
         if self.start > 0.0 {
             let to = gst::ClockTime::from_nseconds((self.start * 1e9) as u64);
-            self.empty = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to).is_err();
+            // A file that refuses the seek is read from its beginning, its frames before the start dropped (slower, but
+            // read); one whose start is past its end then ends without a frame. [Claude Sonnet 5.5, 2026-12-22]
+            if pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to).is_err() {
+                self.skip_before = Some(self.start * 1000.0);
+            }
         }
         if pipeline.set_state(gst::State::Playing).is_err() {
             return Err(said(&bus, &self.path));
@@ -185,6 +203,13 @@ impl VideoReader {
 
     pub fn info(&self) -> &VideoInfo {
         &self.info
+    }
+
+    /// What: lets a flag end the wait for the next frame (it then reads as the end). Why: a reader that stands in
+    /// for a camera is dropped by waiting for its thread, which may be waiting here for a stuck decoder.
+    /// [Claude Sonnet 5.5, 2026-12-22]
+    pub fn stop_when(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.stop = Some(stop);
     }
 
     /// When the frame just read is shown, ms: its own timestamp, or its rank at the video's rate when it has none
@@ -203,10 +228,17 @@ impl VideoReader {
         let mut failure = None;
         let waiting = std::time::Instant::now();
         while !self.empty {
+            if self.stop.as_ref().is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Ok(None);
+            }
             if waiting.elapsed() > HUNG {
+                self.empty = true;
                 bail!("{} gave no frame for {} s: the decoder is stuck", self.path.display(), HUNG.as_secs());
             }
             if let Some(sample) = self.sink.try_pull_sample(gst::ClockTime::from_mseconds(50)) {
+                if dropped(self.skip_before, media::stream_ms(&sample)) {
+                    continue;
+                }
                 let (data, width, height) = media::pixels(&sample)?;
                 let t = self.time(&sample);
                 self.read += 1;
@@ -217,6 +249,8 @@ impl VideoReader {
                 break;
             }
         }
+        // The end stays the end: a caller that asks again gets it at once, not after another wait
+        self.empty = true;
         // Before the first frame an end is a failure; after it, a cut-off file ends as a whole one does
         match (self.read, failure) {
             // A file cut off (or broken) after some frames still ends, as before; the reason is not lost
@@ -230,9 +264,25 @@ impl VideoReader {
     }
 }
 
+/// What: whether a frame at `ms` comes before the start asked, when the file could not be sought (`before` is that
+/// start). A frame without a time is kept: nothing says it is early. [Claude Sonnet 5.5, 2026-12-22]
+fn dropped(before: Option<f64>, ms: Option<f64>) -> bool {
+    matches!((before, ms), (Some(before), Some(ms)) if ms < before)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Breaks if frames before the start are kept after a refused seek (the reading would begin at the file's
+    /// start), or a frame at the start, or one without a time, is dropped.
+    #[test]
+    fn frames_before_the_start_are_dropped_only_after_a_refused_seek() {
+        assert!(!dropped(None, Some(0.0)));
+        assert!(dropped(Some(2000.0), Some(1999.9)));
+        assert!(!dropped(Some(2000.0), Some(2000.0)));
+        assert!(!dropped(Some(2000.0), None));
+    }
 
     /// Breaks if a frame is not at most as wide as asked, or its height is not even (as ChronoCube makes it).
     #[test]
