@@ -372,7 +372,7 @@ impl Rig {
     fn of(shown: Shown) -> Self {
         let ctx = egui::Context::default();
         cubevision::theme::install(&ctx);
-        let screen = ReplayScreen::new(shown, &ctx);
+        let screen = ReplayScreen::new(shown, Default::default(), &ctx);
         Rig { ctx, screen, time: 0.0, size: egui::vec2(1240.0, 900.0), drawn: Vec::new() }
     }
 

@@ -10,7 +10,9 @@ use anyhow::{Context, Result};
 use cube_capture::{Camera, CameraRequest, Image, VideoOptions, VideoReader};
 use cube_core::Cube;
 use cube_decode::delayed::DelayedTracker;
+use cube_decode::orientation::{IDENTITY, Mat3};
 use cube_decode::reading::State;
+use cube_decode::spin::Spin;
 use cube_decode::state::{MOVES, apply_move, solved_state, state_of};
 use cube_infer::device::Device;
 use cube_infer::follow::CubeFollower;
@@ -21,6 +23,7 @@ use cube_infer::{BoxF, Frame};
 use cube_view::CubeView;
 use eframe::egui;
 
+use crate::cubes::{self, Glide, Look};
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -38,6 +41,8 @@ pub struct LiveOptions {
     pub device: Option<Device>,
     /// The camera shown as a mirror; the screen's button changes it
     pub mirror: Arc<AtomicBool>,
+    /// Whether the cube on screen turns as the one filmed, and the second one
+    pub look: Arc<Look>,
     /// The scramble the cube starts from, held white on top and green in front (None: solved)
     pub start: Option<String>,
     pub snapshot: Snapshot,
@@ -104,6 +109,9 @@ struct Shared {
     /// Faces read in that frame
     faces: usize,
     turning: bool,
+    /// How the cube is held, once known; whether the reader tells it at all (None: no cube read yet)
+    held: Option<Mat3>,
+    tells_hold: Option<bool>,
     confirmed: Vec<usize>,
     pending: Vec<usize>,
     /// Frames read a second, and the time one takes (ms), smoothed
@@ -188,6 +196,7 @@ pub(crate) fn preview(image: &Image, mirror: bool) -> (Vec<u8>, usize, usize) {
 #[derive(Default)]
 struct Asked {
     reset: AtomicBool,
+    straighten: AtomicBool,
     undo: AtomicBool,
     stop: AtomicBool,
 }
@@ -222,6 +231,7 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
     // The moves written before the tracker's own: those kept when one was taken back
     let mut kept: Vec<usize> = Vec::new();
     let mut agreement = Agreement::default();
+    let mut spin = Spin::default();
     let (began, mut last) = (Instant::now(), Instant::now());
     while !asked.stop.load(Ordering::Relaxed) {
         let Some(image) = frames.next()? else { continue };
@@ -230,6 +240,10 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
             kept.clear();
             agreement.reset();
             follower.boxes.reset();
+            spin.reset();
+        }
+        if asked.straighten.swap(false, Ordering::Relaxed) {
+            spin.straighten();
         }
         if asked.undo.swap(false, Ordering::Relaxed) {
             let written: Vec<usize> = kept.iter().chain(tracker.confirmed()).copied().collect();
@@ -243,12 +257,20 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
         let started = Instant::now();
         let frame = Frame { data: &image.data, width: image.width, height: image.height };
         let boxed = follower.crop(&frame)?;
-        let (mut faces, mut turning) = (Vec::new(), false);
+        let (mut faces, mut turning, mut tells_hold) = (Vec::new(), false, None);
         if let Some(boxed) = &boxed {
             let out = reader.read(&[&square_crop(&frame, boxed, reader.size())])?.remove(0);
             faces = readings_from_output(&out, reader.ordered(), false);
             turning = out.turning > TURNING;
             follower.read(!faces.is_empty() || turning);
+            // A layer mid-turn does not hide how the whole cube is held; a crop where nothing is read says nothing of it.
+            // [Claude Opus 5.6, 2026-12-23]
+            if !faces.is_empty() || turning {
+                tells_hold = Some(out.orientation.is_some());
+                if let Some(orientation) = out.orientation64() {
+                    spin.update(&orientation, began.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
         }
         tracker.update(&faces);
         let now = began.elapsed().as_secs_f64();
@@ -269,6 +291,8 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
         });
         shared.faces = faces.len();
         shared.turning = turning;
+        shared.held = spin.held();
+        shared.tells_hold = tells_hold.or(shared.tells_hold);
         shared.unread_since = match (boxed.is_some() && faces.is_empty() && !turning, shared.unread_since) {
             (true, since) => since.or(Some(Instant::now())),
             (false, _) => None,
@@ -344,6 +368,8 @@ pub struct LiveScreen {
     camera: bool,
     start: Cube,
     cube: CubeView,
+    look: Arc<Look>,
+    glide: Glide,
     /// Moves written already handed to the 3D cube
     played: usize,
     picture: Option<egui::TextureHandle>,
@@ -356,7 +382,7 @@ impl LiveScreen {
         let asked = Arc::new(Asked::default());
         let snapshot = options.snapshot.clone();
         let camera = matches!(options.source, Source::Camera(_));
-        let mirror = options.mirror.clone();
+        let (mirror, look) = (options.mirror.clone(), options.look.clone());
         if !camera {
             mirror.store(false, Ordering::Relaxed);
         }
@@ -379,6 +405,8 @@ impl LiveScreen {
             mirror,
             camera,
             cube: CubeView::new(start.clone()),
+            look,
+            glide: Glide::default(),
             start,
             played: 0,
             picture: None,
@@ -394,6 +422,7 @@ impl LiveScreen {
         shared.confirmed.clear();
         shared.pending.clear();
         shared.lost = false;
+        shared.held = None;
     }
 }
 
@@ -403,20 +432,43 @@ impl Screen for LiveScreen {
         // Drawn again without a frame too, or a thread that died would be seen only once the mouse moves
         ctx.request_repaint_after(Duration::from_millis(500));
         let died = died(self.worker.as_ref());
-        let (again, back, escape) = ctx.input(|i| {
+        let (again, back, straighten, escape) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::R) || i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Backspace),
+                i.key_pressed(egui::Key::S),
                 i.key_pressed(egui::Key::Escape),
             )
         });
         if again {
             self.start_again();
         }
+        if straighten {
+            self.asked.straighten.store(true, Ordering::Relaxed);
+        }
         if back {
             self.asked.undo.store(true, Ordering::Relaxed);
         }
-        let (status, error, boxed, faces, turning, confirmed, pending, fps, read_ms, unread, fit, lost, source, device, note, dropped) = {
+        let (
+            held,
+            tells_hold,
+            status,
+            error,
+            boxed,
+            faces,
+            turning,
+            confirmed,
+            pending,
+            fps,
+            read_ms,
+            unread,
+            fit,
+            lost,
+            source,
+            device,
+            note,
+            dropped,
+        ) = {
             let mut s = self.shared.lock().unwrap();
             if let Some((data, width, height)) = s.preview.take() {
                 let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &data);
@@ -426,6 +478,8 @@ impl Screen for LiveScreen {
                 }
             }
             (
+                s.held,
+                s.tells_hold,
                 s.status.clone(),
                 s.error.clone(),
                 s.boxed,
@@ -455,12 +509,27 @@ impl Screen for LiveScreen {
             }
         }
         self.played = confirmed.len();
+        // Turned as the one filmed, or white on top and green in front. [Claude Opus 5.6, 2026-12-23]
+        let wanted = held.filter(|_| self.look.spin()).unwrap_or(IDENTITY);
+        if self.glide.towards(&wanted, ctx.input(|i| i.time)) {
+            ctx.request_repaint();
+        }
+        self.cube.held = self.glide.held();
 
         let mut mirror = self.mirror.load(Ordering::Relaxed);
         let camera = self.camera;
         let home = theme::top_bar(ctx, "Live", theme::LIVE, |ui| {
             if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Show the camera as a mirror does").changed() {
                 self.mirror.store(mirror, Ordering::Relaxed);
+            }
+            let why_not = (tells_hold == Some(false)).then_some("These models do not tell how the cube is held");
+            self.look.controls(ui, why_not);
+            if self.look.spin() && held.is_some() {
+                let straighten =
+                    ui.button("Straighten").on_hover_text("When it sits askew: the nearest straight hold is how you hold it now (S)");
+                if straighten.clicked() {
+                    self.asked.straighten.store(true, Ordering::Relaxed);
+                }
             }
         });
         let mut facts = Vec::new();
@@ -482,8 +551,8 @@ impl Screen for LiveScreen {
             .resizable(false)
             .exact_width((ctx.screen_rect().width() * 0.42).clamp(340.0, 580.0))
             .show(ctx, |ui| {
-                let size = ui.available_width().min(ui.available_height() * 0.5);
-                ui.vertical_centered(|ui| self.cube.show(ui, size));
+                let room = egui::vec2(ui.available_width(), ui.available_height() * 0.5);
+                cubes::show(ui, &mut self.cube, room, self.look.second(), &cube_view::IDENTITY);
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(confirmed.len().to_string(), 30.0));
                     ui.label(theme::muted(if confirmed.len() == 1 { "move" } else { "moves" }));
@@ -573,6 +642,60 @@ impl Screen for LiveScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cubes::Second;
+    use cube_decode::orientation::rotation_of;
+
+    /// The live screen without a camera or a model: a frame of it drawn, and its words
+    fn drawn(screen: &mut LiveScreen, ctx: &egui::Context, time: f64) -> String {
+        fn text(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => out.push_str(&format!("{}\n", text.galley.text())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| text(shape, out)),
+                _ => {}
+            }
+        }
+        let size = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(size), time: Some(time), ..Default::default() };
+        let mut out = String::new();
+        let shapes = ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes;
+        shapes.iter().for_each(|clipped| text(&clipped.shape, &mut out));
+        out
+    }
+
+    /// Breaks if the cube on screen does not turn as the one filmed, or does though the switch is off; if the second cube is
+    /// not shown; or if models that do not tell the hold leave the switch as if they did. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn the_cube_on_screen_is_held_as_the_one_filmed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = LiveScreen {
+            shared: Arc::default(),
+            asked: Arc::default(),
+            worker: None,
+            mirror: Arc::default(),
+            camera: true,
+            start: Cube::solved(),
+            cube: CubeView::new(Cube::solved()),
+            look: Arc::new(Look::new(true, Second::Behind)),
+            glide: Glide::default(),
+            played: 0,
+            picture: None,
+            snapshot: Snapshot::default(),
+        };
+        drawn(&mut screen, &ctx, 0.0);
+        assert_eq!(screen.cube.held, cube_view::IDENTITY);
+        screen.shared.lock().unwrap().held = Some(rotation_of("y"));
+        let words = (1..60).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
+        // The front goes to the left: what pointed at the eye (z) points along -x
+        assert!((screen.cube.held[0][2] + 1.0).abs() < 0.01, "{:?}", screen.cube.held);
+        for said in ["Front", "Back", "Straighten", "Two: front and back"] {
+            assert!(words.lines().any(|line| line == said), "{said} is not shown:\n{words}");
+        }
+        screen.look = Arc::new(Look::new(false, Second::None));
+        let words = (60..120).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
+        assert!((screen.cube.held[0][0] - 1.0).abs() < 0.01, "switched off, it stays still: {:?}", screen.cube.held);
+        assert!(!words.contains("Straighten") && !words.lines().any(|line| line == "Back"), "{words}");
+    }
 
     /// Breaks if a reading thread that panicked is not told from one at work (the screen would freeze without a word).
     /// [Claude Opus 5.6, 2026-12-22]

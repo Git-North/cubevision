@@ -32,6 +32,8 @@ pub struct CubeView {
     pub held: Mat3,
     /// Draw on the GPU (once `gpu::init` has run); false draws with egui's painter, as before
     pub gpu: bool,
+    /// The layer turning as last drawn, for a second view of the same moment
+    turning: Option<(usize, f32)>,
 }
 
 /// The eye's yaw and pitch (degrees) after a drag of `moved` points: yaw wraps round, pitch stops at straight
@@ -74,6 +76,7 @@ impl CubeView {
             quarter_seconds: 0.18,
             held: IDENTITY,
             gpu: true,
+            turning: None,
         }
     }
 
@@ -137,11 +140,28 @@ impl CubeView {
         if response.dragged() {
             (self.yaw, self.pitch) = dragged(self.yaw, self.pitch, response.drag_delta());
         }
-        let turning = self.advance(ui.input(|i| i.time));
+        self.turning = self.advance(ui.input(|i| i.time));
         if self.busy() {
             ui.ctx().request_repaint();
         }
-        let pieces = quads(&self.cube.colors(), turning, &mul(&view(self.yaw, self.pitch), &self.held));
+        self.draw(ui, rect, &mul(&view(self.yaw, self.pitch), &self.held));
+        response
+    }
+
+    /// What: the same cube at the same moment, seen another way, in a square of `side` points: held as `held`, from the
+    /// eye's place or, `behind`, from the one opposite, which shows the three faces the first does not. Why after `show`:
+    /// that one moves the turns on; this only draws. [Claude Opus 5.6, 2026-12-23]
+    pub fn show_too(&self, ui: &mut Ui, side: f32, held: &Mat3, behind: bool) -> Response {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        let eye = if behind { view(self.yaw + 180.0, -self.pitch) } else { view(self.yaw, self.pitch) };
+        self.draw(ui, rect, &mul(&eye, held));
+        response
+    }
+
+    /// The cube as it stands, turned by `placed`, in a square of the screen
+    fn draw(&self, ui: &Ui, rect: egui::Rect, placed: &Mat3) {
+        let side = rect.width();
+        let pieces = quads(&self.cube.colors(), self.turning, placed);
         if self.gpu && gpu::ready(ui.ctx()) {
             let mut vertices = Vec::new();
             let indices = mesh::build(&pieces, side * ui.ctx().pixels_per_point(), &mut vertices);
@@ -150,7 +170,6 @@ impl CubeView {
         } else {
             paint(&ui.painter_at(rect), rect, &pieces);
         }
-        response
     }
 }
 
@@ -180,6 +199,43 @@ mod tests {
 
     fn callbacks(shapes: &[egui::epaint::ClippedShape]) -> usize {
         shapes.iter().filter(|s| matches!(s.shape, Shape::Callback(_))).count()
+    }
+
+    /// Breaks if the view from behind shows a face the first one shows already: together they must show all six. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn the_two_views_show_all_six_faces() {
+        let colours = |placed: &Mat3| {
+            let mut seen: Vec<[u8; 3]> = quads(&Cube::solved().colors(), None, placed).iter().map(|quad| quad.colour).collect();
+            seen.retain(|colour| *colour != [0, 0, 0]);
+            seen.sort_unstable();
+            seen.dedup();
+            seen
+        };
+        let (front, behind) = (colours(&view(START_YAW, START_PITCH)), colours(&view(START_YAW + 180.0, -START_PITCH)));
+        assert_eq!((front.len(), behind.len()), (3, 3));
+        assert!(front.iter().all(|colour| !behind.contains(colour)));
+    }
+
+    /// Breaks if the second view moves the turns on, or draws nothing. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_second_view_only_draws() {
+        let ctx = egui::Context::default();
+        let mut cube = CubeView::new(Cube::solved());
+        cube.play("R");
+        let pass = |cube: &mut CubeView, two: bool| {
+            let drawn = ctx.run(egui::RawInput { time: Some(1.0), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    cube.show(ui, 100.0);
+                    if two {
+                        cube.show_too(ui, 100.0, &IDENTITY, true);
+                    }
+                });
+            });
+            drawn.shapes.len()
+        };
+        let one = pass(&mut cube, false);
+        assert!(pass(&mut cube, true) > one);
+        assert!(cube.busy() && cube.cube().colors() == Cube::solved().apply("R").colors());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 pub mod app;
 pub mod check;
 pub mod colours;
+pub mod cubes;
 pub mod example;
 pub mod fetch;
 pub mod json;

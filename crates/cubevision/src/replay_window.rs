@@ -12,6 +12,7 @@ use eframe::egui;
 
 use cube_decode::reconstruct::{PAUSE, Phase};
 
+use crate::cubes::{self, Look};
 use crate::replay::{Change, Playback, Replay, Stage, finished_with, link, pauses, stages, stillness, written};
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
@@ -171,6 +172,7 @@ pub struct ReplayScreen {
     replay: Replay,
     stages: Vec<Stage>,
     cube: CubeView,
+    look: Arc<Look>,
     /// Where the replay stands
     play: Playback,
     last: Option<f64>,
@@ -181,7 +183,7 @@ pub struct ReplayScreen {
 }
 
 impl ReplayScreen {
-    pub fn new(shown: Shown, ctx: &egui::Context) -> Self {
+    pub fn new(shown: Shown, look: Arc<Look>, ctx: &egui::Context) -> Self {
         let replay = Replay::new(&shown.scramble, &shown.result);
         let cube = CubeView::new(replay.cube_at(0));
         let clock = replay.span().0;
@@ -201,6 +203,7 @@ impl ReplayScreen {
             replay,
             stages,
             cube,
+            look,
             last: None,
             copied: None,
             in_view: (0, egui::Vec2::ZERO),
@@ -245,7 +248,7 @@ impl Screen for ReplayScreen {
         self.shown.snapshot.tick(ctx);
         let now = ctx.input(|i| i.time);
         self.tick(now);
-        self.cube.held = self.replay.orientation(self.play.clock);
+        self.cube.held = if self.look.spin() { self.replay.orientation(self.play.clock) } else { self.replay.still() };
         *self.wanted.lock().unwrap() = self.play.clock;
         if let Some(image) = self.frames.take() {
             let picture = egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.data);
@@ -287,7 +290,9 @@ impl Screen for ReplayScreen {
 
         let title = self.shown.title.clone();
         let home = theme::top_bar(ctx, "Video", theme::VIDEO, |ui| {
-            ui.label(theme::faint(title));
+            let why_not = (!self.replay.follows()).then_some("Nothing tells how the cube was held in this solve");
+            self.look.controls(ui, why_not);
+            ui.add(egui::Label::new(theme::faint(title)).truncate());
         });
         let facts = if self.shown.video.is_some() {
             vec![
@@ -464,11 +469,16 @@ impl Screen for ReplayScreen {
             });
             // The video and the cube side by side, the same height, in the middle together. [Claude Opus 5.6, 2026-12-23]
             let height = (ui.available_height() * 0.6).min(ui.available_width() * 0.5);
+            let (second, still) = (self.look.second(), self.replay.still());
             ui.horizontal(|ui| {
                 if let Some(picture) = &self.picture {
                     let size = picture.size_vec2();
-                    let scale = (height / size.y).min((ui.available_width() - height) / size.x).max(0.05);
-                    let both = size.x * scale + ui.spacing().item_spacing.x + height;
+                    // Two cubes take what a wide picture leaves, and at least 40 % of the width. [Claude Opus 5.6, 2026-12-23]
+                    let cubes = if second == cubes::Second::None { height } else { height.max(ui.available_width() * 0.4) };
+                    let scale = (height / size.y).min((ui.available_width() - cubes) / size.x).max(0.05);
+                    let left = ui.available_width() - size.x * scale - ui.spacing().item_spacing.x;
+                    let cubes = if second == cubes::Second::None { height } else { left.min(height * 2.0) };
+                    let both = size.x * scale + ui.spacing().item_spacing.x + cubes;
                     ui.add_space(((ui.available_width() - both) / 2.0).max(0.0));
                     ui.add(egui::Image::new(egui::load::SizedTexture::new(picture.id(), size * scale)).corner_radius(10.0));
                 } else if let Some(error) = self.frames.error() {
@@ -477,11 +487,9 @@ impl Screen for ReplayScreen {
                         egui::Label::new(theme::muted(format!("The video cannot be shown: {error}"))).wrap(),
                     );
                 }
-                let size = height.min(ui.available_width());
-                if self.shown.video.is_none() {
-                    ui.add_space((ui.available_width() - size) / 2.0);
-                }
-                self.cube.show(ui, size);
+                let two = second != cubes::Second::None;
+                let width = if self.shown.video.is_none() || two { ui.available_width() } else { height.min(ui.available_width()) };
+                cubes::show(ui, &mut self.cube, egui::vec2(width, height), second, &still);
             });
             ui.add_space(4.0);
             let mut go = None;
@@ -549,7 +557,7 @@ mod tests {
     fn the_arrows_change_the_speed() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let mut screen = ReplayScreen::new(crate::example::shown(), &ctx);
+        let mut screen = ReplayScreen::new(crate::example::shown(), Arc::default(), &ctx);
         let mut press = |key| {
             let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
             let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |ctx| assert_eq!(screen.show(ctx), Next::Stay));

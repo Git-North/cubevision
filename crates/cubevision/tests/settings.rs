@@ -24,6 +24,8 @@ fn settings_come_back_as_saved() {
         engine: Some(Engine::IntelGpu),
         camera: 2,
         mirror: false,
+        spin: false,
+        second: cubevision::cubes::Second::Behind,
         scramble: "R U R' U'".into(),
         folder: Some(PathBuf::from("/videos")),
         note: "desk, lamp".into(),
@@ -41,7 +43,7 @@ fn a_missing_or_broken_file_gives_the_defaults() {
     // An engine this version does not know: not chosen
     std::fs::write(dir.join("old.json"), r#"{"engine": "quantum", "camera": 1}"#).unwrap();
     let old = Settings::load(&dir.join("old.json"));
-    assert_eq!((old.engine, old.camera, old.mirror), (None, 1, true));
+    assert_eq!((old.engine, old.camera, old.mirror, old.spin), (None, 1, true, true));
 }
 
 #[test]

@@ -39,7 +39,9 @@ Two independent modes.
 **Live: `cubevision live`.** Point the webcam at a solved cube, white on top and green in front, and
 turn it. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
 tracker is sure of it, and a written move never changes afterwards. A 3D cube plays the moves. Faces
-are named by the colour of their centre, so you can hold and rotate the cube any way you like.
+are named by the colour of their centre, so you can hold and rotate the cube any way you like. The cube on
+screen turns as yours does (a switch keeps it still), alone, with its back beside it, or next to one that
+stays still.
 
 **Video: `cubevision video solve.mp4 --scramble "R U R' …"`.** Give a video of a solve and its scramble.
 cubevision returns every move of the solve, played on a 3D cube that turns as the cube did in the

@@ -16,6 +16,7 @@ use cube_infer::device::Device;
 use cube_view::CubeView;
 use eframe::egui;
 
+use crate::cubes::Look;
 use crate::label_window::{self, LabelOptions};
 use crate::live::{LiveOptions, LiveScreen, Source};
 use crate::replay_window::{ReplayScreen, Shown};
@@ -101,6 +102,7 @@ struct Home {
     engine: Engine,
     cameras: Vec<(u32, String)>,
     mirror: Arc<AtomicBool>,
+    look: Arc<Look>,
     /// The cube that turns on the first screen, and when it next does
     cube: CubeView,
     turn_at: f64,
@@ -178,6 +180,7 @@ impl Home {
             beside,
             models,
             mirror: Arc::new(AtomicBool::new(settings.mirror)),
+            look: Arc::new(Look::new(settings.spin, settings.second)),
             typed: String::new(),
             settings,
             file,
@@ -203,6 +206,7 @@ impl Home {
     fn save(&mut self) {
         self.settings.engine = Some(self.engine);
         self.settings.mirror = self.mirror.load(Ordering::Relaxed);
+        (self.settings.spin, self.settings.second) = (self.look.spin(), self.look.second());
         if let Some(file) = &self.file
             && let Err(e) = self.settings.save(file)
         {
@@ -390,6 +394,7 @@ impl Home {
                         models: self.models.clone(),
                         device: self.engine.device(),
                         mirror: self.mirror.clone(),
+                        look: self.look.clone(),
                         start: None,
                         snapshot: Snapshot::default(),
                     },
@@ -424,7 +429,7 @@ impl Home {
             let (find, example) =
                 ui.horizontal(|ui| (theme::primary(ui, can, "Find the moves", theme::VIDEO).clicked(), ui.button(EXAMPLE).clicked())).inner;
             if example {
-                next = Some(Box::new(ReplayScreen::new(crate::example::shown(), ctx)));
+                next = Some(Box::new(ReplayScreen::new(crate::example::shown(), self.look.clone(), ctx)));
             }
             if find
                 && let Some(video) = video
@@ -438,6 +443,7 @@ impl Home {
                     self.models.clone(),
                     self.engine.device(),
                     Snapshot::default(),
+                    self.look.clone(),
                     ctx,
                 )));
             }
@@ -649,10 +655,11 @@ struct ReadingScreen {
     started: Option<f64>,
     /// Of the replay, or of this screen when told to be taken before the replay comes
     snapshot: Snapshot,
+    look: Arc<Look>,
 }
 
 impl ReadingScreen {
-    fn new(request: Request, models: PathBuf, device: Option<Device>, snapshot: Snapshot, ctx: &egui::Context) -> Self {
+    fn new(request: Request, models: PathBuf, device: Option<Device>, snapshot: Snapshot, look: Arc<Look>, ctx: &egui::Context) -> Self {
         let request = Arc::new(request);
         let progress = Arc::new(Mutex::new(Progress::Loading));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -668,7 +675,7 @@ impl ReadingScreen {
             })
         };
         let title = request.video.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        ReadingScreen { title, request, progress, cancel, job, failed: None, replay: None, started: None, snapshot }
+        ReadingScreen { title, request, progress, cancel, job, failed: None, replay: None, started: None, snapshot, look }
     }
 }
 
@@ -700,7 +707,8 @@ impl Screen for ReadingScreen {
                 ));
             }
             Some(Ok(Some(solve))) => {
-                let replay = self.replay.insert(ReplayScreen::new(shown(&self.request, solve, std::mem::take(&mut self.snapshot)), ctx));
+                let shown = shown(&self.request, solve, std::mem::take(&mut self.snapshot));
+                let replay = self.replay.insert(ReplayScreen::new(shown, self.look.clone(), ctx));
                 return replay.show(ctx);
             }
             Some(Ok(None)) => return Next::Home,
@@ -808,10 +816,10 @@ pub fn run(start: Start) -> Result<()> {
         let ctx = &cc.egui_ctx;
         let screen: Option<Box<dyn Screen>> = match start.first {
             None => None,
-            Some(First::Live(options)) => Some(Box::new(LiveScreen::new(options, ctx))),
-            Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, ctx))),
+            Some(First::Live(options)) => Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), ..options }, ctx))),
+            Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, home.look.clone(), ctx))),
             Some(First::Read(request, device)) => {
-                Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), ctx)))
+                Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), home.look.clone(), ctx)))
             }
             Some(First::Label(options)) => match label_window::screen(options, ctx) {
                 Ok(screen) => Some(Box::new(screen)),

@@ -371,6 +371,8 @@ fn live(args: &LiveArgs) -> Result<bool> {
         models: models.clone(),
         device: args.shared.device,
         mirror: Arc::new(AtomicBool::new(true)),
+        // The window gives its own, as saved
+        look: Arc::default(),
         start: args.from.clone(),
         snapshot: Snapshot::new(args.shared.screenshot.clone(), args.shared.after),
     };

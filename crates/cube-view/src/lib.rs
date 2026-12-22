@@ -6,4 +6,5 @@ pub mod gpu;
 pub mod mesh;
 pub mod widget;
 
+pub use geometry::IDENTITY;
 pub use widget::CubeView;

@@ -26,7 +26,7 @@ pub struct Replay {
 }
 
 /// A quaternion (w x y z) as the rotation matrix it stands for
-fn matrix(&[w, x, y, z]: &Quat) -> [[f32; 3]; 3] {
+pub fn matrix(&[w, x, y, z]: &Quat) -> [[f32; 3]; 3] {
     [
         [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
         [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
@@ -69,6 +69,11 @@ impl Replay {
             Some((track, samples, fix)) => matrix(&quat_mul(fix, &orientation_at(track, samples, clock))),
             None => matrix(&self.held),
         }
+    }
+
+    /// How the cube is held as the solve is written, its cross down: how it stays when it is not to turn. [Claude Opus 5.6, 2026-12-23]
+    pub fn still(&self) -> [[f32; 3]; 3] {
+        matrix(&self.held)
     }
 
     /// A replay of plain turns, without an orientation: the cube they start from, each turn and when it ends

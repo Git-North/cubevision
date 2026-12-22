@@ -12,6 +12,7 @@ pub mod pipeline;
 pub mod present;
 pub mod reading;
 pub mod reconstruct;
+pub mod spin;
 pub mod state;
 pub mod truth;
 

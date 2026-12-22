@@ -8,6 +8,8 @@ use cube_infer::device::Device;
 use cube_infer::providers::AUTO_BUNDLES;
 use serde_json::{Value, json};
 
+use crate::cubes::Second;
+
 /// Where the models run, as the window offers it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -150,6 +152,9 @@ pub struct Settings {
     pub camera: u32,
     /// The camera shown as a mirror
     pub mirror: bool,
+    /// The cube on screen turns as the one in the hands; the second cube beside it
+    pub spin: bool,
+    pub second: Second,
     /// The last video's scramble and folder, the last labelling note
     pub scramble: String,
     pub folder: Option<PathBuf>,
@@ -158,7 +163,16 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: None, camera: 0, mirror: true, scramble: String::new(), folder: None, note: String::new() }
+        Settings {
+            engine: None,
+            camera: 0,
+            mirror: true,
+            spin: true,
+            second: Second::None,
+            scramble: String::new(),
+            folder: None,
+            note: String::new(),
+        }
     }
 }
 
@@ -190,6 +204,8 @@ impl Settings {
             engine: value["engine"].as_str().and_then(Engine::of),
             camera: value["camera"].as_u64().map_or(base.camera, |index| index as u32),
             mirror: value["mirror"].as_bool().unwrap_or(base.mirror),
+            spin: value["spin"].as_bool().unwrap_or(base.spin),
+            second: value["second"].as_str().and_then(Second::of).unwrap_or(base.second),
             scramble: text("scramble").unwrap_or_default(),
             folder: text("folder").map(PathBuf::from),
             note: text("note").unwrap_or_default(),
@@ -204,6 +220,8 @@ impl Settings {
             "engine": self.engine.map(Engine::key),
             "camera": self.camera,
             "mirror": self.mirror,
+            "spin": self.spin,
+            "second": self.second.key(),
             "scramble": self.scramble,
             "folder": self.folder.as_ref().map(|folder| folder.display().to_string()),
             "note": self.note,
