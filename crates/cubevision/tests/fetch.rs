@@ -31,7 +31,10 @@ fn descriptions(detector: &[u8], reader: &[u8]) -> (String, String) {
             r#"{{"variants":{{"full":{{"file":"cube-detector.fp16.onnx","sha256":"{}"}},"lite":{{"file":"cube-detector.fp32.onnx"}}}}}}"#,
             sha(detector)
         ),
-        format!(r#"{{"variants":{{"full":{{"file":"cube-reader.fp16.onnx","size":224,"sha256":"{}"}}}}}}"#, sha(reader).to_uppercase()),
+        format!(
+            r#"{{"variants":{{"full":{{"file":"cube-reader.fp16.onnx","size":224,"sha256":"{}"}},"lite":{{"file":"cube-reader.fp32.onnx","size":224}}}}}}"#,
+            sha(reader).to_uppercase()
+        ),
     )
 }
 
@@ -98,7 +101,38 @@ fn models(reader: &[u8]) -> Vec<u8> {
         ("cube-detector.fp16.onnx", b"detector weights"),
         ("cube-detector.fp32.onnx", b"detector weights"),
         ("cube-reader.fp16.onnx", reader),
+        ("cube-reader.fp32.onnx", b"reader weights"),
     ])
+}
+
+/// Breaks if a download that cannot be put in place whole spoils the models already there, or one that lacks a file the
+/// descriptions name is taken. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn a_download_is_put_in_place_whole_or_not_at_all() {
+    let dir = scratch("whole");
+    install(&models(b"reader weights"), &dir).unwrap();
+    let before = |name: &str| std::fs::read(dir.join(name)).ok();
+    let (d, r) = descriptions(b"new detector", b"new reader");
+    let files: [(&str, &[u8]); 6] = [
+        ("cube-detector.json", d.as_bytes()),
+        ("cube-reader.json", r.as_bytes()),
+        ("cube-detector.fp16.onnx", b"new detector"),
+        ("cube-detector.fp32.onnx", b"new detector"),
+        ("cube-reader.fp16.onnx", b"new reader"),
+        ("cube-reader.fp32.onnx", b"new reader"),
+    ];
+    let lacking = install(&zipped(&files[..5]), &dir).unwrap_err().to_string();
+    assert!(lacking.contains("lacks a part"), "{lacking}");
+    // A folder in the place of the last weights: those moved before them are put back
+    std::fs::remove_file(dir.join("cube-reader.fp32.onnx")).unwrap();
+    std::fs::create_dir(dir.join("cube-reader.fp32.onnx")).unwrap();
+    assert!(install(&zipped(&files), &dir).is_err());
+    assert_eq!(before("cube-detector.fp16.onnx").as_deref(), Some(&b"detector weights"[..]));
+    assert!(verify(&dir).is_ok(), "the descriptions and the weights there still fit");
+    std::fs::remove_dir(dir.join("cube-reader.fp32.onnx")).unwrap();
+    install(&zipped(&files), &dir).unwrap();
+    assert_eq!(before("cube-detector.fp16.onnx").as_deref(), Some(&b"new detector"[..]));
+    assert!(present(&dir) && !dir.join(".download").exists());
 }
 
 /// Breaks if a bad download leaves anything in the folder, or spoils the models already there: the window would take
@@ -110,7 +144,7 @@ fn a_bad_download_changes_nothing() {
     assert!(!present(&dir), "a failed download is not models");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "it leaves nothing behind");
     let (written, checked) = install(&models(b"reader weights"), &dir).unwrap();
-    assert_eq!((written.len(), checked), (5, 2));
+    assert_eq!((written.len(), checked), (6, 2));
     assert!(present(&dir));
     for bad in [models(b"cut short"), b"not a zip".to_vec()] {
         assert!(install(&bad, &dir).is_err());
@@ -121,7 +155,9 @@ fn a_bad_download_changes_nothing() {
     assert!(!present(&dir));
     // Descriptions that are broken, or name nothing
     install(&models(b"reader weights"), &dir).unwrap();
-    for broken in ["{", "{}", r#"{"variants":{}}"#, r#"{"variants":{"full":{}}}"#] {
+    let elsewhere = r#"{"variants":{"full":{"file":"../whole.onnx"},"lite":{"file":"../whole.onnx"}}}"#;
+    std::fs::write(dir.parent().unwrap().join("whole.onnx"), b"weights").unwrap();
+    for broken in ["{", "{}", r#"{"variants":{}}"#, r#"{"variants":{"full":{"file":"cube-reader.fp16.onnx"}}}"#, elsewhere] {
         std::fs::write(dir.join("cube-reader.json"), broken).unwrap();
         assert!(!present(&dir), "{broken}");
     }
@@ -143,7 +179,7 @@ fn models_are_downloaded_and_put_in_place() {
     let dir = scratch("server");
     let mut told = Vec::new();
     let (written, checked) = download(&dir, &format!("http://{address}/models.zip"), &mut |got, all| told.push((got, all))).unwrap();
-    assert_eq!((written.len(), checked), (5, 2));
+    assert_eq!((written.len(), checked), (6, 2));
     let &(got, all) = told.last().expect("the progress is told");
     assert_eq!(all, Some(got));
     assert!(download(&dir, &format!("http://{address}/none.zip"), &mut |_, _| {}).is_err());
