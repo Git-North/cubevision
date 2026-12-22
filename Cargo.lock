@@ -819,6 +819,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cube-teach"
+version = "0.1.0"
+dependencies = [
+ "cube-core",
+]
+
+[[package]]
 name = "cube-view"
 version = "0.1.0"
 dependencies = [
