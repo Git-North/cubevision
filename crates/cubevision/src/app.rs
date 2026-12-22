@@ -119,7 +119,7 @@ impl Home {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
         let file = Settings::file();
         let settings = file.as_deref().map_or_else(Settings::default, Settings::load);
-        let engines = settings::engines(&beside, cfg!(windows));
+        let engines = settings::engines(&beside, std::env::consts::OS);
         let engine =
             settings.engine.filter(|engine| engines.contains(engine)).unwrap_or_else(|| settings::first_engine(&engines, intel_graphics));
         let mut cube = CubeView::new(Cube::solved());
