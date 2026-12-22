@@ -57,6 +57,8 @@
               pkgs.clippy
               pkgs.rustfmt
               pkgs.pkg-config
+              # ffmpeg/ffprobe: read by name on this base; remove with the GStreamer port. [Claude Sonnet 5.5, 2026-12-22]
+              pkgs.ffmpeg
             ] ++ plugins;
             ORT_DYLIB_PATH = "${pkgs.lib.getLib pkgs.onnxruntime}/lib/libonnxruntime${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}";
             GST_PLUGIN_SYSTEM_PATH_1_0 = pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" plugins;

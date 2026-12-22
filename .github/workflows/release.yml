@@ -31,10 +31,10 @@ jobs:
       ORT_OPENVINO: "1.24.1"
       OPENVINO: "2025.4.1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.92.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           python-version: "3.13"
       - name: GStreamer installer, cached
@@ -107,7 +107,7 @@ jobs:
           $hash = (Get-FileHash cubevision-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  cubevision-windows-x64.zip" | Out-File -Encoding ascii cubevision-windows-x64.zip.sha256
           Get-Content cubevision-windows-x64.zip.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cubevision-windows-x64
           path: |
@@ -123,7 +123,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cubevision-windows-x64
       - name: Draft release
@@ -131,8 +131,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG" \
-            cubevision-windows-x64.zip cubevision-windows-x64.zip.sha256
+          # A rerun after a partial failure reuses the draft and replaces its assets instead of failing on
+          # "release already exists". [Claude Sonnet 5.5, 2026-12-22]
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              cubevision-windows-x64.zip cubevision-windows-x64.zip.sha256
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG" \
+              cubevision-windows-x64.zip cubevision-windows-x64.zip.sha256
+          fi
 
   # What: when the user publishes the release, sets the formula's tag and sha256 in the tap (bin/update-cask). Why on
   # `published` and not on the tag: the formula should change only when the release is out. The token is an hour-long one
@@ -140,13 +147,19 @@ jobs:
   # Git-North/homebrew-lavabo's contents, as in Millennium's workflow; without the app this only warns, so a missing app
   # never blocks a release. Scoop's bucket updates itself from the release through its autoupdate block.
   # [Claude Sonnet 5.5, 2026-12-18]
+  # Concurrency: one tap update at a time, queued not cancelled, so two releases published close together cannot
+  # race: the later job runs after the earlier one and its "newest release" check sees the real newest.
+  # [Claude Sonnet 5.5, 2026-12-22]
   tap:
     if: github.event_name == 'release' && !github.event.release.prerelease && github.repository == 'Git-North/cubevision'
     runs-on: ubuntu-latest
+    concurrency:
+      group: tap-update
+      cancel-in-progress: false
     steps:
       - name: Get a token for the Homebrew tap
         id: tap-token
-        if: vars.TAP_APP_CLIENT_ID != ''
+        if: vars.TAP_APP_CLIENT_ID != '' && secrets.TAP_APP_PRIVATE_KEY != ''
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.TAP_APP_CLIENT_ID }}
@@ -174,7 +187,7 @@ jobs:
             echo "::warning::${TAG} is not the newest release (${newest}), so the tap is left alone"
             exit 0
           fi
-          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/source.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${RUNNER_TEMP}/source.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
           sha="$(sha256sum "${RUNNER_TEMP}/source.tar.gz" | cut -d' ' -f1)"
           tap="${RUNNER_TEMP}/homebrew-lavabo"
           rm -rf "$tap"
