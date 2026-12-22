@@ -292,7 +292,7 @@ impl Rig {
         let result = analyze_readings(&frames(), SCRAMBLE, &AnalyzeOptions::default()).unwrap();
         let shown = Shown {
             // Not there: the screen says so in the picture's place and shows the rest
-            video: std::env::temp_dir().join("cubevision-no-such-video.mp4"),
+            video: std::env::temp_dir().join(format!("cubevision-{}-no-such-video.mp4", std::process::id())),
             title: "solve.mp4".into(),
             scramble: SCRAMBLE.into(),
             device: "CPU".into(),
@@ -366,6 +366,8 @@ fn the_replay_obeys_its_keys() {
     rig.frame(0.01, Some(egui::Key::Space));
     let after = button(&rig.frame(0.01, None).1).expect("a button to play");
     assert_ne!(before, after);
+    rig.frame(0.01, Some(egui::Key::Space));
+    assert_eq!(button(&rig.frame(0.01, None).1), Some(before), "Space again stops it");
     assert_eq!(rig.frame(0.01, None).0, Next::Stay);
     assert_eq!(rig.frame(0.01, Some(egui::Key::Escape)).0, Next::Home);
 }
