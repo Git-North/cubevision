@@ -36,6 +36,9 @@ jobs:
             gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
             gstreamer1.0-plugins-ugly gstreamer1.0-libav
           echo "GST_SEEN=apt-$(dpkg-query -W -f='${Version}' libgstreamer1.0-dev)" >> "$GITHUB_ENV"
+          # What: Mesa's software Vulkan (lavapipe). Why: the runner has no GPU, and cube-view's tests draw a frame
+          # off-screen with wgpu; without an adapter they skip themselves. [Claude Sonnet 5.5, 2026-12-18]
+          sudo apt-get install -y mesa-vulkan-drivers
       - name: GStreamer (macOS)
         if: runner.os == 'macOS'
         run: |
