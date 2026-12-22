@@ -100,7 +100,7 @@ struct Shared {
     screenshot: Option<PathBuf>,
     #[arg(long, default_value_t = 6.0, hide = true)]
     after: f64,
-    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx (default: the first that works)
+    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx, coreml, coreml-gpu, coreml-ane (default: the first that works)
     #[arg(long)]
     device: Option<Device>,
     /// The folder of the models (default: `models` next to the program)
@@ -145,8 +145,6 @@ struct BenchArgs {
     /// Its scramble
     #[arg(long)]
     scramble: String,
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -158,8 +156,6 @@ struct EvalArgs {
     /// Its truth (default: the video's name with .truth.json)
     #[arg(long)]
     truth: Option<PathBuf>,
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -232,9 +228,6 @@ struct VideoArgs {
     /// Also write the frames as they were read to this file (JSON), to study the decoding alone
     #[arg(long, value_name = "FILE")]
     dump: Option<PathBuf>,
-    /// The ffmpeg to run
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -248,17 +241,13 @@ fn models_dir(named: &Option<PathBuf>) -> Result<PathBuf> {
     beside.context("the models' folder is not known: name it with --models")
 }
 
-/// What: the bundled runtime that runs this device (None: none does, the system's is left to load). Why: none of the
-/// bundled runtimes has MIGraphX; split out of `point_at_runtime` so it is tried alone. [Claude Sonnet 5.5, 2026-12-18]
+/// What: the engine whose bundled runtime runs this device (None: none does, the system's is left to load).
+/// Why: asked of the table: an engine is the one whose device is in the same row, and a row with no `bundles`
+/// (MIGraphX, CoreML) has none; split out of `point_at_runtime` so it is tried alone. [Claude Sonnet 5.5, 2026-12-18]
 fn engine_of(device: Option<Device>) -> Option<Engine> {
-    Some(match device {
-        None => Engine::Auto,
-        Some(Device::DirectMl) => Engine::DirectMl,
-        Some(Device::Cuda) => Engine::Cuda,
-        Some(Device::Cpu) => Engine::Cpu,
-        Some(Device::OpenVinoGpu | Device::OpenVinoCpu | Device::OpenVinoNpu) => Engine::IntelGpu,
-        Some(Device::MiGraphX) => return None,
-    })
+    let Some(device) = device else { return Some(Engine::Auto) };
+    let row = device.provider();
+    Engine::ALL.into_iter().find(|engine| engine.device().is_some_and(|d| std::ptr::eq(d.provider(), row)) && !row.bundles.is_empty())
 }
 
 /// The ONNX Runtime of the program's own `runtime` folder that runs this device, unless one is named already
@@ -289,7 +278,6 @@ fn video(args: &VideoArgs) -> Result<bool> {
         scramble: args.scramble.clone(),
         hold: hold(colour(&args.top)?, colour(&args.front)?)?,
         cross: args.cross.as_deref().map(colour).transpose()?,
-        ffmpeg: args.ffmpeg.clone(),
         detect_every: args.detect_every,
         dump: args.dump.clone(),
     };
@@ -442,12 +430,12 @@ fn run() -> Result<bool> {
             Ok(true)
         }
         Some(Command::Bench(args)) => {
-            cubevision::tools::bench(&args.video, &args.scramble, &args.ffmpeg, load(&args.shared)?)?;
+            cubevision::tools::bench(&args.video, &args.scramble, load(&args.shared)?)?;
             Ok(true)
         }
         Some(Command::Eval(args)) => {
             let truth = args.truth.clone().unwrap_or_else(|| args.video.with_extension("truth.json"));
-            cubevision::tools::eval(&args.video, &truth, &args.ffmpeg, load(&args.shared)?)
+            cubevision::tools::eval(&args.video, &truth, load(&args.shared)?)
         }
         Some(Command::Serve(args)) => {
             let camera = cubevision::serve::CameraConfig {
@@ -492,31 +480,9 @@ fn run() -> Result<bool> {
     }
 }
 
-/// What: the folder of MIGraphX's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary folder.
-/// Why: split out of `default_migraphx_cache` so it is tried without setting the environment.
-/// [Claude Sonnet 5.5, 2026-12-18]
-fn migraphx_cache_dir(xdg_cache_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
-    let base = xdg_cache_home.map(PathBuf::from).or_else(|| home.map(|home| PathBuf::from(home).join(".cache"))).unwrap_or(temp);
-    base.join("cubevision-migraphx")
-}
-
-/// MIGraphX compiles the models for minutes and saves them to this folder; ONNX Runtime 1.29 writes them to "/"
-/// when none is named. Set before any thread starts, as the environment must be.
-fn default_migraphx_cache() {
-    if std::env::var_os("ORT_MIGRAPHX_MODEL_CACHE_PATH").is_some() {
-        return;
-    }
-    let dir = migraphx_cache_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
-    // A failure is said, not hidden: without the folder MIGraphX fails later with no clue why. [Claude Sonnet 5.5, 2026-12-10]
-    match std::fs::create_dir_all(&dir) {
-        // SAFETY: called first thing in main, while the program has a single thread
-        Ok(()) => unsafe { std::env::set_var("ORT_MIGRAPHX_MODEL_CACHE_PATH", &dir) },
-        Err(e) => eprintln!("note: cannot create {} ({e}): MIGraphX will not be able to save its compiled models", dir.display()),
-    }
-}
-
 fn main() -> ExitCode {
-    default_migraphx_cache();
+    // SAFETY: first thing in the program, while it has a single thread
+    unsafe { cube_infer::providers::prepare() };
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         // Read, but not to a solved cube (2 is the command line's own, for a usage error)
@@ -542,15 +508,5 @@ mod tests {
         assert_eq!(engine_of(Some(Device::Cuda)), Some(Engine::Cuda));
         assert_eq!(engine_of(Some(Device::DirectMl)), Some(Engine::DirectMl));
         assert_eq!(engine_of(Some(Device::OpenVinoNpu)), Some(Engine::IntelGpu));
-    }
-
-    /// Breaks if MIGraphX's compiled models go to "/" (where ONNX Runtime puts them with no folder named) instead
-    /// of the cache folder, whichever of the variables is set. [Claude Sonnet 5.5, 2026-12-18]
-    #[test]
-    fn migraphx_caches_under_the_users_cache_folder() {
-        let (xdg, home) = (Some("/x".into()), Some("/home/u".into()));
-        assert_eq!(migraphx_cache_dir(xdg.clone(), home.clone(), "/tmp".into()), PathBuf::from("/x").join("cubevision-migraphx"));
-        assert_eq!(migraphx_cache_dir(None, home, "/tmp".into()), PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx"));
-        assert_eq!(migraphx_cache_dir(None, None, "/tmp".into()), PathBuf::from("/tmp").join("cubevision-migraphx"));
     }
 }

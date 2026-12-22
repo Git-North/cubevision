@@ -1,5 +1,5 @@
 //! The window: a first screen to choose what to do (the camera live, a video, labelling) and where the models
-//! run, then that mode's screen. What a mode needs and lacks (ffmpeg, the models) is said there, with the way
+//! run, then that mode's screen. What a mode needs and lacks (GStreamer, the models) is said there, with the way
 //! to get it.
 
 use std::path::{Path, PathBuf};
@@ -97,7 +97,8 @@ struct Home {
     video: Option<PathBuf>,
     /// The path typed, where no file dialog is built
     typed: String,
-    ffmpeg: bool,
+    /// Why GStreamer cannot be used (None: it can). Kept, not asked every frame: the check looks into its registry
+    gstreamer: Option<String>,
     can_install: Option<bool>,
     installing: Job<Result<(), String>>,
     install_failed: Option<String>,
@@ -119,7 +120,7 @@ impl Home {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
         let file = Settings::file();
         let settings = file.as_deref().map_or_else(Settings::default, Settings::load);
-        let engines = settings::engines(&beside, cfg!(windows));
+        let engines = settings::engines(&beside, std::env::consts::OS);
         let engine =
             settings.engine.filter(|engine| engines.contains(engine)).unwrap_or_else(|| settings::first_engine(&engines, intel_graphics));
         let mut cube = CubeView::new(Cube::solved());
@@ -139,7 +140,7 @@ impl Home {
             turn_at: 1.0,
             seed: now() | 1,
             video: None,
-            ffmpeg: needs::find_ffmpeg(),
+            gstreamer: needs::gstreamer_problem(),
             can_install: None,
             installing: Job::Idle,
             install_failed: None,
@@ -199,10 +200,13 @@ impl Home {
 
     fn show(&mut self, ctx: &egui::Context) -> Option<Box<dyn Screen>> {
         if let Some(result) = self.installing.take() {
-            self.ffmpeg = needs::find_ffmpeg();
+            self.gstreamer = needs::gstreamer_problem();
             self.install_failed = match result {
                 Err(e) => Some(e),
-                Ok(()) if !self.ffmpeg => Some("ffmpeg was installed but cannot be run yet: close cubevision and open it again".into()),
+                // GStreamer's libraries are loaded when cubevision starts: a new install is found at the next start
+                Ok(()) if self.gstreamer.is_some() => {
+                    Some("GStreamer was installed but cannot be used yet: close cubevision and open it again".into())
+                }
                 Ok(()) => None,
             };
         }
@@ -320,14 +324,14 @@ impl Home {
                     false
                 }
             };
-            if !self.ffmpeg {
-                self.ffmpeg_missing(ui, ctx);
+            if self.gstreamer.is_some() {
+                self.gstreamer_missing(ui, ctx);
             }
             let video = self.video.clone().filter(|video| video.is_file());
             if self.video.is_some() && video.is_none() {
                 ui.label(egui::RichText::new("That file was not found.").color(theme::ERROR));
             }
-            let can = ready && self.ffmpeg && valid && video.is_some();
+            let can = ready && self.gstreamer.is_none() && valid && video.is_some();
             if theme::primary(ui, can, "Find the moves", theme::VIDEO).clicked()
                 && let Some(video) = video
                 && self.use_engine(ctx)
@@ -439,35 +443,41 @@ impl Home {
         });
     }
 
-    fn ffmpeg_missing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let can = *self.can_install.get_or_insert_with(needs::can_install_ffmpeg);
-        theme::banner(ui, theme::WARNING, "Reading a video needs ffmpeg, which this PC does not have", |ui| {
+    /// What: says GStreamer cannot be used and how to get it: winget on Windows (a button), a command to type
+    /// elsewhere. Why the reason is shown: it names the element or package that is missing, so a half installed
+    /// GStreamer is told from none. [Claude Sonnet 5.5, 2026-12-18]
+    fn gstreamer_missing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can = *self.can_install.get_or_insert_with(needs::can_install_gstreamer);
+        theme::banner(ui, theme::WARNING, "Reading a video or a camera needs GStreamer, which this PC lacks or has only in part", |ui| {
             if self.installing.running() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Installing ffmpeg: a minute or two, about 100 MB to download.");
+                    ui.label("Installing GStreamer: a few minutes, a few hundred MB to download.");
                 });
                 return;
+            }
+            if let Some(why) = self.gstreamer.clone() {
+                ui.add(egui::Label::new(theme::faint(why)).wrap());
             }
             if let Some(failed) = &self.install_failed {
                 ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
             }
             ui.horizontal_wrapped(|ui| {
-                if can && ui.button("Install ffmpeg").on_hover_text("With winget, Windows' own installer").clicked() {
+                if can && ui.button("Install GStreamer").on_hover_text("With winget, Windows' own installer").clicked() {
                     self.install_failed = None;
-                    self.installing = Job::start(ctx, || needs::install_ffmpeg().map_err(|e| format!("{e:#}")));
+                    self.installing = Job::start(ctx, || needs::install_gstreamer().map_err(|e| format!("{e:#}")));
                 }
                 if ui.button("Check again").clicked() {
-                    self.ffmpeg = needs::find_ffmpeg();
+                    self.gstreamer = needs::gstreamer_problem();
                 }
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::faint(if can {
-                    "Or type this in a terminal, then check again:"
+                    "Or type this in a terminal, then start cubevision again:"
                 } else {
-                    "Type this in a terminal, then check again:"
+                    "Type this in a terminal, then start cubevision again:"
                 }));
-                ui.label(egui::RichText::new(needs::ffmpeg_command()).monospace().color(theme::TEXT));
+                ui.label(egui::RichText::new(needs::gstreamer_command()).monospace().color(theme::TEXT));
             });
         });
     }
@@ -552,9 +562,9 @@ impl ReadingScreen {
 pub fn shown(request: &Request, solve: Solve, snapshot: Snapshot) -> Shown {
     Shown {
         video: request.video.clone(),
-        ffmpeg: request.ffmpeg.clone(),
         title: request.video.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         scramble: request.scramble.clone(),
+        ms_per_frame: crate::solve::ms_per_frame(solve.read_seconds, solve.frames_read),
         device: solve.device,
         mirrored: solve.mirrored,
         warning: solve.warning.map(str::to_owned),
