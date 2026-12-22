@@ -120,7 +120,7 @@ impl Home {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
         let file = Settings::file();
         let settings = file.as_deref().map_or_else(Settings::default, Settings::load);
-        let engines = settings::engines(&beside, cfg!(windows));
+        let engines = settings::engines(&beside, std::env::consts::OS);
         let engine =
             settings.engine.filter(|engine| engines.contains(engine)).unwrap_or_else(|| settings::first_engine(&engines, intel_graphics));
         let mut cube = CubeView::new(Cube::solved());
@@ -564,6 +564,7 @@ pub fn shown(request: &Request, solve: Solve, snapshot: Snapshot) -> Shown {
         video: request.video.clone(),
         title: request.video.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         scramble: request.scramble.clone(),
+        ms_per_frame: crate::solve::ms_per_frame(solve.read_seconds, solve.frames_read),
         device: solve.device,
         mirrored: solve.mirrored,
         warning: solve.warning.map(str::to_owned),

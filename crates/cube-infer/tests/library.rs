@@ -24,10 +24,21 @@ fn a_missing_onnx_runtime_says_how_to_name_it() {
     }
     // SAFETY: the only test of this process, nothing else reads the environment meanwhile
     unsafe { std::env::set_var("ORT_DYLIB_PATH", dir.join("no-such-library.so")) };
-    for device in [Some(Device::Cpu), Some(Device::Cuda), None] {
+    for device in [Some(Device::Cpu), Some(Device::Cuda), Some(Device::MiGraphX), None] {
         // The first line is all a program prints of an error: it must say what to do
         let error = Models::load(&dir, device).err().expect("no ONNX Runtime").to_string();
         assert!(error.contains("ORT_DYLIB_PATH") && error.contains("no-such-library.so"), "{device:?}: {error}");
         assert!(!error.contains("--device"), "{device:?}: another device would not help: {error}");
+    }
+    // A file that is no library (a runtime without the vendor, a broken copy): the load fails and says which file
+    let junk = dir.join("junk.so");
+    std::fs::write(&junk, "not a library").unwrap();
+    unsafe { std::env::set_var("ORT_DYLIB_PATH", &junk) };
+    for device in [Some(Device::MiGraphX), None] {
+        let error = Models::load(&dir, device).err().expect("no ONNX Runtime").to_string();
+        assert!(
+            error.contains("cannot load ONNX Runtime") && error.contains("junk.so") && !error.contains("--device"),
+            "{device:?}: {error}"
+        );
     }
 }

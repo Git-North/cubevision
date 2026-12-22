@@ -23,6 +23,8 @@ pub struct Shown {
     pub title: String,
     pub scramble: String,
     pub device: String,
+    /// Milliseconds a frame took to read, when known
+    pub ms_per_frame: Option<f64>,
     pub mirrored: bool,
     pub warning: Option<String>,
     pub result: VisionResult,
@@ -248,7 +250,7 @@ impl Screen for ReplayScreen {
         theme::foot(
             ctx,
             &[
-                format!("Models on {}", self.shown.device),
+                crate::solve::models_line(&self.shown.device, self.shown.ms_per_frame),
                 format!("Frames read: {} of {}", self.shown.result.read_frames, self.shown.result.frames),
                 format!("Stickers read that fit the moves: {:.1} %", self.shown.result.agreement * 100.0),
                 if self.shown.mirrored { "The video is mirrored".to_owned() } else { String::new() },

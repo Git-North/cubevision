@@ -132,6 +132,21 @@ The models are trained once and exported to ONNX. The same file runs everywhere 
 | Intel GPU | OpenVINO (DirectML also works) | OpenVINO | DirectML yes (Arc in a Core Ultra 5 125H); OpenVINO being measured |
 | Intel NPU | OpenVINO | OpenVINO | being measured |
 | AMD GPU | DirectML | MIGraphX | no |
+| Apple silicon, Intel Macs (macOS) | none | none | Core ML (processor, GPU, Neural Engine); tried on an M2 Max, see below |
+
+On a Mac the automatic order is the processor alone; on Windows CUDA, DirectML, OpenVINO's GPU, then the
+processor; on Linux CUDA, MIGraphX, OpenVINO's GPU, then the processor (`crates/cube-infer/src/providers.rs`
+holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew install onnxruntime`, then
+`ORT_DYLIB_PATH="$(brew --prefix)/lib/libonnxruntime.dylib"`, the prefix being `/opt/homebrew` on Apple silicon and
+`/usr/local` on an Intel Mac) does. `--device coreml|coreml-gpu|coreml-ane` picks the
+processor with all units, the GPU or the Neural Engine, and so does the engine choice in the settings. On an M2
+Max both models ran slower on Core ML than on the processor (34 to 45 ms a frame against 29 ms; a batch of 8
+180 to 191 ms against 138 ms), so the automatic order does not take it: the window shows the device and the
+time per frame, to compare the two on your own Mac.
+
+OpenVINO on Linux needs an ONNX Runtime built with it, and the stock one has none. The quickest source is the
+`onnxruntime-openvino` wheel from PyPI (Linux x86-64, bundles OpenVINO): `pip install onnxruntime-openvino`, then
+`ORT_DYLIB_PATH` names the `libonnxruntime.so` in its `onnxruntime/capi` folder. Not tried here: no Intel hardware.
 
 CUDA and DirectML run the fp16 models; the CPU and OpenVINO the fp32 ones (OpenVINO computes in fp16 on a GPU or an NPU by itself). It is the same network. A device you ask for by name
 is the device you get: if it cannot start, the program stops with a message instead of quietly falling
@@ -178,7 +193,7 @@ cargo run --release -p cubevision -- check --device cuda       # do the models r
 cargo run --release -p cubevision -- label --note "desk, daylight"     # labelled images of a real cube
 ```
 
-`--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu` chooses where the models run; without
+`--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu|migraphx|coreml|coreml-gpu|coreml-ane` chooses where the models run; without
 it the first that works is taken, and the window says which. The video and camera modes need GStreamer (see [Requirements](#requirements)). Its exit code is 0 for a solve followed to a solved cube, 3 when it could not be, 1 for an error.
 
 `bench` on a synthetic 1280×720 solve of 392 frames, on CUDA (RTX 5060 Ti, WSL2), one run:
