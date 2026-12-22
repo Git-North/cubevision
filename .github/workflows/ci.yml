@@ -24,7 +24,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.92.0
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
       # What: GStreamer with its development files on every system. Why: the media layer (cube-capture) is built
       # with them, and its tests make and read videos with the system's own encoders and decoders (x264, x265).
       # ffmpeg is no longer installed: nothing uses it. Each system installs its own way; on Linux the packages
@@ -36,9 +35,12 @@ jobs:
           sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
             gstreamer1.0-plugins-ugly gstreamer1.0-libav
+          echo "GST_SEEN=apt-$(dpkg-query -W -f='${Version}' libgstreamer1.0-dev)" >> "$GITHUB_ENV"
       - name: GStreamer (macOS)
         if: runner.os == 'macOS'
-        run: brew install gstreamer pkgconf
+        run: |
+          brew install gstreamer pkgconf
+          echo "GST_SEEN=brew-$(brew list --versions gstreamer | tr ' ' '-')" >> "$GITHUB_ENV"
       # Cached because it is 500 MB, and freedesktop.org is reported to refuse some downloads from CI.
       # [Claude Sonnet 5.5, 2026-12-10]
       - name: GStreamer installer, cached (Windows)
@@ -76,6 +78,13 @@ jobs:
           "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           "PKG_CONFIG=$pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      # What: the build cache, keyed by the GStreamer that was just installed. Why after the install: the -sys crates
+      # keep the library paths they found (a Cellar folder with the version in its name) in their cached build
+      # output, and a runner with another version then fails to link ("library 'gstpbutils-1.0' not found").
+      # [Claude Sonnet 5.5, 2026-12-18]
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gst-${{ env.GST_SEEN || env.GSTREAMER_VERSION }}
       - name: Format
         if: runner.os == 'Linux'
         run: |
