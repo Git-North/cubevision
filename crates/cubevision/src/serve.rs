@@ -959,6 +959,18 @@ mod tests {
         pump(ten, &to, &latest, &stop, bytes * 3);
         assert_eq!(inbox.try_iter().count(), 3);
         assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.t), Some(frame(10, 5).t));
+        // Counted in bytes, not in frames: one twice as large takes two places
+        let mut n = 0;
+        let larger = || {
+            n += 1;
+            let mut image = frame(n, 5);
+            if n == 2 {
+                image.data.extend_from_within(..);
+            }
+            Ok(if n <= 10 { Next::Frame(image) } else { Next::End })
+        };
+        pump(larger, &to, &latest, &stop, bytes * 3);
+        assert_eq!(inbox.try_iter().count(), 2);
         // Each read before the next comes: none is left out
         let mut n = 0;
         let mut read = 0;
