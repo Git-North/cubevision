@@ -28,8 +28,9 @@ pub fn flip_frame(f: &Frame) -> Vec<u8> {
         return out;
     }
     for (src, dst) in f.data.chunks_exact(row).zip(out.chunks_exact_mut(row)).take(f.height) {
-        for (s, d) in src.chunks_exact(4).rev().zip(dst.chunks_exact_mut(4)) {
-            d.copy_from_slice(s);
+        // Pixels as arrays, not slices: newer Clippy asks for it, and the copy needs no length check. [Claude Opus 5.6, 2026-12-22]
+        for (s, d) in src.as_chunks::<4>().0.iter().rev().zip(dst.as_chunks_mut::<4>().0) {
+            *d = *s;
         }
     }
     out

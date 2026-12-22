@@ -111,7 +111,7 @@ pub fn letterbox(frame: &Frame, size: usize, pad: f32, region: Option<&BoxF>) ->
             let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
             for dy in 0..span {
                 let row = ((sy + dy) * width) as usize + sx;
-                for px in frame.data[row * 4..(row + span as usize) * 4].chunks_exact(4) {
+                for px in frame.data[row * 4..(row + span as usize) * 4].as_chunks::<4>().0 {
                     r += px[0] as u64;
                     g += px[1] as u64;
                     b += px[2] as u64;
@@ -153,7 +153,7 @@ pub fn square_crop(frame: &Frame, boxed: &BoxF, size: usize) -> Vec<u8> {
     checked(frame);
     let (width, height) = (frame.width as i64, frame.height as i64);
     let mut out = vec![0u8; size * size * 4];
-    out.chunks_exact_mut(4).for_each(|px| px[3] = 255);
+    out.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[3] = 255);
     let side = boxed.w.max(boxed.h);
     let finite = [boxed.x, boxed.y, boxed.w, boxed.h].iter().all(|v| v.is_finite());
     if !finite || side.abs() > FAR_TOO_LARGE * width.max(height) as f64 {
@@ -199,7 +199,7 @@ pub fn square_crop(frame: &Frame, boxed: &BoxF, size: usize) -> Vec<u8> {
 /// `out` holds three values a pixel.
 pub fn tensor(rgba: &[u8], out: &mut [f32]) {
     let plane = out.len() / 3;
-    for (i, px) in rgba.chunks_exact(4).take(plane).enumerate() {
+    for (i, px) in rgba.as_chunks::<4>().0.iter().take(plane).enumerate() {
         out[i] = (px[0] as f64 / 255.0) as f32;
         out[plane + i] = (px[1] as f64 / 255.0) as f32;
         out[2 * plane + i] = (px[2] as f64 / 255.0) as f32;

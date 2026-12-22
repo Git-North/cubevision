@@ -203,6 +203,44 @@ mod tests {
         assert_eq!((view.yaw, view.pitch), start);
     }
 
+    /// Breaks if two quick clicks on the cube do not put the eye back, or one click does. The clicks are the events a
+    /// window would send. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn a_double_click_puts_the_eye_back() {
+        let ctx = egui::Context::default();
+        let mut view = CubeView::new(Cube::solved());
+        let start = (view.yaw, view.pitch);
+        let turned = (start.0 + 40.0, start.1 - 25.0);
+        (view.yaw, view.pitch) = turned;
+        let at = egui::pos2(100.0, 100.0);
+        let pass = |view: &mut CubeView, time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(300.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    view.show(ui, 200.0);
+                });
+            });
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        pass(&mut view, 0.0, vec![egui::Event::PointerMoved(at)]);
+        pass(&mut view, 0.02, vec![button(true)]);
+        pass(&mut view, 0.04, vec![button(false)]);
+        assert_eq!((view.yaw, view.pitch), turned, "one click turns nothing");
+        pass(&mut view, 0.10, vec![button(true)]);
+        pass(&mut view, 0.12, vec![button(false)]);
+        assert_eq!((view.yaw, view.pitch), start);
+    }
+
     #[test]
     fn the_cube_goes_to_the_gpu_only_once_it_is_ready() {
         let ctx = egui::Context::default();

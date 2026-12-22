@@ -472,7 +472,7 @@ pub fn encode_track(frames: &[OrientedFrame], reference: &Mat3) -> Option<Orient
 
 /// The track's samples as unit quaternions
 pub fn decode_track(track: &OrientationTrack) -> Vec<Quat> {
-    unbase64(&track.q).chunks_exact(4).map(|c| normalize(&std::array::from_fn(|i| c[i] as i8 as f64 / 127.0))).collect()
+    unbase64(&track.q).as_chunks::<4>().0.iter().map(|c| normalize(&c.map(|b| b as i8 as f64 / 127.0))).collect()
 }
 
 /// The cube's orientation at `t` ms in the video (w x y z, cuber's frame), interpolated
