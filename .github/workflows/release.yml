@@ -1,0 +1,199 @@
+# What: builds the Windows release zip that the Scoop package installs, drafts a GitHub release with it when a v* tag is
+# pushed, and updates the Homebrew formula in the user's tap when that release is published.
+# Why: Scoop has no ONNX Runtime package, so the zip carries it (runtime/<engine>, as settings.rs expects);
+# Homebrew and Nix build from source and need only the tag. The release is a draft so nothing goes out until the user
+# reads it; this workflow never creates the tag. [Claude Sonnet 5.5, 2026-12-18]
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A dry run: builds the zip and keeps it as a run artifact, with no release.
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.event_name != 'release'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # The same installer and checksum as ci.yml; keep them in step. [Claude Sonnet 5.5, 2026-12-18]
+      GSTREAMER_VERSION: "1.28.9"
+      GSTREAMER_SHA256: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076
+      # The ONNX Runtimes the zip carries, as spikes/capture-infer/setup-ort.ps1 chose them: DirectML's last release,
+      # and the OpenVINO build with the OpenVINO it needs.
+      ORT_DIRECTML: "1.24.4"
+      ORT_OPENVINO: "1.24.1"
+      OPENVINO: "2025.4.1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: "3.13"
+      - name: GStreamer installer, cached
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gstreamer-installer.exe
+          key: gstreamer-msvc-x86_64-${{ env.GSTREAMER_SHA256 }}
+      # What: GStreamer with its development files, to build against; the program finds its DLLs through the path.
+      # Same step as ci.yml. [Claude Sonnet 5.5, 2026-12-18]
+      - name: GStreamer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "gstreamer-installer.exe"
+          if (-not (Test-Path $installer)) {
+            $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GSTREAMER_VERSION/msvc/gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+            curl.exe --fail --location --retry 3 --output $installer $url
+            if ($LASTEXITCODE -ne 0) { throw "the GStreamer installer could not be downloaded" }
+          }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:GSTREAMER_SHA256) { throw "the GStreamer installer's checksum is $hash, not the published one" }
+          $root = "C:\gstreamer\1.0\msvc_x86_64"
+          $p = Start-Process ".\$installer" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS", "/TYPE=devel", "/DIR=$root"
+          if ($p.ExitCode -ne 0) { throw "the GStreamer installer failed with code $($p.ExitCode)" }
+          if (-not (Test-Path "$root\lib\pkgconfig\gstreamer-1.0.pc")) { throw "GStreamer was installed without its development files" }
+          $pkgconfig = "$root\bin\pkg-config.exe"
+          if (-not (Test-Path $pkgconfig)) {
+            choco install pkgconfiglite -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "pkg-config could not be installed" }
+            $pkgconfig = "$env:ChocolateyInstall\bin\pkg-config.exe"
+          }
+          "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PKG_CONFIG=$pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build
+        run: cargo build --release --locked -p cubevision
+      # What: one ONNX Runtime per engine from PyPI's wheels, each with the DLLs it needs, in runtime/<engine>.
+      # Why: the program takes the folder an engine needs and puts it first in PATH (settings.rs `point_at`), so a
+      # folder must hold onnxruntime.dll and everything it loads; the OpenVINO one adds OpenVINO's own DLLs.
+      # [Claude Sonnet 5.5, 2026-12-18]
+      - name: ONNX Runtime for DirectML and OpenVINO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" } }
+          New-Item -ItemType Directory -Force dist\runtime\directml, dist\runtime\openvino, dist\licenses | Out-Null
+          uv venv --python 3.13 ort-dml; Check "uv venv"
+          uv pip install --python ort-dml\Scripts\python.exe "onnxruntime-directml==$env:ORT_DIRECTML"; Check "uv pip (DirectML)"
+          Copy-Item ort-dml\Lib\site-packages\onnxruntime\capi\*.dll dist\runtime\directml
+          uv venv --python 3.13 ort-ov; Check "uv venv"
+          uv pip install --python ort-ov\Scripts\python.exe "onnxruntime-openvino==$env:ORT_OPENVINO" "openvino==$env:OPENVINO"; Check "uv pip (OpenVINO)"
+          Copy-Item ort-ov\Lib\site-packages\onnxruntime\capi\*.dll dist\runtime\openvino
+          Copy-Item ort-ov\Lib\site-packages\openvino\libs\*.dll dist\runtime\openvino
+          Get-ChildItem ort-dml\Lib\site-packages\onnxruntime-*.dist-info\LICENSE*, ort-dml\Lib\site-packages\onnxruntime\ThirdPartyNotices.txt -ErrorAction SilentlyContinue |
+            Copy-Item -Destination dist\licenses
+          foreach ($engine in "directml", "openvino") {
+            if (-not (Test-Path "dist\runtime\$engine\onnxruntime.dll")) { throw "runtime\$engine has no onnxruntime.dll" }
+          }
+      # What: the zip's files sit at its root (Scoop extracts them as they are), and the program must start from
+      # the unpacked folder. Not tested here: that a runtime loads (needs the models). [Claude Sonnet 5.5, 2026-12-18]
+      - name: Zip and check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item target\release\cubevision.exe dist\
+          Copy-Item LICENSE dist\
+          .\dist\cubevision.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "the program does not start" }
+          Compress-Archive -Path dist\* -DestinationPath cubevision-windows-x64.zip
+          $hash = (Get-FileHash cubevision-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  cubevision-windows-x64.zip" | Out-File -Encoding ascii cubevision-windows-x64.zip.sha256
+          Get-Content cubevision-windows-x64.zip.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cubevision-windows-x64
+          path: |
+            cubevision-windows-x64.zip
+            cubevision-windows-x64.zip.sha256
+
+  # What: a draft release with the zip, for the user to read and publish. Why a draft: nothing is announced and no
+  # package changes until then. Only for a pushed tag. [Claude Sonnet 5.5, 2026-12-18]
+  draft:
+    if: github.event_name == 'push'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cubevision-windows-x64
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A rerun after a partial failure reuses the draft and replaces its assets instead of failing on
+          # "release already exists". [Claude Sonnet 5.5, 2026-12-22]
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              cubevision-windows-x64.zip cubevision-windows-x64.zip.sha256
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG" \
+              cubevision-windows-x64.zip cubevision-windows-x64.zip.sha256
+          fi
+
+  # What: when the user publishes the release, sets the formula's tag and sha256 in the tap (bin/update-cask). Why on
+  # `published` and not on the tag: the formula should change only when the release is out. The token is an hour-long one
+  # from the tap's GitHub App (variable TAP_APP_CLIENT_ID, secret TAP_APP_PRIVATE_KEY), limited to
+  # Git-North/homebrew-lavabo's contents, as in Millennium's workflow; without the app this only warns, so a missing app
+  # never blocks a release. Scoop's bucket updates itself from the release through its autoupdate block.
+  # [Claude Sonnet 5.5, 2026-12-18]
+  # Concurrency: one tap update at a time, queued not cancelled, so two releases published close together cannot
+  # race: the later job runs after the earlier one and its "newest release" check sees the real newest.
+  # [Claude Sonnet 5.5, 2026-12-22]
+  tap:
+    if: github.event_name == 'release' && !github.event.release.prerelease && github.repository == 'Git-North/cubevision'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tap-update
+      cancel-in-progress: false
+    # A step `if` cannot read secrets, so the job records whether the key is set (without exposing it).
+    env:
+      TAP_KEY_SET: ${{ secrets.TAP_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Get a token for the Homebrew tap
+        id: tap-token
+        if: vars.TAP_APP_CLIENT_ID != '' && env.TAP_KEY_SET == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: Git-North
+          repositories: homebrew-lavabo
+          permission-contents: write
+      # Only the real repo updates the shared tap (a fork's tag archive has another checksum), and only for the newest
+      # release, so republishing an old one cannot put an older version back over a newer one; the tap checkout, whose
+      # .git/config holds the token, is removed when the step ends. [Claude Sonnet 5.5, 2026-12-18]
+      - name: Update the Homebrew tap
+        shell: bash
+        env:
+          TAP_TOKEN: ${{ steps.tap-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::the tap GitHub App is not set up (TAP_APP_CLIENT_ID, TAP_APP_PRIVATE_KEY), so the tap is not updated"
+            exit 0
+          fi
+          newest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [ "$newest" != "$TAG" ]; then
+            echo "::warning::${TAG} is not the newest release (${newest}), so the tap is left alone"
+            exit 0
+          fi
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "${RUNNER_TEMP}/source.tar.gz" "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          sha="$(sha256sum "${RUNNER_TEMP}/source.tar.gz" | cut -d' ' -f1)"
+          tap="${RUNNER_TEMP}/homebrew-lavabo"
+          rm -rf "$tap"
+          trap 'rm -rf "$tap"' EXIT
+          git clone -q --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Git-North/homebrew-lavabo.git" "$tap"
+          "$tap/bin/update-cask" cubevision "${TAG#v}" "$sha"
