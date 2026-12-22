@@ -58,6 +58,41 @@ enum Command {
     Bench(BenchArgs),
     /// Scores a video's reconstruction against the truth of a synthetic solve
     Eval(EvalArgs),
+    /// Tells, without a window, whether GStreamer (to read a camera or a video) can be used, and what to do if not
+    Needs,
+    /// A localhost API for a timer: the camera read during each solve, its moves and CFOP splits answered
+    Serve(ServeArgs),
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// The port, on 127.0.0.1
+    #[arg(long, default_value_t = 4731)]
+    port: u16,
+    /// A page that may drive it (its origin, as http://localhost:4730); several may be named, "*" for any
+    #[arg(long = "allow-origin", default_values_t = ["http://localhost:4730".to_string(), "http://localhost:5173".to_string()])]
+    origins: Vec<String>,
+    /// Which camera: /dev/video<N>
+    #[arg(long, default_value_t = 0)]
+    camera: u32,
+    /// The size and rate asked of the camera
+    #[arg(long, default_value_t = 1920)]
+    width: u32,
+    #[arg(long, default_value_t = 1080)]
+    height: u32,
+    #[arg(long, default_value_t = 30)]
+    fps: u32,
+    /// The part of the frame read, W:H:X:Y (default: all of it, scaled to 1280 wide)
+    #[arg(long)]
+    crop: Option<String>,
+    /// Camera controls set with v4l2-ctl before it opens, as name=value,name=value
+    #[arg(long)]
+    controls: Option<String>,
+    /// A video played at its own pace in place of the camera, to try it without one
+    #[arg(long, value_name = "VIDEO")]
+    source: Option<PathBuf>,
+    #[command(flatten)]
+    shared: Shared,
 }
 
 #[derive(clap::Args, Default)]
@@ -67,7 +102,7 @@ struct Shared {
     screenshot: Option<PathBuf>,
     #[arg(long, default_value_t = 6.0, hide = true)]
     after: f64,
-    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu (default: the first that works)
+    /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx, coreml, coreml-gpu, coreml-ane (default: the first that works)
     #[arg(long)]
     device: Option<Device>,
     /// The folder of the models (default: `models` next to the program)
@@ -112,8 +147,6 @@ struct BenchArgs {
     /// Its scramble
     #[arg(long)]
     scramble: String,
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -125,8 +158,6 @@ struct EvalArgs {
     /// Its truth (default: the video's name with .truth.json)
     #[arg(long)]
     truth: Option<PathBuf>,
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -199,9 +230,6 @@ struct VideoArgs {
     /// Also write the frames as they were read to this file (JSON), to study the decoding alone
     #[arg(long, value_name = "FILE")]
     dump: Option<PathBuf>,
-    /// The ffmpeg to run
-    #[arg(long, default_value = "ffmpeg")]
-    ffmpeg: String,
     #[command(flatten)]
     shared: Shared,
 }
@@ -215,19 +243,22 @@ fn models_dir(named: &Option<PathBuf>) -> Result<PathBuf> {
     beside.context("the models' folder is not known: name it with --models")
 }
 
+/// What: the engine whose bundled runtime runs this device (None: none does, the system's is left to load).
+/// Why: asked of the table: an engine is the one whose device is in the same row, and a row with no `bundles`
+/// (MIGraphX, CoreML) has none; split out of `point_at_runtime` so it is tried alone. [Claude Sonnet 5.5, 2026-12-18]
+fn engine_of(device: Option<Device>) -> Option<Engine> {
+    let Some(device) = device else { return Some(Engine::Auto) };
+    let row = device.provider();
+    Engine::ALL.into_iter().find(|engine| engine.device().is_some_and(|d| std::ptr::eq(d.provider(), row)) && !row.bundles.is_empty())
+}
+
 /// The ONNX Runtime of the program's own `runtime` folder that runs this device, unless one is named already
 /// (`ORT_DYLIB_PATH`): a command needs no script to set it
 fn point_at_runtime(device: Option<Device>) {
     if std::env::var_os("ORT_DYLIB_PATH").is_some_and(|path| !path.is_empty()) {
         return;
     }
-    let engine = match device {
-        None => Engine::Auto,
-        Some(Device::DirectMl) => Engine::DirectMl,
-        Some(Device::Cuda) => Engine::Cuda,
-        Some(Device::Cpu) => Engine::Cpu,
-        Some(Device::OpenVinoGpu | Device::OpenVinoCpu | Device::OpenVinoNpu) => Engine::IntelGpu,
-    };
+    let Some(engine) = engine_of(device) else { return };
     if let Some(beside) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.to_path_buf())) {
         settings::point_at(engine, &beside);
     }
@@ -249,7 +280,6 @@ fn video(args: &VideoArgs) -> Result<bool> {
         scramble: args.scramble.clone(),
         hold: hold(colour(&args.top)?, colour(&args.front)?)?,
         cross: args.cross.as_deref().map(colour).transpose()?,
-        ffmpeg: args.ffmpeg.clone(),
         detect_every: args.detect_every,
         dump: args.dump.clone(),
     };
@@ -371,26 +401,6 @@ fn label(args: &LabelArgs) -> Result<bool> {
     Ok(true)
 }
 
-/// Started by a double click, the program owns a console of its own, empty: it is let go (a command typed in a
-/// terminal shares the terminal's, and keeps it)
-#[cfg(windows)]
-fn leave_own_console() {
-    unsafe extern "system" {
-        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
-        fn FreeConsole() -> i32;
-    }
-    let mut list = [0u32; 2];
-    // SAFETY: the list is as long as told; FreeConsole takes nothing
-    unsafe {
-        if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
-            FreeConsole();
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn leave_own_console() {}
-
 fn run() -> Result<bool> {
     let cli = Cli::parse();
     match cli.command {
@@ -402,12 +412,40 @@ fn run() -> Result<bool> {
             Ok(true)
         }
         Some(Command::Bench(args)) => {
-            cubevision::tools::bench(&args.video, &args.scramble, &args.ffmpeg, load(&args.shared)?)?;
+            cubevision::tools::bench(&args.video, &args.scramble, load(&args.shared)?)?;
             Ok(true)
         }
         Some(Command::Eval(args)) => {
             let truth = args.truth.clone().unwrap_or_else(|| args.video.with_extension("truth.json"));
-            cubevision::tools::eval(&args.video, &truth, &args.ffmpeg, load(&args.shared)?)
+            cubevision::tools::eval(&args.video, &truth, load(&args.shared)?)
+        }
+        // Exit 3 when GStreamer cannot be used: the first thing that fails on a PC that lacks it, so it is a test's
+        Some(Command::Needs) => {
+            // One check, for the text and the exit status both: two could disagree if GStreamer appeared between them.
+            // [Claude Sonnet 5.5, 2026-12-22]
+            let problem = cubevision::needs::gstreamer_problem();
+            match &problem {
+                None => println!("GStreamer: ready"),
+                Some(problem) => {
+                    println!("GStreamer: {problem}");
+                    println!("To install it: {}", cubevision::needs::gstreamer_command());
+                }
+            }
+            Ok(problem.is_none())
+        }
+        Some(Command::Serve(args)) => {
+            let camera = cubevision::serve::CameraConfig {
+                index: args.camera,
+                width: args.width,
+                height: args.height,
+                fps: args.fps,
+                crop: args.crop.as_deref().map(cubevision::serve::parse_crop).transpose()?,
+                controls: args.controls.clone(),
+                source: args.source.clone(),
+            };
+            let options = cubevision::serve::ServeOptions { port: args.port, origins: args.origins.clone(), camera };
+            cubevision::serve::serve(load(&args.shared)?, options)?;
+            Ok(true)
         }
         Some(Command::Check(args)) => {
             point_at_runtime(args.shared.device);
@@ -423,7 +461,7 @@ fn run() -> Result<bool> {
             Ok(true)
         }
         None => {
-            leave_own_console();
+            cubevision::platform::leave_own_console();
             let snapshot = Snapshot::new(cli.screenshot, cli.after);
             let first = cli.try_video.zip(cli.try_scramble).map(|(video, scramble)| {
                 point_at_runtime(None);
@@ -439,6 +477,8 @@ fn run() -> Result<bool> {
 }
 
 fn main() -> ExitCode {
+    // SAFETY: first thing in the program, while it has a single thread
+    unsafe { cube_infer::providers::prepare() };
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         // Read, but not to a solved cube (2 is the command line's own, for a usage error)
@@ -447,5 +487,22 @@ fn main() -> ExitCode {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if MIGraphX is given a bundled runtime (none has it), or another device loses its own.
+    /// [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn migraphx_uses_the_systems_runtime() {
+        assert_eq!(engine_of(Some(Device::MiGraphX)), None);
+        assert_eq!(engine_of(None), Some(Engine::Auto));
+        assert_eq!(engine_of(Some(Device::Cpu)), Some(Engine::Cpu));
+        assert_eq!(engine_of(Some(Device::Cuda)), Some(Engine::Cuda));
+        assert_eq!(engine_of(Some(Device::DirectMl)), Some(Engine::DirectMl));
+        assert_eq!(engine_of(Some(Device::OpenVinoNpu)), Some(Engine::IntelGpu));
     }
 }

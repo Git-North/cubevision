@@ -18,12 +18,13 @@ use crate::window::{Next, Screen, Snapshot};
 
 /// What the window shows besides the result itself
 pub struct Shown {
-    /// The video, shown next to the cube, and the ffmpeg that reads it
+    /// The video, shown next to the cube
     pub video: PathBuf,
-    pub ffmpeg: String,
     pub title: String,
     pub scramble: String,
     pub device: String,
+    /// Milliseconds a frame took to read, when known
+    pub ms_per_frame: Option<f64>,
     pub mirrored: bool,
     pub warning: Option<String>,
     pub result: VisionResult,
@@ -35,7 +36,7 @@ const PICTURE: u32 = 640;
 
 /// The video's frames for the window, in a thread of its own: it keeps to the replay's clock (the time wanted,
 /// ms), reading on while the clock moves forward and starting again from there when it jumps
-fn pictures(video: PathBuf, ffmpeg: String, wanted: Arc<Mutex<f64>>, out: Latest<Image>, stop: Arc<AtomicBool>, ctx: egui::Context) {
+fn pictures(video: PathBuf, wanted: Arc<Mutex<f64>>, out: Latest<Image>, stop: Arc<AtomicBool>, ctx: egui::Context) {
     let mut reader: Option<VideoReader> = None;
     // The time of the last frame read, and whether the video ended there
     let (mut at, mut ended) = (f64::NEG_INFINITY, false);
@@ -43,7 +44,7 @@ fn pictures(video: PathBuf, ffmpeg: String, wanted: Arc<Mutex<f64>>, out: Latest
         let target = *wanted.lock().unwrap();
         // Behind the last frame, or far ahead of it: read again from there (a little before, to show a frame at once)
         if reader.is_none() || target < at - 60.0 || target > at + 1500.0 {
-            let options = VideoOptions { ffmpeg: ffmpeg.clone(), max_width: Some(PICTURE), start: (target - 40.0).max(0.0) / 1000.0 };
+            let options = VideoOptions { max_width: Some(PICTURE), start: (target - 40.0).max(0.0) / 1000.0, ..VideoOptions::default() };
             match VideoReader::open(&video, &options) {
                 Ok(opened) => reader = Some(opened),
                 Err(e) => return out.fail(format!("{e:#}")),
@@ -159,9 +160,8 @@ impl ReplayScreen {
         let clock = replay.span().0;
         let (wanted, frames, stop) = (Arc::new(Mutex::new(clock)), Latest::new(), Arc::new(AtomicBool::new(false)));
         {
-            let (video, ffmpeg, wanted, frames, stop, ctx) =
-                (shown.video.clone(), shown.ffmpeg.clone(), wanted.clone(), frames.clone(), stop.clone(), ctx.clone());
-            std::thread::spawn(move || pictures(video, ffmpeg, wanted, frames, stop, ctx));
+            let (video, wanted, frames, stop, ctx) = (shown.video.clone(), wanted.clone(), frames.clone(), stop.clone(), ctx.clone());
+            std::thread::spawn(move || pictures(video, wanted, frames, stop, ctx));
         }
         let stages = stages(&shown.result.reconstruction);
         ReplayScreen {
@@ -250,7 +250,7 @@ impl Screen for ReplayScreen {
         theme::foot(
             ctx,
             &[
-                format!("Models on {}", self.shown.device),
+                crate::solve::models_line(&self.shown.device, self.shown.ms_per_frame),
                 format!("Frames read: {} of {}", self.shown.result.read_frames, self.shown.result.frames),
                 format!("Stickers read that fit the moves: {:.1} %", self.shown.result.agreement * 100.0),
                 if self.shown.mirrored { "The video is mirrored".to_owned() } else { String::new() },

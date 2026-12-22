@@ -57,11 +57,18 @@ pub fn run(title: &str, size: [f32; 2], app: impl FnOnce(&eframe::CreationContex
         viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0, 600.0]).with_title(title),
         ..Default::default()
     };
+    // eframe's own setting: the cube's pipeline must draw into a pass of the same sample count
+    let samples = u32::from(options.multisampling).max(1);
     eframe::run_native(
         title,
         options,
         Box::new(move |cc| {
             crate::theme::install(&cc.egui_ctx);
+            // The cube is drawn by the GPU through the window's own wgpu device; no such device, the painter does it.
+            // Why here: every screen's window starts through this function. [Claude Sonnet 5.5, 2026-12-18]
+            if let Some(state) = &cc.wgpu_render_state {
+                cube_view::gpu::init(&cc.egui_ctx, state, samples);
+            }
             Ok(app(cc))
         }),
     )

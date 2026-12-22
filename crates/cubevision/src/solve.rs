@@ -20,7 +20,6 @@ pub struct Request {
     pub hold: &'static str,
     /// The cross's colour, when told
     pub cross: Option<u8>,
-    pub ffmpeg: String,
     /// Read frame by frame, the detector looking at one frame in so many (None: batches, every frame)
     pub detect_every: Option<u32>,
     /// Also write the frames as they were read to this file (JSON)
@@ -30,7 +29,7 @@ pub struct Request {
 impl Request {
     /// A video and its scramble, the cube scrambled white on top and green in front
     pub fn new(video: PathBuf, scramble: String) -> Self {
-        Request { video, scramble, hold: "", cross: None, ffmpeg: "ffmpeg".into(), detect_every: None, dump: None }
+        Request { video, scramble, hold: "", cross: None, detect_every: None, dump: None }
     }
 }
 
@@ -64,6 +63,33 @@ pub struct Solve {
     pub warning: Option<&'static str>,
     pub read_seconds: f64,
     pub decode_seconds: f64,
+    /// Frames read, the ones the reading time is over
+    pub frames_read: usize,
+}
+
+/// What: the milliseconds a frame took to read, None for no frame or no time. Why: a pure function, so the number
+/// the window shows is tried without a model or a video. [Claude Sonnet 5.5, 2026-12-22]
+pub fn ms_per_frame(seconds: f64, frames: usize) -> Option<f64> {
+    (frames > 0 && seconds > 0.0).then(|| seconds * 1000.0 / frames as f64)
+}
+
+/// What: the line the replay shows about the models: the device they ran on and, when known, the time per frame.
+/// Why: so a user sees which provider they got and can compare it with another (Core ML is a choice on the Mac, as
+/// it measured slower than the processor); the time is the whole reading of a frame, the video's decoding
+/// included, not the models alone. [Claude Sonnet 5.5, 2026-12-22]
+pub fn models_line(device: &str, ms_per_frame: Option<f64>) -> String {
+    match ms_per_frame {
+        Some(ms) => format!("Models on {device}: {ms:.0} ms a frame read (video decoding included)"),
+        None => format!("Models on {device}"),
+    }
+}
+
+/// What: whether the video is read in batches: when the detector looks at every frame and the device's row of the
+/// table has batches (not MIGraphX). Why: MIGraphX caches one compiled model per file, whatever its batch size,
+/// so a batch session would load the single-image program; frame by frame is fast enough on a GPU anyway.
+/// [Claude Sonnet 5.5, 2026-12-18]
+fn reads_in_batches(detect_every: Option<u32>, device: Device) -> bool {
+    detect_every.is_none() && device.provider().batches
 }
 
 /// Reads the video and finds its moves. `progress` is told how far the work is, a few times a second while
@@ -74,13 +100,13 @@ pub fn solve(
     device: Option<Device>,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<Option<Solve>> {
-    let mut source = VideoReader::open(&request.video, &VideoOptions { ffmpeg: request.ffmpeg.clone(), ..VideoOptions::default() })?;
+    let mut source = VideoReader::open(&request.video, &VideoOptions::default())?;
     let info = source.info().clone();
     if !progress(Progress::Loading) {
         return Ok(None);
     }
     let mut models = Models::load(models, device)?;
-    let batches = request.detect_every.is_none();
+    let batches = reads_in_batches(request.detect_every, models.device);
     if batches {
         models.warm(BATCH)?;
     }
@@ -152,5 +178,32 @@ pub fn solve(
         warning,
         read_seconds,
         decode_seconds,
+        frames_read: count,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if MIGraphX is read in batches (it would load the wrong compiled program), or any other device stops
+    /// being, or a detector that skips frames is. [Claude Sonnet 5.5, 2026-12-18]
+    #[test]
+    fn migraphx_reads_frame_by_frame() {
+        assert!(!reads_in_batches(None, Device::MiGraphX));
+        assert!(reads_in_batches(None, Device::Cuda));
+        assert!(reads_in_batches(None, Device::Cpu));
+        assert!(!reads_in_batches(Some(2), Device::Cpu));
+    }
+
+    /// Breaks if the time per frame is wrong (seconds to milliseconds, per frame) or shown for no frame, or the
+    /// line about the models loses the device or the time. [Claude Sonnet 5.5, 2026-12-22]
+    #[test]
+    fn the_models_line_says_the_device_and_the_time_per_frame() {
+        assert_eq!(ms_per_frame(3.0, 100), Some(30.0));
+        assert_eq!(ms_per_frame(3.0, 0), None);
+        assert_eq!(ms_per_frame(0.0, 10), None);
+        assert_eq!(models_line("coreml", Some(34.4)), "Models on coreml: 34 ms a frame read (video decoding included)");
+        assert_eq!(models_line("cpu", None), "Models on cpu");
+    }
 }

@@ -4,20 +4,23 @@
 
 use std::path::PathBuf;
 
-use cube_infer::device::{AUTO, Device, Precision};
+use cube_infer::device::{Device, Precision};
 use cube_infer::follow::{Detector, Look};
 use cube_infer::models::{BATCH, Models, metadata};
 use cube_infer::output::Reader;
+use cube_infer::providers::auto;
 use cube_infer::{BoxF, Frame};
 
 #[test]
 fn every_device_is_named_as_it_is_asked_for() {
-    for name in ["cpu", "cuda", "directml", "openvino-cpu", "openvino-gpu", "openvino-npu"] {
+    for name in
+        ["cpu", "cuda", "directml", "openvino-cpu", "openvino-gpu", "openvino-npu", "migraphx", "coreml", "coreml-gpu", "coreml-ane"]
+    {
         assert_eq!(name.parse::<Device>().unwrap().name(), name);
     }
     let error = "openvino".parse::<Device>().unwrap_err().to_string();
     assert!(error.contains("openvino-gpu") && error.contains("cuda"), "the devices are listed: {error}");
-    assert_eq!(AUTO.last(), Some(&Device::Cpu), "the processor is tried last");
+    assert_eq!(auto().last(), Some(&Device::Cpu), "the processor is tried last");
 }
 
 #[test]
@@ -157,6 +160,16 @@ fn cuda_is_close_to_python() {
     against_python(Device::Cuda, 1e-2);
 }
 
+/// Breaks if Core ML (all its compute units, then the GPU alone, then the Neural Engine alone) stops running the
+/// models or drifts from the processor's answers by more than fp16 allows. [Claude Sonnet 5.5, 2026-12-18]
+#[test]
+#[ignore = "needs CUBE_MODELS, a Mac, and an ONNX Runtime with Core ML (Homebrew's)"]
+fn coreml_is_close_to_python() {
+    for device in [Device::CoreMl, Device::CoreMlGpu, Device::CoreMlNeuralEngine] {
+        against_python(device, 5e-2);
+    }
+}
+
 /// A crop with something in it: a gradient and a few coloured squares
 fn picture(size: usize, seed: usize) -> Vec<u8> {
     let mut data = Vec::with_capacity(size * size * 4);
@@ -230,7 +243,7 @@ fn an_unavailable_device_is_an_error() {
 #[ignore = "needs CUBE_MODELS and ORT_DYLIB_PATH"]
 fn auto_picks_a_device() {
     let models = Models::load(&models_dir(), None).unwrap();
-    assert!(AUTO.contains(&models.device));
+    assert!(auto().contains(&models.device));
     // On the processor only after the others failed, and it says so
     assert_eq!(models.fallback.is_some(), models.device == Device::Cpu);
 }

@@ -132,6 +132,21 @@ The models are trained once and exported to ONNX. The same file runs everywhere 
 | Intel GPU | OpenVINO (DirectML also works) | OpenVINO | DirectML yes (Arc in a Core Ultra 5 125H); OpenVINO being measured |
 | Intel NPU | OpenVINO | OpenVINO | being measured |
 | AMD GPU | DirectML | MIGraphX | no |
+| Apple silicon, Intel Macs (macOS) | none | none | Core ML (processor, GPU, Neural Engine); tried on an M2 Max, see below |
+
+On a Mac the automatic order is the processor alone; on Windows CUDA, DirectML, OpenVINO's GPU, then the
+processor; on Linux CUDA, MIGraphX, OpenVINO's GPU, then the processor (`crates/cube-infer/src/providers.rs`
+holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew install onnxruntime`, then
+`ORT_DYLIB_PATH="$(brew --prefix)/lib/libonnxruntime.dylib"`, the prefix being `/opt/homebrew` on Apple silicon and
+`/usr/local` on an Intel Mac) does. `--device coreml|coreml-gpu|coreml-ane` picks the
+processor with all units, the GPU or the Neural Engine, and so does the engine choice in the settings. On an M2
+Max both models ran slower on Core ML than on the processor (34 to 45 ms a frame against 29 ms; a batch of 8
+180 to 191 ms against 138 ms), so the automatic order does not take it: the window shows the device and the
+time per frame, to compare the two on your own Mac.
+
+OpenVINO on Linux needs an ONNX Runtime built with it, and the stock one has none. The quickest source is the
+`onnxruntime-openvino` wheel from PyPI (Linux x86-64, bundles OpenVINO): `pip install onnxruntime-openvino`, then
+`ORT_DYLIB_PATH` names the `libonnxruntime.so` in its `onnxruntime/capi` folder. Not tried here: no Intel hardware.
 
 CUDA and DirectML run the fp16 models; the CPU and OpenVINO the fp32 ones (OpenVINO computes in fp16 on a GPU or an NPU by itself). It is the same network. A device you ask for by name
 is the device you get: if it cannot start, the program stops with a message instead of quietly falling
@@ -148,8 +163,8 @@ On Windows the release's zip holds everything. `cubevision.exe` opens the window
   OpenVINO for Intel graphics and processors); the program takes the one the engine needs, and starts
   itself again when the engine is changed after a mode has run. On a first start, Intel graphics get
   OpenVINO and the others DirectML.
-- What a mode lacks is said on that screen with the way to get it: ffmpeg for the video mode (a button
-  installs it with winget), the models when the folder is empty (a button downloads them).
+- What a mode lacks is said on that screen with the way to get it: GStreamer for the video and camera modes (on Windows a button
+  installs it with winget; elsewhere the command to type is shown), the models when the folder is empty (a button downloads them).
 
 The same modes are commands (`cubevision live`, `video`, `label`), which need no script either. The zip
 also holds a `README.txt` and `test.bat`, which tries every engine and the camera and writes what each
@@ -178,15 +193,14 @@ cargo run --release -p cubevision -- check --device cuda       # do the models r
 cargo run --release -p cubevision -- label --note "desk, daylight"     # labelled images of a real cube
 ```
 
-`--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu` chooses where the models run; without
-it the first that works is taken, and the window says which. The video mode needs ffmpeg 5.1 or later in
-the PATH. Its exit code is 0 for a solve followed to a solved cube, 3 when it could not be, 1 for an error.
+`--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu|migraphx|coreml|coreml-gpu|coreml-ane` chooses where the models run; without
+it the first that works is taken, and the window says which. The video and camera modes need GStreamer (see [Requirements](#requirements)). Its exit code is 0 for a solve followed to a solved cube, 3 when it could not be, 1 for an error.
 
 `bench` on a synthetic 1280×720 solve of 392 frames, on CUDA (RTX 5060 Ti, WSL2), one run:
 
 | Step | ms a frame |
 |---|---|
-| capture (ffmpeg, decoding) | 1.54 |
+| capture (GStreamer, decoding) | 1.54 |
 | detector (letterbox, model) | 6.03 |
 | crops | 0.17 |
 | reader (model) | 1.66 |
@@ -293,7 +307,12 @@ how to run them by hand. The rest of this section builds from source.
   installed on the first build.
 - [uv](https://docs.astral.sh/uv/). The setup scripts use it to fetch ONNX Runtime's libraries from
   PyPI (with CUDA 13 and cuDNN for NVIDIA); you write no Python.
-- [ffmpeg](https://ffmpeg.org) and ffprobe, for videos and for the tests.
+- [GStreamer](https://gstreamer.freedesktop.org) 1.22 or later, with its base, good, bad and libav plugins, for
+  cameras and videos. It is also needed to build (its development files, found through `pkg-config`) and for the
+  tests. macOS: `brew install gstreamer`. Linux: `sudo apt install libgstreamer1.0-dev
+  libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+  gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav`. Windows: `winget install
+  gstreamerproject.gstreamer` (the runtime; building needs the official installer's development files).
 - For CUDA, an NVIDIA driver recent enough for CUDA 13. On WSL2 the Windows driver is enough.
 - The models (see [Models](#models)).
 
@@ -345,8 +364,7 @@ cargo run --release -- video solve.mp4 --device cuda
 
 Prints the video's codec, size and frame rate, the frames processed per second, the share of frames
 where the cube was found, and the mean time per frame of each stage. Phone videos with a rotation in
-their metadata are handled. Use `--ffmpeg PATH` if ffmpeg is not on your PATH (ffprobe must sit next to
-it).
+their metadata are handled. The file is read by GStreamer, which also plays what phones film (HEVC).
 
 **The webcam** (Windows):
 
@@ -366,13 +384,14 @@ longer. If `delivered_share` is near 0.5, add light.
 ### Tests
 
 ```sh
-cargo test                           # needs . ort/env, CUBE_MODELS and ffmpeg
+cargo test                           # needs . ort/env, CUBE_MODELS and GStreamer
 ```
 
 - Unit tests: letterbox, crops and the second look, against values from ChronoCube's TypeScript.
 - Parity: the models' outputs on a fixed input against `tests/reference.json`, written by
   `tools/make_reference.py` with ONNX Runtime in Python.
-- Video: test clips are made by ffmpeg on the fly (rotation, truncated file, missing ffmpeg).
+- Video: test clips are made by GStreamer on the fly (rotation, truncated file, a sound track, HEVC, a camera
+  stand-in).
 
 Four tests are ignored by default; run one with `cargo test -- --ignored <name>`:
 
@@ -432,8 +451,8 @@ probabilities a model gives:
 
 | Crate, module | Job |
 |---|---|
-| `cube-capture::video` | a video file's frames through ffmpeg: RGBA, upright, at most 1280 wide as ChronoCube reads them, each with the time it is shown |
-| `cube-capture::camera` | the camera in a thread of its own, its latest frame only: a reader slower than the camera skips frames, it never falls behind |
+| `cube-capture::video` | a video file's frames through GStreamer (`uridecodebin`): RGBA, upright, at most 1280 wide as ChronoCube reads them, each with the time it is shown |
+| `cube-capture::camera` | the camera through GStreamer (`DeviceMonitor`, so the same on Windows, macOS and Linux), its frames kept as the latest only, its latest frame only: a reader slower than the camera skips frames, it never falls behind |
 | `cube-infer::geometry` | the frame into the detector's square (letterbox) and the cube's box into the reader's square |
 | `cube-infer::follow` | the cube's box from frame to frame: a second, closer look at a small cube, the box smoothed and kept when a hand hides the cube |
 | `cube-infer::output` | the reader's outputs into the readings the decoder takes |
@@ -441,7 +460,7 @@ probabilities a model gives:
 
 The parts ported from ChronoCube (geometry, following, outputs) are compared with its TypeScript on
 fixtures, like the decoder: tensors and crops to the bit, boxes to 1e-9. They run with
-`cargo test --workspace`, which needs ffmpeg 5.1 or later in the PATH and nothing else.
+`cargo test --workspace`, which needs GStreamer and nothing else.
 
 The tests that run the models are skipped unless asked for. They need the released models and an
 ONNX Runtime library (the [prototype's requirements](#requirements) install one):

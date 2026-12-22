@@ -10,3 +10,14 @@ description = "A Rubik's Cube drawn in 3D, turning move by move, for an egui win
 [dependencies]
 cube-core = { path = "../cube-core" }
 egui = { version = "0.32", default-features = false }
+egui-wgpu = { version = "0.32", default-features = false }
+wgpu = { version = "25", default-features = false, features = ["wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# The shader is checked without a GPU; the example and the off-screen test need a backend per system
+naga = { version = "25", features = ["wgsl-in"] }
+wgpu = { version = "25", default-features = false, features = ["wgsl", "metal", "dx12", "vulkan"] }
+eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+png = "0.18"
+pollster = "0.4"

@@ -11,27 +11,91 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # macOS added: the port has to keep all three systems building. [Claude Sonnet 5.5, 2026-12-10]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # The official Windows installer and its published checksum. [Claude Sonnet 5.5, 2026-12-10]
+      GSTREAMER_VERSION: "1.28.9"
+      GSTREAMER_SHA256: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92.0
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - name: ffmpeg (Linux)
+      # What: GStreamer with its development files on every system. Why: the media layer (cube-capture) is built
+      # with them, and its tests make and read videos with the system's own encoders and decoders (x264, x265).
+      # ffmpeg is no longer installed: nothing uses it. Each system installs its own way; on Linux the packages
+      # are plugins base, good, bad, ugly and libav. [Claude Sonnet 5.5, 2026-12-18]
+      - name: GStreamer (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: ffmpeg (Windows)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav
+          echo "GST_SEEN=apt-$(dpkg-query -W -f='${Version}' libgstreamer1.0-dev)" >> "$GITHUB_ENV"
+          # What: Mesa's software Vulkan (lavapipe). Why: the runner has no GPU, and cube-view's tests draw a frame
+          # off-screen with wgpu; without an adapter they skip themselves. [Claude Sonnet 5.5, 2026-12-18]
+          sudo apt-get install -y mesa-vulkan-drivers
+      - name: GStreamer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install gstreamer pkgconf
+          echo "GST_SEEN=brew-$(brew list --versions gstreamer | tr ' ' '-')" >> "$GITHUB_ENV"
+      # Cached because it is 500 MB, and freedesktop.org is reported to refuse some downloads from CI.
+      # [Claude Sonnet 5.5, 2026-12-10]
+      - name: GStreamer installer, cached (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: gstreamer-installer.exe
+          key: gstreamer-msvc-x86_64-${{ env.GSTREAMER_SHA256 }}
+      # What: installs GStreamer with its headers and tells the build where it is. /TYPE=devel takes every
+      # runtime part plus the development files. The checksum is checked whether the file was cached or not.
+      # [Claude Sonnet 5.5, 2026-12-10]
+      - name: GStreamer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "gstreamer-installer.exe"
+          if (-not (Test-Path $installer)) {
+            $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GSTREAMER_VERSION/msvc/gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+            curl.exe --fail --location --retry 3 --output $installer $url
+            if ($LASTEXITCODE -ne 0) { throw "the GStreamer installer could not be downloaded" }
+          }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:GSTREAMER_SHA256) { throw "the GStreamer installer's checksum is $hash, not the published one" }
+          $root = "C:\gstreamer\1.0\msvc_x86_64"
+          $p = Start-Process ".\$installer" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS", "/TYPE=devel", "/DIR=$root"
+          if ($p.ExitCode -ne 0) { throw "the GStreamer installer failed with code $($p.ExitCode)" }
+          if (-not (Test-Path "$root\lib\pkgconfig\gstreamer-1.0.pc")) { throw "GStreamer was installed without its development files" }
+          $pkgconfig = "$root\bin\pkg-config.exe"
+          if (-not (Test-Path $pkgconfig)) {
+            choco install pkgconfiglite -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "pkg-config could not be installed" }
+            $pkgconfig = "$env:ChocolateyInstall\bin\pkg-config.exe"
+          }
+          "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PKG_CONFIG=$pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      # What: the build cache, keyed by the GStreamer that was just installed. Why after the install: the -sys crates
+      # keep the library paths they found (a Cellar folder with the version in its name) in their cached build
+      # output, and a runner with another version then fails to link ("library 'gstpbutils-1.0' not found").
+      # [Claude Sonnet 5.5, 2026-12-18]
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: gst-${{ env.GST_SEEN || env.GSTREAMER_VERSION }}
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
       - name: Lint
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace --release
 

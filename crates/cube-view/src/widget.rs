@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 use cube_core::Cube;
 use egui::{Color32, Pos2, Response, Sense, Shape, Stroke, Ui, Vec2};
 
-use crate::geometry::{IDENTITY, Mat3, mul, quads, view};
+use crate::geometry::{IDENTITY, Mat3, Quad, mul, quads, view};
+use crate::gpu::{self, CubeCallback};
+use crate::mesh;
 
 /// A face turn being played
 struct Playing {
@@ -28,6 +30,14 @@ pub struct CubeView {
     pub quarter_seconds: f32,
     /// How the whole cube is turned in the hands, before the eye's own view: a replay sets it as the solve goes
     pub held: Mat3,
+    /// Draw on the GPU (once `gpu::init` has run); false draws with egui's painter, as before
+    pub gpu: bool,
+}
+
+/// The eye's yaw and pitch (degrees) after a drag of `moved` points: yaw wraps round, pitch stops at straight
+/// up or down (±89°, as the cube would flip over the pole). [Claude Sonnet 5.5, 2026-12-18]
+pub fn dragged(yaw: f32, pitch: f32, moved: Vec2) -> (f32, f32) {
+    ((yaw + moved.x * 0.5) % 360.0, (pitch + moved.y * 0.5).clamp(-89.0, 89.0))
 }
 
 /// A face turn's face and quarter turns, clockwise ("U", "R2", "F'"); None for anything else
@@ -42,9 +52,29 @@ pub fn face_turn(token: &str) -> Option<(usize, f32)> {
     }
 }
 
+/// The eye's yaw and pitch (degrees) a new view starts at, and `reset_view` returns to.
+/// What: one pair of numbers. Why: `new` and `reset_view` must agree, so both read these. [Claude Sonnet 5.5, 2026-12-22]
+const START_YAW: f32 = -30.0;
+const START_PITCH: f32 = 25.0;
+
 impl CubeView {
+    /// Turns the eye back to where a new view starts, after a drag has moved it.
+    /// Why: the drag has no way back otherwise; `show` calls this on a double click. [Claude Sonnet 5.5, 2026-12-22]
+    pub fn reset_view(&mut self) {
+        (self.yaw, self.pitch) = (START_YAW, START_PITCH);
+    }
+
     pub fn new(cube: Cube) -> Self {
-        CubeView { cube, waiting: VecDeque::new(), playing: None, yaw: -30.0, pitch: 25.0, quarter_seconds: 0.18, held: IDENTITY }
+        CubeView {
+            cube,
+            waiting: VecDeque::new(),
+            playing: None,
+            yaw: START_YAW,
+            pitch: START_PITCH,
+            quarter_seconds: 0.18,
+            held: IDENTITY,
+            gpu: true,
+        }
     }
 
     /// The cube as it is once every move handed over is played
@@ -96,32 +126,112 @@ impl CubeView {
         }
     }
 
-    /// The cube drawn in a square of `side` points; dragging turns it
+    /// The cube drawn in a square of `side` points; dragging turns it. On the GPU when `gpu` is set and
+    /// `gpu::init` has run, else with egui's painter. Both draw the same pieces, from `geometry::quads`.
     pub fn show(&mut self, ui: &mut Ui, side: f32) -> Response {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::drag());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+        // Double click puts the eye back. Why: see `reset_view`. [Claude Sonnet 5.5, 2026-12-22]
+        if response.double_clicked() {
+            self.reset_view();
+        }
         if response.dragged() {
-            let moved = response.drag_delta();
-            self.yaw = (self.yaw + moved.x * 0.5) % 360.0;
-            self.pitch = (self.pitch + moved.y * 0.5).clamp(-89.0, 89.0);
+            (self.yaw, self.pitch) = dragged(self.yaw, self.pitch, response.drag_delta());
         }
         let turning = self.advance(ui.input(|i| i.time));
         if self.busy() {
             ui.ctx().request_repaint();
         }
-        let painter = ui.painter_at(rect);
-        let (centre, half) = (rect.center(), side / 2.0);
-        for quad in quads(&self.cube.colors(), turning, &mul(&view(self.yaw, self.pitch), &self.held)) {
-            let points: Vec<Pos2> = quad.points.iter().map(|p| Pos2::new(centre.x + p[0] * half, centre.y + p[1] * half)).collect();
-            let [r, g, b] = quad.colour;
-            painter.add(Shape::convex_polygon(points, Color32::from_rgb(r, g, b), Stroke::NONE));
+        let pieces = quads(&self.cube.colors(), turning, &mul(&view(self.yaw, self.pitch), &self.held));
+        if self.gpu && gpu::ready(ui.ctx()) {
+            let mut vertices = Vec::new();
+            let indices = mesh::build(&pieces, side * ui.ctx().pixels_per_point(), &mut vertices);
+            let callback = CubeCallback { slot: gpu::next_slot(ui.ctx()), vertices, indices };
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+        } else {
+            paint(&ui.painter_at(rect), rect, &pieces);
         }
         response
+    }
+}
+
+/// The pieces with egui's painter: the fallback where there is no wgpu
+fn paint(painter: &egui::Painter, rect: egui::Rect, pieces: &[Quad]) {
+    let (centre, half) = (rect.center(), rect.width() / 2.0);
+    for quad in pieces {
+        let points: Vec<Pos2> = quad.points.iter().map(|p| Pos2::new(centre.x + p[0] * half, centre.y + p[1] * half)).collect();
+        let [r, g, b] = quad.colour;
+        painter.add(Shape::convex_polygon(points, Color32::from_rgb(r, g, b), Stroke::NONE));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One frame of a `CubeView` in a headless egui, and the shapes it painted
+    fn frame(view: &mut CubeView, ctx: &egui::Context) -> Vec<egui::epaint::ClippedShape> {
+        ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                view.show(ui, 200.0);
+            });
+        })
+        .shapes
+    }
+
+    fn callbacks(shapes: &[egui::epaint::ClippedShape]) -> usize {
+        shapes.iter().filter(|s| matches!(s.shape, Shape::Callback(_))).count()
+    }
+
+    #[test]
+    fn dragging_turns_the_eye_and_stops_at_the_poles() {
+        assert_eq!(dragged(10.0, 20.0, Vec2::new(4.0, -6.0)), (12.0, 17.0));
+        // The pitch stops at ±89° however far the mouse goes; the yaw wraps round
+        assert_eq!(dragged(0.0, 80.0, Vec2::new(0.0, 1000.0)).1, 89.0);
+        assert_eq!(dragged(0.0, -80.0, Vec2::new(0.0, -1000.0)).1, -89.0);
+        assert_eq!(dragged(359.0, 0.0, Vec2::new(4.0, 0.0)).0, 1.0);
+        assert_eq!(dragged(1.0, 0.0, Vec2::new(-4.0, 0.0)).0, -1.0);
+    }
+
+    /// Fails if `reset_view` leaves the eye anywhere but where `new` put it. [Claude Sonnet 5.5, 2026-12-22]
+    #[test]
+    fn reset_view_returns_to_the_start() {
+        let mut view = CubeView::new(Cube::solved());
+        let start = (view.yaw, view.pitch);
+        (view.yaw, view.pitch) = dragged(view.yaw, view.pitch, Vec2::new(50.0, 70.0));
+        assert_ne!((view.yaw, view.pitch), start);
+        view.reset_view();
+        assert_eq!((view.yaw, view.pitch), start);
+    }
+
+    #[test]
+    fn the_cube_goes_to_the_gpu_only_once_it_is_ready() {
+        let ctx = egui::Context::default();
+        let mut view = CubeView::new(Cube::solved());
+        // No `gpu::init` yet: the painter draws polygons, no callback
+        let shapes = frame(&mut view, &ctx);
+        assert_eq!(callbacks(&shapes), 0);
+        assert!(!shapes.is_empty());
+        gpu::mark_ready(&ctx);
+        assert_eq!(callbacks(&frame(&mut view, &ctx)), 1);
+        // The setting turns it off again
+        view.gpu = false;
+        assert_eq!(callbacks(&frame(&mut view, &ctx)), 0);
+    }
+
+    #[test]
+    fn cubes_shown_together_get_a_slot_each_and_start_again_next_frame() {
+        let ctx = egui::Context::default();
+        gpu::mark_ready(&ctx);
+        let slots = |ctx: &egui::Context| {
+            let mut slots = Vec::new();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                slots.extend([gpu::next_slot(ctx), gpu::next_slot(ctx)]);
+            });
+            slots
+        };
+        assert_eq!(slots(&ctx), [0, 1]);
+        assert_eq!(slots(&ctx), [0, 1]);
+    }
 
     #[test]
     fn face_turns_are_told_from_the_rest() {
