@@ -309,6 +309,38 @@ fn the_time_spent_still_and_the_stages_made_together_are_told() {
     assert!(!words.lines().any(|line| line == "0 moves"), "{words}");
 }
 
+/// Breaks if the link does not hold the whole solve: its scramble, then its moves, must end on a solved cube once read back,
+/// held as it was scrambled. That Twizzle opens it is not tried here. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn a_link_holds_the_whole_solve() {
+    use cubevision::replay::link;
+    let example = cubevision::example::shown().result.reconstruction;
+    let decoded = |part: &str| {
+        let mut bytes = Vec::new();
+        let mut rest = part.bytes();
+        while let Some(byte) = rest.next() {
+            bytes.push(match byte {
+                b'+' => b' ',
+                b'%' => u8::from_str_radix(&String::from_utf8(rest.by_ref().take(2).collect()).unwrap(), 16).unwrap(),
+                other => other,
+            });
+        }
+        String::from_utf8(bytes).unwrap()
+    };
+    let whole = link("", cubevision::example::SCRAMBLE, &example);
+    let (setup, alg) = whole.strip_prefix("https://alpha.twizzle.net/edit/?setup-alg=").unwrap().split_once("&alg=").unwrap();
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b"+%-._".contains(&b));
+    assert!(plain(setup) && plain(alg), "a sign that would cut the link: {whole}");
+    assert_eq!(decoded(setup), cubevision::example::SCRAMBLE);
+    let alg = decoded(alg);
+    assert!(alg.starts_with("z2 D2 L R2 F' L' F' // Cross + Pair 1 + Pair 2\n"), "{alg}");
+    let moves: Vec<&str> = alg.lines().map(|line| line.split("//").next().unwrap()).collect();
+    let end = cube_core::Cube::solved().apply(&decoded(setup)).apply(&moves.join(" "));
+    assert!(end.colors().chunks(9).all(|face| face.iter().all(|colour| *colour == face[0])), "it does not end solved: {alg}");
+    // Held otherwise to scramble: turned that way first
+    assert!(link("x2", "R U'", &solve()).contains("?setup-alg=x2+R+U%27&alg=x2+R+U+R%27+F+%2F%2F+Cross%0A"));
+}
+
 /// The replay's screen of the solve above, drawn without a window
 struct Rig {
     ctx: egui::Context,

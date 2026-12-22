@@ -47,7 +47,7 @@ cuber's hands (the orientation read in the video), cross down from the first mov
 that keeps the cube and the move list in step (by move, at a quarter, half or full speed). It also gives
 the rotations, wide moves and slices, the CFOP steps and their times, the turns per second, and
 how long the solve stood still: in all, before each step, and as pale lines on the playback bar. The video
-plays next to the cube, on the same clock. If the
+plays next to the cube, on the same clock. The solve can be copied as text, or as a link that plays it on the web. If the
 scramble was done with other colours on top and in front, say so with `--top` and `--front`. With
 `--json` you get the same result without a window.
 

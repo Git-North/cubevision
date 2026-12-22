@@ -264,6 +264,29 @@ fn lines(solve: &Reconstruction) -> Vec<(&str, String, f64)> {
     lines
 }
 
+/// What: a link that plays the solve on the web, in Twizzle, the cubers' player of moves: the scramble as its set-up, a
+/// line per stage. `hold`: the rotation the cube was held in to scramble. Why Twizzle: alg.cubing.net, which it follows, is
+/// no longer worked on. Nothing is sent from here: the solve is in the link itself, and only who opens it asks the site.
+/// [Claude Opus 5.6, 2026-12-23]
+pub fn link(hold: &str, scramble: &str, solve: &Reconstruction) -> String {
+    let setup = format!("{} {}", hold.trim(), scramble.trim());
+    let alg: Vec<String> = lines(solve).iter().map(|(alg, name, _)| format!("{alg} // {name}")).collect();
+    format!("https://alpha.twizzle.net/edit/?setup-alg={}&alg={}", in_a_link(setup.trim()), in_a_link(&alg.join("\n")))
+}
+
+/// A text as a part of a link: what is not a plain letter or digit as its bytes, a space as "+". [Claude Opus 5.6, 2026-12-23]
+fn in_a_link(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' => out.push(char::from(byte)),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// A solve as text, to paste elsewhere: its scramble, then each stage's moves with its name and time
 pub fn written(scramble: &str, solve: &Reconstruction) -> String {
     let mut out = format!("Scramble: {}\n\n", scramble.trim());

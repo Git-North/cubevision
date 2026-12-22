@@ -12,7 +12,7 @@ use eframe::egui;
 
 use cube_decode::reconstruct::{PAUSE, Phase};
 
-use crate::replay::{Change, Playback, Replay, Stage, finished_with, pauses, stages, stillness, written};
+use crate::replay::{Change, Playback, Replay, Stage, finished_with, link, pauses, stages, stillness, written};
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -415,6 +415,11 @@ impl Screen for ReplayScreen {
                     ui.horizontal(|ui| {
                         if ui.button("Copy the solve").on_hover_text("The scramble and each stage's moves, as text").clicked() {
                             ctx.copy_text(written(&self.shown.scramble, rec));
+                            self.copied = Some(now);
+                        }
+                        // To show the solve to someone without the video. [Claude Opus 5.6, 2026-12-23]
+                        if ui.button("Copy a link").on_hover_text("Plays the scramble and the moves on the web, in Twizzle").clicked() {
+                            ctx.copy_text(link(&r.hold, &self.shown.scramble, rec));
                             self.copied = Some(now);
                         }
                         if self.copied.is_some_and(|at| now - at < 2.0) {
