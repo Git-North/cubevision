@@ -82,7 +82,7 @@ jobs:
       # keep the library paths they found (a Cellar folder with the version in its name) in their cached build
       # output, and a runner with another version then fails to link ("library 'gstpbutils-1.0' not found").
       # [Claude Sonnet 5.5, 2026-12-18]
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: gst-${{ env.GST_SEEN || env.GSTREAMER_VERSION }}
       - name: Format
