@@ -121,7 +121,8 @@ pub fn download(dir: &Path, url: &str, progress: &mut dyn FnMut(u64, Option<u64>
 /// What: a models' zip put in `dir` once it is whole: unpacked in a folder of its own inside it, checked, then moved.
 /// Why: unpacked in place, a full disk or a wrong checksum left broken weights over the good ones, and `present` took
 /// them for models, so the window hid the error. The weights are moved before the descriptions, which `present` reads
-/// first. [Claude Opus 5.6, 2026-12-22]
+/// first. A move that fails (Windows keeps a file in use) puts back what was there: new weights under old descriptions
+/// would pass for models. [Claude Opus 5.6, 2026-12-22]
 pub fn install(zip: &[u8], dir: &Path) -> Result<(Vec<String>, usize)> {
     let part = dir.join(".download");
     // Left by a download that was cut off
@@ -129,9 +130,25 @@ pub fn install(zip: &[u8], dir: &Path) -> Result<(Vec<String>, usize)> {
     let moved = (|| -> Result<(Vec<String>, usize)> {
         let mut written = unpack(zip, &part)?;
         let checked = verify(&part)?;
+        if !present(&part) {
+            bail!("the download lacks a part of the models");
+        }
         written.sort_by_key(|name| name.ends_with(".json"));
-        for name in &written {
-            std::fs::rename(part.join(name), dir.join(name)).with_context(|| format!("writing {}", dir.join(name).display()))?;
+        let old = part.join("old");
+        std::fs::create_dir_all(&old).with_context(|| format!("making {}", old.display()))?;
+        for (i, name) in written.iter().enumerate() {
+            let (new, place, kept) = (part.join(name), dir.join(name), old.join(name));
+            let aside = if place.is_file() { std::fs::rename(&place, &kept) } else { Ok(()) };
+            if let Err(e) = aside.and_then(|()| std::fs::rename(&new, &place)) {
+                for name in &written[..=i] {
+                    if old.join(name).is_file() {
+                        let _ = std::fs::rename(old.join(name), dir.join(name));
+                    } else if name != &written[i] {
+                        let _ = std::fs::remove_file(dir.join(name));
+                    }
+                }
+                return Err(e).with_context(|| format!("writing {}", place.display()));
+            }
         }
         written.sort();
         Ok((written, checked.len()))
@@ -140,15 +157,17 @@ pub fn install(zip: &[u8], dir: &Path) -> Result<(Vec<String>, usize)> {
     moved
 }
 
-/// What: whether a folder holds models: the two descriptions, and every weights' file they name. Why the weights too:
-/// a folder with the descriptions alone was taken for whole, and the button that downloads them was gone. Their
-/// checksums are not read here (70 MB): `verify` does. [Claude Opus 5.6, 2026-12-22]
+/// What: whether a folder holds models: the two descriptions, and the weights of both variants, which loading them
+/// needs. Why the weights too: a folder with the descriptions alone was taken for whole, and the button that downloads
+/// them was gone. Their checksums are not read here (70 MB): `verify` does. [Claude Opus 5.6, 2026-12-22]
 pub fn present(dir: &Path) -> bool {
     ["cube-detector.json", "cube-reader.json"].into_iter().all(|description| {
         let read = std::fs::read_to_string(dir.join(description)).ok();
         let Some(json) = read.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return false };
-        let Some(variants) = json["variants"].as_object().filter(|variants| !variants.is_empty()) else { return false };
-        variants.values().all(|variant| variant["file"].as_str().is_some_and(|file| dir.join(file).is_file()))
+        ["full", "lite"].into_iter().all(|variant| {
+            let file = json["variants"][variant]["file"].as_str();
+            file.is_some_and(|file| !file.contains(['/', '\\']) && dir.join(file).is_file())
+        })
     })
 }
 

@@ -2,7 +2,7 @@
 //! models. GStreamer is checked by starting it and looking for the elements the media layer builds with;
 //! what is missing is named, and Windows can install it with winget. [Claude Sonnet 5.5, 2026-12-18]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Result, bail};
@@ -36,10 +36,23 @@ pub fn gstreamer_command() -> &'static str {
 /// screen did not say, so it failed only once a mode was started. That the library loads is not checked: it stays
 /// loaded, and the engine may still be changed. [Claude Opus 5.6, 2026-12-22]
 pub fn runtime_problem(engine: Engine, beside: &Path) -> Option<String> {
-    if settings::library(engine, beside).is_some() {
+    runtime_lacking(settings::library(engine, beside), cube_infer::models::library)
+}
+
+/// What: the same, told what the two searches gave. Why a file that is named but not there counts too: ORT_DYLIB_PATH is
+/// taken as it is, so a wrong one was only found out once a mode was started. A bare name is left to the system, which
+/// looks for it in its own folders. [Claude Opus 5.6, 2026-12-22]
+fn runtime_lacking(own: Option<PathBuf>, elsewhere: impl FnOnce() -> Result<PathBuf>) -> Option<String> {
+    if own.is_some() {
         return None;
     }
-    cube_infer::models::library().err().map(|e| format!("{e:#}"))
+    match elsewhere() {
+        Ok(path) if path.components().count() > 1 && !path.is_file() => {
+            Some(format!("{} is not there: ORT_DYLIB_PATH must name ONNX Runtime's library", path.display()))
+        }
+        Ok(_) => None,
+        Err(e) => Some(format!("{e:#}")),
+    }
 }
 
 /// What to type to install ONNX Runtime oneself, where a command does it
@@ -94,11 +107,17 @@ mod tests {
         let beside = std::env::temp_dir().join(format!("cubevision-needs-{}", std::process::id()));
         let folder = beside.join("runtime").join("directml");
         std::fs::create_dir_all(&folder).unwrap();
-        let elsewhere = cube_infer::models::library().err().map(|e| format!("{e:#}"));
-        assert_eq!(runtime_problem(Engine::DirectMl, &beside), elsewhere);
+        assert_eq!(runtime_problem(Engine::DirectMl, &beside), runtime_lacking(None, cube_infer::models::library));
         std::fs::write(folder.join(settings::library_name()), b"").unwrap();
         assert_eq!(runtime_problem(Engine::DirectMl, &beside), None);
+        // The same whatever this computer has installed
+        let own = settings::library(Engine::DirectMl, &beside).expect("the one beside the program");
+        assert_eq!(runtime_lacking(Some(own.clone()), || bail!("none")), None);
+        assert_eq!(runtime_lacking(None, || bail!("none")).as_deref(), Some("none"));
+        assert_eq!(runtime_lacking(None, || Ok(own.clone())), None);
+        assert_eq!(runtime_lacking(None, || Ok("onnxruntime.dll".into())), None);
         std::fs::remove_dir_all(&beside).unwrap();
+        assert!(runtime_lacking(None, || Ok(own)).is_some_and(|why| why.contains("is not there")));
         assert_eq!(runtime_command(), platform::runtime_command());
     }
 

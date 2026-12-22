@@ -213,9 +213,10 @@ fn coreml(device: Device) -> Option<ExecutionProviderDispatch> {
 /// What: the folder `name` of a vendor's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary
 /// folder (Windows, where it is the user's own). Why apart from its callers: tried without setting the environment.
 /// Why not the temporary folder everywhere: on Linux all users share it, so another one could put compiled models there
-/// for this program to run. [Claude Opus 5.6, 2026-12-22]
+/// for this program to run. A variable that is empty or no whole path counts as not set, as the XDG rules ask. [Claude Opus 5.6, 2026-12-22]
 fn cache_dir(name: &str, xdg_cache_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
-    let base = xdg_cache_home.map(PathBuf::from).or_else(|| home.map(|home| PathBuf::from(home).join(".cache"))).unwrap_or(temp);
+    let whole = |folder: Option<std::ffi::OsString>| folder.map(PathBuf::from).filter(|folder| folder.has_root());
+    let base = whole(xdg_cache_home).or_else(|| whole(home).map(|home| home.join(".cache"))).unwrap_or(temp);
     base.join(name)
 }
 
@@ -331,9 +332,14 @@ mod tests {
             PathBuf::from("/x").join("cubevision-migraphx")
         );
         assert_eq!(
-            cache_dir("cubevision-migraphx", None, home, "/tmp".into()),
+            cache_dir("cubevision-migraphx", None, home.clone(), "/tmp".into()),
             PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx")
         );
+        // Not whole paths: as if they were not set
+        for xdg in ["", "cache"] {
+            let dir = cache_dir("cubevision-migraphx", Some(xdg.into()), home.clone(), "/tmp".into());
+            assert_eq!(dir, PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx"), "{xdg:?}");
+        }
         assert_eq!(cache_dir("cubevision-migraphx", None, None, "/tmp".into()), PathBuf::from("/tmp").join("cubevision-migraphx"));
     }
 }
