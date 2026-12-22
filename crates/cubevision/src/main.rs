@@ -445,14 +445,17 @@ fn run() -> Result<bool> {
         }
         // Exit 3 when GStreamer cannot be used: the first thing that fails on a PC that lacks it, so it is a test's
         Some(Command::Needs) => {
-            match cubevision::needs::gstreamer_problem() {
+            // One check, for the text and the exit status both: two could disagree if GStreamer appeared between them.
+            // [Claude Sonnet 5.5, 2026-12-22]
+            let problem = cubevision::needs::gstreamer_problem();
+            match &problem {
                 None => println!("GStreamer: ready"),
                 Some(problem) => {
                     println!("GStreamer: {problem}");
                     println!("To install it: {}", cubevision::needs::gstreamer_command());
                 }
             }
-            Ok(cubevision::needs::gstreamer_ready())
+            Ok(problem.is_none())
         }
         Some(Command::Serve(args)) => {
             let camera = cubevision::serve::CameraConfig {

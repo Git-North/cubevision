@@ -57,15 +57,23 @@ fn find(
 }
 
 /// What: checks GStreamer's libraries can be loaded, as `find` does, with the system's own loader. Not kept
-/// after a failure: a GStreamer installed meanwhile is found by the next call.
+/// after a failure: a GStreamer installed meanwhile is found by the next call. Kept after a success: each load
+/// adds a reference to the library that is never given back, so asking again would only pile them up.
+/// [Claude Sonnet 5.5, 2026-12-22]
 pub(crate) fn ensure() -> Result<()> {
+    static FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if FOUND.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(());
+    }
     let bases: Vec<PathBuf> = [std::env::var_os("ProgramFiles"), Some("C:\\".into())].into_iter().flatten().map(PathBuf::from).collect();
     let dirs = search_dirs(
         std::env::var_os("CUBEVISION_GSTREAMER_DIR").as_deref(),
         std::env::var_os("GSTREAMER_1_0_ROOT_MSVC_X86_64").as_deref(),
         &bases,
     );
-    find(&GSTREAMER_DLLS, &dirs, system::loads, system::use_dir, |dir| dir.join(GSTREAMER_DLLS[0]).is_file())
+    find(&GSTREAMER_DLLS, &dirs, system::loads, system::use_dir, |dir| dir.join(GSTREAMER_DLLS[0]).is_file())?;
+    FOUND.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -136,9 +144,10 @@ mod tests {
         // All load from the PATH: nothing is added
         find(&["a.dll"], &dirs, |_| true, |dir| used.borrow_mut().push(dir.to_owned()), holds).unwrap();
         assert!(used.borrow().is_empty());
-        // They load once "full" is added
+        // They load once "full" is added, and not before: the result must follow that
         let added = RefCell::new(false);
         let loads = |_: &str| *added.borrow();
+        assert!(find(&["a.dll"], &[PathBuf::from("empty")], loads, |_| {}, holds).is_err());
         find(
             &["a.dll", "b.dll"],
             &dirs,
@@ -159,7 +168,9 @@ mod tests {
     fn nothing_found_names_the_libraries_and_the_folders() {
         let dirs = [PathBuf::from("empty")];
         let error = find(&["a.dll", "b.dll"], &dirs, |name| name == "a.dll", |_| {}, |_| false).unwrap_err().to_string();
-        assert!(error.contains("b.dll") && !error.contains("a.dll could"), "{error}");
+        // The text before "could not be loaded" lists what failed: b.dll alone, as a.dll loads
+        let listed = error.split(" could not be loaded").next().unwrap();
+        assert!(listed.ends_with("b.dll") && !listed.contains("a.dll"), "{error}");
         assert!(error.contains("empty") && error.contains("Is it installed"), "{error}");
         let none = find(&["a.dll"], &[], |_| false, |_| {}, |_| false).unwrap_err().to_string();
         assert!(none.contains("a.dll"), "{none}");
