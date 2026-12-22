@@ -156,10 +156,13 @@ jobs:
     concurrency:
       group: tap-update
       cancel-in-progress: false
+    # A step `if` cannot read secrets, so the job records whether the key is set (without exposing it).
+    env:
+      TAP_KEY_SET: ${{ secrets.TAP_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Get a token for the Homebrew tap
         id: tap-token
-        if: vars.TAP_APP_CLIENT_ID != '' && secrets.TAP_APP_PRIVATE_KEY != ''
+        if: vars.TAP_APP_CLIENT_ID != '' && env.TAP_KEY_SET == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.TAP_APP_CLIENT_ID }}
