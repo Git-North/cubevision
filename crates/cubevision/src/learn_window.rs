@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use cube_core::{Cube, invert_alg, tokenize};
+use cube_core::{Cube, tokenize};
 use cube_teach::{Case, Goal, Lesson, Level, Part, Set, TOP_TURNS, before, length, lessons, set, sets};
 use cube_view::{ANY, CubeView, still, top};
 use eframe::egui;
@@ -53,6 +53,18 @@ pub fn drawn(set: &Set, cube: &Cube) -> [u8; 54] {
         }
     }
     out
+}
+
+/// What: the turns that set up, on a solved cube, the case `alg` solves, the top then turned by `turn`. Why turns of the
+/// faces only: undone as it is, an algorithm that turns the whole cube left it in the hand another way than in the picture,
+/// and opened another slot. [Claude Opus 5.6, 2026-12-23]
+pub fn set_up(alg: &str, turn: &str) -> String {
+    format!("{} {turn}", cube_teach::set_up(alg)).trim().to_owned()
+}
+
+/// The cube in the hand after these turns, begun yellow on top and green in front: what practice shows
+pub fn in_hand(setup: &str) -> Cube {
+    yellow_up(&Cube::solved().apply(setup))
 }
 
 /// A case, small: the top from above for the last layer's sets, the whole cube where a slot is open
@@ -293,8 +305,8 @@ impl LearnScreen {
         let algs = &set.cases[case].algs;
         let way = if algs.len() > 1 { 1 + (self.next_random() * (algs.len() - 1) as f32) as usize } else { 0 };
         let turn = TOP_TURNS[(self.next_random() * 4.0) as usize % 4];
-        let setup = format!("{} {turn}", invert_alg(&algs[way.min(algs.len() - 1)]));
-        self.practice = Some(Practice { case, setup: setup.trim().to_owned(), started: None, done: None });
+        let setup = set_up(&algs[way.min(algs.len() - 1)], turn);
+        self.practice = Some(Practice { case, setup, started: None, done: None });
         self.case = None;
     }
 
@@ -526,12 +538,10 @@ impl LearnScreen {
                 .wrap(),
         );
         ui.add(egui::Label::new(egui::RichText::new(&practice.setup).monospace().size(20.0)).wrap());
-        let cube = Cube::solved().apply(&practice.setup);
         ui.add_space(6.0);
         ui.vertical_centered(|ui| {
             let side = (ui.available_height() - 210.0).clamp(120.0, 260.0);
-            let colours = yellow_up(&cube_teach::upright(&cube).unwrap_or(cube)).colors();
-            still(ui, side, &colours, egui::Sense::hover());
+            still(ui, side, &in_hand(&practice.setup).colors(), egui::Sense::hover());
             let time = practice.done.or(practice.started.map(|started| (now - started) as f32));
             ui.label(theme::strong(format!("{:.2}", time.unwrap_or(0.0)), 44.0));
         });

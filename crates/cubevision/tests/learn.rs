@@ -1,7 +1,7 @@
 //! The learning and the map screens, drawn without a window: every page of each, at the smallest size, and a round of
 //! practice by its keys. [Claude Opus 5.6, 2026-12-23]
 
-use cubevision::learn_window::{LearnScreen, drawn, yellow_up};
+use cubevision::learn_window::{LearnScreen, drawn, in_hand, set_up, yellow_up};
 use cubevision::map_window::MapScreen;
 use cubevision::progress::Progress;
 use cubevision::window::{Next, Screen};
@@ -127,6 +127,41 @@ fn a_round_of_practice_is_timed_and_kept() {
     assert!(rig.says("Choose a case"));
     assert_eq!(rig.key(egui::Key::Escape), Next::Home);
     std::fs::remove_file(&file).unwrap();
+}
+
+/// Breaks if practice shows another cube than the one in the hand, or sets up another case: every way of every case, with
+/// each turn of the top. The cube in the hand is turned here by itself, from yellow on top and green in front. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn practice_shows_the_cube_in_the_hand_for_every_case() {
+    let begun = cube_core::Cube::solved().apply("z2");
+    let combinations: Vec<_> = cube_teach::sets()
+        .iter()
+        .flat_map(|set| set.cases.iter().flat_map(move |case| case.algs.iter().map(move |alg| (set, case, alg))))
+        .collect();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let tried: usize = std::thread::scope(|scope| {
+        let parts: Vec<_> = combinations
+            .chunks(combinations.len().div_ceil(threads))
+            .map(|part| {
+                let begun = &begun;
+                scope.spawn(move || {
+                    for (set, case, alg) in part {
+                        for turn in cube_teach::TOP_TURNS {
+                            let setup = set_up(alg, turn);
+                            let hand = begun.apply(&setup).colors();
+                            assert_eq!(in_hand(&setup).colors(), hand, "{} {}: {setup}", set.id, case.id);
+                            assert_eq!((hand[4], hand[22]), (3, 2), "{} {}: turned whole by {setup}", set.id, case.id);
+                            let cube = cube_core::Cube::solved().apply(&setup);
+                            assert!(set.goal.solved_by(&cube, &case.algs[0]).is_some(), "{} {}: {setup} is another case", set.id, case.id);
+                        }
+                    }
+                    part.len() * 4
+                })
+            })
+            .collect();
+        parts.into_iter().map(|part| part.join().unwrap()).sum()
+    });
+    assert!(tried > 11_000, "{tried}");
 }
 
 /// Breaks if a damaged file is written over by only looking at the screen, or its loss is not told on it. [Claude Opus 5.6, 2026-12-23]

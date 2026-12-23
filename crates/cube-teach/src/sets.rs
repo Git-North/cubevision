@@ -38,9 +38,22 @@ impl Case {
 /// algorithm may turn the whole cube on its way, and undone from the wrong hold it opens another slot than its own.
 /// [Claude Opus 5.6, 2026-12-23]
 pub fn before(alg: &str) -> Cube {
-    let undone = invert_alg(alg);
-    let mut starts = ORIENTATIONS.iter().map(|end| Cube::solved().apply(end).apply(&undone));
-    starts.find(|start| (0..6).all(|face| start.stickers()[face * 9 + 4] as usize == face * 9 + 4)).unwrap_or_else(Cube::solved)
+    let undone = undone(alg);
+    Cube::solved().apply(&undone)
+}
+
+/// An algorithm undone: first the turn of the whole cube to the hold it ends in, so that it is back upright at its start
+fn undone(alg: &str) -> String {
+    let back = invert_alg(alg);
+    let home = |start: &Cube| (0..6).all(|face| start.stickers()[face * 9 + 4] as usize == face * 9 + 4);
+    let end = ORIENTATIONS.iter().find(|end| home(&Cube::solved().apply(end).apply(&back))).unwrap_or(&"");
+    format!("{end} {back}")
+}
+
+/// The turns that make, on a solved cube held white on top and green in front, the cube `alg` solves: turns of the faces
+/// only, so that it is still held so after them. [Claude Opus 5.6, 2026-12-23]
+pub fn set_up(alg: &str) -> String {
+    format_alg(&once(&parse_alg(&plain(&undone(alg))).moves))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -207,7 +220,12 @@ pub fn tidy(alg: &str) -> Option<String> {
     {
         moves = rest;
     }
-    // The same layers turned twice in a row are turned once: "U' U'" is a U2
+    let moves = once(moves);
+    (!moves.is_empty()).then(|| format_alg(&moves))
+}
+
+/// The same layers turned twice in a row, turned once: "U' U'" is a U2
+fn once(moves: &[cube_core::Move]) -> Vec<cube_core::Move> {
     let mut once: Vec<cube_core::Move> = Vec::new();
     for m in moves {
         match once.last_mut() {
@@ -220,7 +238,56 @@ pub fn tidy(alg: &str) -> Option<String> {
             _ => once.push(*m),
         }
     }
-    (!once.is_empty()).then(|| format_alg(&once))
+    once
+}
+
+/// What a turn is made of: the faces turned, each its way or against it, then the whole cube's turn
+type MadeOf = (&'static [(char, bool)], Option<(&'static str, bool)>);
+
+/// What: an algorithm in turns of the six faces only, the cube never turned whole: a wide turn is the turn of the face
+/// opposite, a middle layer's that of the two faces beside it, and each face after that is named by where it really is.
+/// Why: who sets a case up from a turned cube no longer holds it as the picture shows. [Claude Opus 5.6, 2026-12-23]
+pub fn plain(alg: &str) -> String {
+    let made_of = |m: &cube_core::Move| -> MadeOf {
+        let wide = m.to == 2 && m.from == 1;
+        match (m.family, wide) {
+            (Family::R, true) => (&[('L', true)], Some(("x", true))),
+            (Family::L, true) => (&[('R', true)], Some(("x", false))),
+            (Family::U, true) => (&[('D', true)], Some(("y", true))),
+            (Family::D, true) => (&[('U', true)], Some(("y", false))),
+            (Family::F, true) => (&[('B', true)], Some(("z", true))),
+            (Family::B, true) => (&[('F', true)], Some(("z", false))),
+            (Family::M, _) => (&[('R', true), ('L', false)], Some(("x", false))),
+            (Family::E, _) => (&[('U', true), ('D', false)], Some(("y", false))),
+            (Family::S, _) => (&[('F', false), ('B', true)], Some(("z", true))),
+            (Family::X, _) => (&[], Some(("x", true))),
+            (Family::Y, _) => (&[], Some(("y", true))),
+            (Family::Z, _) => (&[], Some(("z", true))),
+            (Family::R, _) => (&[('R', true)], None),
+            (Family::L, _) => (&[('L', true)], None),
+            (Family::U, _) => (&[('U', true)], None),
+            (Family::D, _) => (&[('D', true)], None),
+            (Family::F, _) => (&[('F', true)], None),
+            (Family::B, _) => (&[('B', true)], None),
+        }
+    };
+    let written = |name: &str, turns: u8, along: bool| {
+        let turns = if along { turns } else { (4 - turns) % 4 };
+        format!("{name}{}", ["", "", "2", "'"][turns as usize])
+    };
+    let (mut held, mut out) = (Cube::solved(), Vec::new());
+    for m in parse_alg(alg).moves {
+        let (faces, whole) = made_of(&m);
+        for &(face, along) in faces {
+            // The face at this side now, named by its centre
+            let side = cube_core::FACES.iter().position(|&f| f == face).unwrap_or(0);
+            out.push(written(&cube_core::FACES[held.color(side, 1, 1) as usize].to_string(), m.turns, along));
+        }
+        if let Some((turn, along)) = whole {
+            held = held.apply(&written(turn, m.turns, along));
+        }
+    }
+    out.join(" ")
 }
 
 /// How long an algorithm is: its turns, a turn of the whole cube not counted
@@ -247,6 +314,7 @@ mod tests {
             [("y U' L' U L", "U' F' U F"), ("R U R'", "R U R'"), ("x R2 D2 R U R' D2 R U' R x'", "x R2 D2 R U R' D2 R U' R x'")]
         {
             assert_eq!(before(alg), before(plain), "{alg}");
+            assert_eq!(Cube::solved().apply(&set_up(alg)), before(alg), "{alg}: {}", set_up(alg));
             assert_eq!(upright(&before(alg).apply(alg)), Some(Cube::solved()), "{alg}");
         }
     }
@@ -278,6 +346,19 @@ mod tests {
         assert_eq!(tidy("R U' U' R2 R2 L"), Some("R U2 L".into()));
         assert_eq!((length("x R U2 R' x'"), length("M2 U M2")), (3, 3));
         assert_eq!((face_turns("x R U2 R' x'"), face_turns("M2 U M2"), face_turns("r U r'")), (3, 5, 3));
+    }
+
+    /// Breaks if a turn is not made of the faces told, for any turn there is, alone or after the cube was turned. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn an_algorithm_is_told_in_plain_turns() {
+        let same = |alg: &str| upright(&Cube::solved().apply(alg)) == Some(Cube::solved().apply(&plain(alg)));
+        for family in ["R", "L", "U", "D", "F", "B", "r", "l", "u", "d", "f", "b", "Rw", "M", "E", "S", "x", "y", "z"] {
+            for amount in ["", "2", "'"] {
+                assert!(same(&format!("{family}{amount}")), "{family}{amount}: {}", plain(&format!("{family}{amount}")));
+                assert!(same(&format!("x y' R U {family}{amount} F z L")), "{family}{amount} on a turned cube");
+            }
+        }
+        assert_eq!((plain("r U r'"), plain("x R")), ("L F L'".into(), "R".into()));
     }
 
     /// Breaks if a line of the file that says nothing known is passed over in silence. [Claude Opus 5.6, 2026-12-23]
