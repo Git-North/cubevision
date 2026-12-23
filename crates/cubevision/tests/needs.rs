@@ -23,7 +23,7 @@ fn it_starts_and_says_what_is_missing_when_gstreamer_is_not_found() {
     std::fs::remove_dir(&nowhere).unwrap();
     if cfg!(windows) {
         assert_eq!(out.status.code(), Some(3), "stdout: {said}\nstderr: {}", String::from_utf8_lossy(&out.stderr));
-        assert!(said.contains("GStreamer's libraries were not found"), "{said}");
+        assert!(said.contains("GStreamer's libraries weren't found"), "{said}");
         assert!(said.contains("winget install gstreamerproject.gstreamer"), "{said}");
     } else {
         // Linked at build time: found wherever the program runs

@@ -63,27 +63,28 @@ pub struct Log {
 
 impl Log {
     pub fn create(out: &Path) -> Result<Log> {
-        std::fs::create_dir_all(out.join("images")).with_context(|| format!("cannot make the folder {}", out.display()))?;
+        std::fs::create_dir_all(out.join("images"))
+            .with_context(|| format!("Couldn't make the folder {}. Choose another one with --out", out.display()))?;
         let path = out.join("log.jsonl");
-        let file =
-            std::fs::OpenOptions::new().create_new(true).write(true).open(&path).with_context(|| {
-                format!("cannot start {}: a session is in this folder already? Give another with --out", path.display())
-            })?;
+        let file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).with_context(|| {
+            format!("Couldn't start {}. If this folder has a session already, choose another one with --out", path.display())
+        })?;
         Ok(Log { file })
     }
 
     /// One record, on a line of its own, on the disk at once
     pub fn write(&mut self, record: &Value) -> Result<()> {
-        writeln!(self.file, "{record}").context("cannot write the session's log")
+        writeln!(self.file, "{record}").context("Couldn't write the session's log. Check that the disk isn't full")
     }
 }
 
 /// A crop saved as JPEG
 pub fn save_jpeg(file: &Path, rgba: &[u8], size: usize) -> Result<()> {
-    let encoder = jpeg_encoder::Encoder::new_file(file, QUALITY).with_context(|| format!("cannot write {}", file.display()))?;
+    let encoder = jpeg_encoder::Encoder::new_file(file, QUALITY)
+        .with_context(|| format!("Couldn't write {}. Check that the disk isn't full", file.display()))?;
     encoder
         .encode(rgba, size as u16, size as u16, jpeg_encoder::ColorType::Rgba)
-        .with_context(|| format!("cannot write {}", file.display()))
+        .with_context(|| format!("Couldn't write {}. Check that the disk isn't full", file.display()))
 }
 
 /// A frame's record. `faces`, `present`, `turning`, `orientation`: what the reader made of the crop, to tell

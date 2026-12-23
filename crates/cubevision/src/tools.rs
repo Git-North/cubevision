@@ -76,7 +76,7 @@ pub fn eval(video: &Path, truth_file: &Path, models: Models) -> Result<bool> {
     let truth = truth(&text).with_context(|| format!("{} is not the truth of a solve", truth_file.display()))?;
     let (_, read, device, seconds) = read_video(video, models, &truth.scramble, None)?;
     let Some(result) = analyze_readings(&read.frames, &truth.scramble, &AnalyzeOptions::default()) else {
-        bail!("no face of a cube could be read in {}", video.display());
+        bail!("No cube could be read in {}. Make sure the cube is large, well lit and sharp in the picture.", video.display());
     };
     let score = score_against_truth(&result, &truth);
     println!("{}: read on {} in {seconds:.1} s, {} of {} frames read", video.display(), device.name(), result.read_frames, result.frames);
@@ -152,7 +152,7 @@ pub fn bench(video: &Path, scramble: &str, mut models: Models) -> Result<()> {
         }
     }
     if frames.is_empty() {
-        bail!("{} holds no frame", video.display());
+        bail!("There are no pictures in {}. Choose another video.", video.display());
     }
     let t = Instant::now();
     let mut tracker = DelayedTracker::new(state_of(&Cube::solved().apply(scramble)));

@@ -37,7 +37,7 @@ fn a_missing_onnx_runtime_says_how_to_name_it() {
     for device in [Some(Device::MiGraphX), None] {
         let error = Models::load(&dir, device).err().expect("no ONNX Runtime").to_string();
         assert!(
-            error.contains("cannot load ONNX Runtime") && error.contains("junk.so") && !error.contains("--device"),
+            error.contains("ONNX Runtime couldn't be loaded") && error.contains("junk.so") && !error.contains("--device"),
             "{device:?}: {error}"
         );
     }

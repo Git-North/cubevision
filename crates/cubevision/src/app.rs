@@ -609,7 +609,7 @@ impl Home {
     /// What: says no ONNX Runtime was found and how to get one. Why the reason too: it names the variable that names a
     /// library, the way out where no command is known. [Claude Opus 5.6, 2026-12-22]
     fn runtime_missing(&mut self, ui: &mut egui::Ui, why: &str) {
-        theme::banner(ui, theme::WARNING, "ONNX Runtime wasn't found. The models can't run without it", |ui| {
+        theme::banner(ui, theme::WARNING, "The models need ONNX Runtime", |ui| {
             ui.add(egui::Label::new(theme::noted(why)).wrap());
             if let Some(command) = needs::runtime_command() {
                 ui.label(theme::noted("Type this in a terminal, then press Check again:"));
@@ -952,7 +952,7 @@ mod tests {
             EXAMPLE,
             "GStreamer is missing",
             "videoflip",
-            "ONNX Runtime wasn't found",
+            "The models need ONNX Runtime",
             "ORT_DYLIB_PATH",
             "Download the models",
             "the disk is full",
@@ -965,7 +965,7 @@ mod tests {
         });
         assert!(whole.contains("No camera found") && whole.contains("Look again"), "{whole}");
         assert!(whole.contains(Engine::advice(std::env::consts::OS)), "{whole}");
-        for said in ["GStreamer is missing", "ONNX Runtime wasn't found", "Download the models", "restarts cubevision"] {
+        for said in ["GStreamer is missing", "The models need ONNX Runtime", "Download the models", "restarts cubevision"] {
             assert!(!whole.contains(said), "{said} is said for nothing:\n{whole}");
         }
     }

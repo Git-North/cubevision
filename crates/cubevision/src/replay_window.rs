@@ -522,7 +522,7 @@ impl Screen for ReplayScreen {
                 } else if let Some(error) = self.frames.error() {
                     ui.add_sized(
                         [ui.available_width() - height, height],
-                        egui::Label::new(theme::muted(format!("Can't show the video: {error}"))).wrap(),
+                        egui::Label::new(theme::muted(format!("Can't show the video. {error}"))).wrap(),
                     );
                 }
                 let two = second != cubes::Second::None;

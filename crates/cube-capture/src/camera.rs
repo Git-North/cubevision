@@ -180,8 +180,10 @@ fn asked(candidate: &Candidate) -> gst::Caps {
 fn devices() -> Result<Vec<gst::Device>> {
     media::init()?;
     let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Video/Source"), None).context("no plugin of GStreamer can list cameras")?;
-    monitor.start().context("GStreamer's device monitor did not start")?;
+    monitor
+        .add_filter(Some("Video/Source"), None)
+        .with_context(|| format!("GStreamer is missing the plugin that finds cameras. {}", media::INCOMPLETE))?;
+    monitor.start().context("GStreamer couldn't look for cameras. Start cubevision again")?;
     let found = monitor.devices().into_iter().collect();
     monitor.stop();
     Ok(found)
@@ -191,7 +193,7 @@ fn devices() -> Result<Vec<gst::Device>> {
 pub fn cameras() -> Vec<(u32, String)> {
     // A device monitor that fails is said on stderr: the list is then empty, as for a PC without a camera
     let found = devices().unwrap_or_else(|e| {
-        eprintln!("note: the cameras could not be listed: {e:#}");
+        eprintln!("note: couldn't look for cameras. {e:#}");
         Vec::new()
     });
     found.iter().enumerate().map(|(i, d)| (i as u32, d.display_name().to_string())).collect()
@@ -200,14 +202,28 @@ pub fn cameras() -> Vec<(u32, String)> {
 /// What: what is said when no camera opened: the one asked for, those found (`names`), and why the first one tried failed.
 /// Why apart: a test of it must not open the computer's real camera. [Claude Opus 5.6, 2026-12-22]
 fn not_opened(index: u32, names: &[String], problem: Option<String>) -> String {
-    let list = if names.is_empty() { "no camera found".to_string() } else { format!("cameras found: {}", names.join(", ")) };
+    let found = names.join(", ");
     match problem {
-        Some(why) if (index as usize) < names.len() => {
-            format!("camera {index} could not be opened, is it plugged in and free? {why} ({list})")
-        }
-        Some(why) => format!("camera {index} not found, and no other opens: {why} ({list})"),
-        None => format!("camera {index} not found: {list} (under WSL, Windows keeps the cameras)"),
+        Some(why) if (index as usize) < names.len() => format!(
+            "Camera {index} couldn't be opened. Check that it's plugged in, that no other app is using it and that cubevision is \
+             allowed to use it. (Cameras found: {found}. The reason given: {why})"
+        ),
+        Some(why) => format!(
+            "There's no camera {index}, and none of the others could be opened. Check that no other app is using them and that \
+             cubevision is allowed to use them. (Cameras found: {found}. The reason given: {why})"
+        ),
+        None => format!(
+            "No camera was found. Plug one in and try again. Under WSL this won't help, because Windows keeps the cameras to itself. \
+             (Camera {index} was asked for)"
+        ),
     }
+}
+
+/// What to say of a camera that worked and then fell silent, and why. [Claude Opus 5.6, 2026-12-23]
+fn stopped(index: u32, why: &str) -> String {
+    format!(
+        "Camera {index} stopped sending pictures. Check that it's still plugged in and that no other app is using it, then start again. ({why})"
+    )
 }
 
 pub struct Camera {
@@ -241,10 +257,11 @@ impl Camera {
                 break;
             }
             let device = &found[index];
-            let opened = device.create_element(Some("source")).context("the camera's source element cannot be made").and_then(|source| {
-                let modes = device.caps().map(|caps| candidates(&caps, request)).unwrap_or_default();
-                Camera::run(source, index as u32, &device.display_name(), &modes, request, shape, (STALLED, OPENING.min(left)))
-            });
+            let opened =
+                device.create_element(Some("source")).context("GStreamer has nothing to read this camera with").and_then(|source| {
+                    let modes = device.caps().map(|caps| candidates(&caps, request)).unwrap_or_default();
+                    Camera::run(source, index as u32, &device.display_name(), &modes, request, shape, (STALLED, OPENING.min(left)))
+                });
             match opened {
                 Ok(camera) => return Ok(camera),
                 Err(e) => {
@@ -268,11 +285,13 @@ impl Camera {
         (stalled, opening): (Duration, Duration),
     ) -> Result<Camera> {
         if request.width == 0 || request.height == 0 || request.width > 16384 || request.height > 16384 {
-            bail!("no camera gives {}×{} frames", request.width, request.height);
+            bail!("A camera can't give pictures of {}×{}. Choose another size.", request.width, request.height);
         }
         let pick = choose(&modes.iter().map(|c| c.mode).collect::<Vec<_>>(), request).map(|i| &modes[i]);
         let pipeline = gst::Pipeline::new();
-        let decode = gst::ElementFactory::make("decodebin").build().context("GStreamer has no decodebin")?;
+        let decode = gst::ElementFactory::make("decodebin")
+            .build()
+            .with_context(|| format!("GStreamer is missing its part decodebin. {}", media::INCOMPLETE))?;
         // Only the newest frame is kept: a slow reader must skip frames, not fall behind
         let sink = gst_app::AppSink::builder().max_buffers(1).drop(true).sync(false).build();
         let touched = shape.crop.is_some() || shape.out.is_some();
@@ -309,7 +328,9 @@ impl Camera {
                             Ok(gst::FlowSuccess::Ok)
                         }
                         Err(e) => {
-                            latest.fail(format!("camera {index} gave a frame that cannot be read: {e:#}"));
+                            latest.fail(format!(
+                                "Camera {index} sent a picture that can't be read. Start again, or use another camera. ({e:#})"
+                            ));
                             Err(gst::FlowError::Error)
                         }
                     }
@@ -332,7 +353,7 @@ impl Camera {
             _pipeline: Stopped(pipeline.clone()),
         };
         if pipeline.set_state(gst::State::Playing).is_err() {
-            bail!("{}", media::bus_error(&bus).unwrap_or_else(|| "the pipeline did not start, and said nothing".into()));
+            bail!("{}", media::bus_error(&bus).unwrap_or_else(|| "GStreamer didn't start the camera and gave no reason".into()));
         }
         watch(bus, latest, stop, seen, opened, (index, stalled));
 
@@ -344,7 +365,7 @@ impl Camera {
                 bail!("{error}");
             }
             if waiting.elapsed() > opening {
-                bail!("camera {index} opened but gave no frame within {} s", opening.as_secs());
+                bail!("it opened, but sent no picture within {} s", opening.as_secs());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -417,14 +438,14 @@ fn watch(
                         let from = message.src().map_or_else(|| "?".into(), |s| s.name().to_string());
                         format!("{} (from {from})", e.error())
                     }
-                    _ => "the stream ended".to_string(),
+                    _ => "it ended the video by itself".to_string(),
                 };
-                latest.fail(format!("camera {index} stopped delivering, is another app using it? ({why})"));
+                latest.fail(stopped(index, &why));
                 return;
             }
             let last = seen.load(Ordering::Relaxed);
             if last != u64::MAX && opened.elapsed().saturating_sub(Duration::from_millis(last)) > stalled {
-                latest.fail(format!("camera {index} stopped delivering: no frame for {} s", stalled.as_secs_f64().round()));
+                latest.fail(stopped(index, &format!("no picture for {} s", stalled.as_secs_f64().round())));
                 return;
             }
         }
@@ -446,14 +467,14 @@ mod tests {
     fn a_camera_that_did_not_open_is_explained() {
         let names = ["0: Infrared".to_string(), "1: Webcam".to_string()];
         let none = not_opened(99, &[], None);
-        assert!(none.contains("camera 99 not found: no camera found"), "{none}");
+        assert!(none.starts_with("No camera was found. Plug one in") && none.contains("99"), "{none}");
         let busy = not_opened(1, &names, Some("in use".into()));
         assert!(
-            busy.contains("camera 1 could not be opened") && busy.contains("in use") && busy.contains("0: Infrared, 1: Webcam"),
+            busy.starts_with("Camera 1 couldn't be opened. Check") && busy.contains("in use") && busy.contains("0: Infrared, 1: Webcam"),
             "{busy}"
         );
         let other = not_opened(2, &names, Some("in use".into()));
-        assert!(other.contains("camera 2 not found, and no other opens: in use"), "{other}");
+        assert!(other.starts_with("There's no camera 2, and none") && other.contains("in use"), "{other}");
     }
 
     #[test]
@@ -629,7 +650,7 @@ mod tests {
                 Ok(_) => {}
             }
         };
-        assert!(error.contains("camera 0 stopped delivering"), "{error}");
+        assert!(error.starts_with("Camera 0 stopped sending pictures. Check"), "{error}");
         // A stream that just ends is a failure too
         let ends = open("videotestsrc is-live=true num-buffers=3", &[raw(320, 240)], &CameraShape::default()).unwrap();
         let started = Instant::now();
@@ -653,6 +674,6 @@ mod tests {
                 Ok(_) => {}
             }
         };
-        assert!(error.contains("no frame for"), "{error}");
+        assert!(error.contains("no picture for"), "{error}");
     }
 }

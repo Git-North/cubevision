@@ -24,7 +24,7 @@ use crate::providers;
 /// batches are always padded to this size, and single images run in a session of their own.
 pub const BATCH: usize = 8;
 
-const FETCH: &str = "run `cubevision fetch-models`, or name the folder that holds them";
+const FETCH: &str = "Download the models on the first screen or with `cubevision fetch-models`. If you have them already, choose their folder with --models.";
 
 /// `cube-detector.json`
 #[derive(Clone, Debug, PartialEq)]
@@ -77,8 +77,10 @@ fn description(dir: &Path, name: &str) -> Result<Value> {
     let path = dir.join(name);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("no models in {} ({name} is missing): {FETCH}", dir.display()),
-        Err(e) => bail!("cannot read {}: {e}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("There are no models in {} ({name} is missing). {FETCH}", dir.display())
+        }
+        Err(e) => bail!("{} couldn't be read. Check that you're allowed to open it. ({e})", path.display()),
     };
     serde_json::from_str(&text).with_context(|| format!("{} is not a model's description", path.display()))
 }
@@ -177,7 +179,7 @@ pub fn library_in(named: Option<std::ffi::OsString>, beside: Option<&Path>, inst
             return Ok(dir.join(&name));
         }
     }
-    bail!("ONNX Runtime not found: set ORT_DYLIB_PATH to its library ({name}), or put it next to the executable")
+    bail!("ONNX Runtime wasn't found. Install it, put its library ({name}) next to cubevision, or set ORT_DYLIB_PATH to where it is.")
 }
 
 /// The ONNX Runtime library this process loaded, once it has: it keeps it until it ends
@@ -197,7 +199,7 @@ fn environment() -> Result<&'static Environment> {
     let env = ort::init_from(&path)
         .map_err(|e| {
             anyhow!(
-                "cannot load ONNX Runtime from {} (ORT_DYLIB_PATH names its library, or it sits next to the executable): {e}",
+                "ONNX Runtime couldn't be loaded from {}. Install it again, or set ORT_DYLIB_PATH to a library that works. ({e})",
                 path.display()
             )
         })?
@@ -220,7 +222,7 @@ fn open(path: &Path, device: Device) -> Result<Session> {
             .with_intra_op_spinning(false)
             .map_err(|e| anyhow!("{e}"))?;
     }
-    builder.commit_from_file(path).map_err(|e| anyhow!("cannot open {}: {e}", path.display()))
+    builder.commit_from_file(path).map_err(|e| anyhow!("{} couldn't be opened: {e}", path.display()))
 }
 
 /// One model, in a session for single images and another for batches, each opened when first needed
@@ -235,7 +237,7 @@ struct Shaped {
 impl Shaped {
     fn new(path: PathBuf, device: Device, input: &str) -> Result<Shaped> {
         if !path.is_file() {
-            bail!("{} is missing: {FETCH}", path.display());
+            bail!("{} is missing. {FETCH}", path.display());
         }
         Ok(Shaped { path, device, input: input.to_owned(), one: None, many: None })
     }
@@ -447,9 +449,12 @@ impl Models {
             environment()?;
             return on(device).with_context(|| match device {
                 Device::Cpu => {
-                    "the processor cannot run the models: are their files whole? (`cubevision fetch-models` gets them again)".to_string()
+                    "The processor couldn't run the models. Their files may be damaged: `cubevision fetch-models` downloads them again"
+                        .to_string()
                 }
-                _ => format!("{} cannot run the models here (another device: --device {})", device.name(), Device::names()),
+                _ => {
+                    format!("The models couldn't run on {} here. Choose another device with --device ({})", device.name(), Device::names())
+                }
             });
         }
         // Both precisions: a GPU's weights missing must not look like a machine without a GPU
@@ -462,7 +467,7 @@ impl Models {
                 Ok(mut models) => {
                     if device == Device::Cpu && !failures.is_empty() {
                         models.fallback = Some(format!(
-                            "no GPU engine runs the models here, they run on the processor, slower ({})",
+                            "The models run on the processor, which is slower, because no GPU engine worked here ({})",
                             failures.join("; ")
                         ));
                     }
@@ -471,7 +476,10 @@ impl Models {
                 Err(e) => failures.push(format!("{}: {}", device.name(), brief(&e))),
             }
         }
-        bail!("no device runs the models here ({})", failures.join("; "))
+        bail!(
+            "The models couldn't run on any device here. `cubevision fetch-models` downloads them again, in case they're damaged. ({})",
+            failures.join("; ")
+        )
     }
 
     /// A blank run of both models for `n` images at once (1, or `BATCH` for a video): opens the sessions of that

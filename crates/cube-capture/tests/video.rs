@@ -88,15 +88,15 @@ fn a_file_that_is_no_video_is_explained() {
     let text = scratch("notes.mp4");
     std::fs::write(&text, "not a video").unwrap();
     let error = format!("{:#}", VideoReader::open(&text, &VideoOptions::default()).err().expect("no video in it"));
-    assert!(error.contains("notes.mp4"), "{error}");
+    assert!(error.contains("notes.mp4 couldn't be opened as a video. If other apps") && error.contains("(GStreamer said: "), "{error}");
     let missing = scratch("nowhere.mp4");
     let error = format!("{:#}", VideoReader::open(&missing, &VideoOptions::default()).err().expect("no file"));
-    assert!(error.contains("nowhere.mp4"), "{error}");
+    assert!(error.starts_with("There's no file at ") && error.contains("nowhere.mp4"), "{error}");
     // Sound only: no video stream
     let sound = scratch("sound.ogg");
     common::sound_only(&sound);
     let error = format!("{:#}", VideoReader::open(&sound, &VideoOptions::default()).err().expect("no picture"));
-    assert!(error.contains("no video"), "{error}");
+    assert!(error.starts_with("There's no video in ") && error.contains("sound.ogg"), "{error}");
 }
 
 /// Breaks if the frames get the times of a steady 30 fps instead of their own (a pause shifts them).

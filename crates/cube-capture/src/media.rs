@@ -44,7 +44,11 @@ pub fn check() -> Result<()> {
         .filter(|(name, _)| gst::ElementFactory::find(name).is_none())
         .map(|(name, package)| format!("{name} ({package})"))
         .collect();
-    if missing.is_empty() { Ok(()) } else { bail!("GStreamer lacks {}", missing.join(", ")) }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        bail!("GStreamer is missing some parts: {}. Install the packages named in brackets.", missing.join(", "))
+    }
 }
 
 /// Stops the pipeline however the run ends, so a camera is always let go
@@ -70,6 +74,15 @@ pub(crate) fn bus_error(bus: &gst::Bus) -> Option<String> {
     None
 }
 
+/// What: GStreamer's own words, for the end of a message. Why in brackets and last: what happened and what to do come first, and
+/// these help whoever looks for the fault. [Claude Opus 5.6, 2026-12-23]
+pub(crate) fn said(words: &str) -> String {
+    format!("(GStreamer said: {})", words.trim().trim_end_matches('.'))
+}
+
+/// What to do where GStreamer lacks a part. [Claude Opus 5.6, 2026-12-23]
+pub(crate) const INCOMPLETE: &str = "Install GStreamer again, with all its plugins.";
+
 /// How a pipeline's pictures are shaped on the way to the appsink, in this order: made upright by the file's
 /// rotation tag, scaled to `frame`, cropped, scaled to `out`
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,7 +102,8 @@ pub(crate) struct Shape {
 /// passes frames through when the sizes agree, and one chain for every case is one code path.
 /// [Claude Sonnet 5.5, 2026-12-18]
 pub(crate) fn tail(pipeline: &gst::Pipeline, sink: &gst_app::AppSink, shape: &Shape) -> Result<gst::Element> {
-    let make = |name: &str| gst::ElementFactory::make(name).build().with_context(|| format!("GStreamer has no {name}"));
+    let make =
+        |name: &str| gst::ElementFactory::make(name).build().with_context(|| format!("GStreamer is missing its part {name}. {INCOMPLETE}"));
     let sized = |size: Option<(u32, u32)>| -> Result<Option<gst::Element>> {
         let Some((w, h)) = size else { return Ok(None) };
         let caps = gst::Caps::builder("video/x-raw").field("width", w as i32).field("height", h as i32).build();

@@ -138,7 +138,7 @@ pub fn solve(
     let read = frames.finish();
     let read_seconds = reading.elapsed().as_secs_f64();
     if read.frames.is_empty() {
-        bail!("{} holds no frame", request.video.display());
+        bail!("There are no pictures in {}. Choose another video.", request.video.display());
     }
     if let Some(file) = &request.dump {
         std::fs::write(file, serde_json::to_string(&crate::json::frames(&read.frames))?)
@@ -151,7 +151,7 @@ pub fn solve(
     let options = AnalyzeOptions { hold: Some(request.hold.to_string()), cross: request.cross, ..AnalyzeOptions::default() };
     let Some(result) = analyze_readings(&read.frames, &request.scramble, &options) else {
         bail!(
-            "no face of a cube could be read in {} ({} frames, the cube found in {})",
+            "No cube could be read in {}. Make sure the cube is large, well lit and sharp in the picture. ({} pictures looked at, a cube found in {})",
             request.video.display(),
             read.frames.len(),
             read.found

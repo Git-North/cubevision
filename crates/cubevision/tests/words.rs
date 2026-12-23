@@ -71,9 +71,11 @@ fn no_text_has_the_signs_of_a_machine() {
         words.chain([lesson.title.clone()])
     });
     let mut texts: Vec<String> = parts.chain(cube_teach::sets().iter().map(|set| set.about.clone())).collect();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for file in std::fs::read_dir(folder).unwrap() {
-        texts.extend(strings(&std::fs::read_to_string(file.unwrap().path()).unwrap()));
+    // What the camera, the videos and the models say when they fail is read in the window too. [Claude Opus 5.6, 2026-12-23]
+    for folder in ["src", "../cube-capture/src", "../cube-infer/src"] {
+        for file in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder)).unwrap() {
+            texts.extend(strings(&std::fs::read_to_string(file.unwrap().path()).unwrap()));
+        }
     }
     assert!(texts.len() > 1000, "only {} texts were found", texts.len());
     for text in &texts {

@@ -51,7 +51,7 @@ fn find(
     let absent = missing(names, &loads);
     let looked = dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(", ");
     bail!(
-        "GStreamer's libraries were not found ({} could not be loaded; looked on the PATH and in {looked}). Is it installed?",
+        "GStreamer's libraries weren't found. Install GStreamer and try again. ({} could not be loaded; looked on the PATH and in {looked})",
         absent.join(", ")
     )
 }
@@ -171,7 +171,7 @@ mod tests {
         // The text before "could not be loaded" lists what failed: b.dll alone, as a.dll loads
         let listed = error.split(" could not be loaded").next().unwrap();
         assert!(listed.ends_with("b.dll") && !listed.contains("a.dll"), "{error}");
-        assert!(error.contains("empty") && error.contains("Is it installed"), "{error}");
+        assert!(error.contains("empty") && error.contains("Install GStreamer"), "{error}");
         let none = find(&["a.dll"], &[], |_| false, |_| {}, |_| false).unwrap_err().to_string();
         assert!(none.contains("a.dll"), "{none}");
     }
