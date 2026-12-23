@@ -57,6 +57,8 @@ pub struct VideoReader {
     path: PathBuf,
     /// Where the reading started, seconds
     start: f64,
+    /// Why the decoder stopped, once it said so: the frames it made before are still handed over
+    failed: Option<String>,
     /// Whether there is nothing more to read: the end or a failure was reached, which stays so for later calls
     empty: bool,
     read: u64,
@@ -129,6 +131,7 @@ impl VideoReader {
             info,
             path: path.to_path_buf(),
             start,
+            failed: None,
             empty: false,
             read: 0,
             skip_before: None,
@@ -225,7 +228,6 @@ impl VideoReader {
     /// [Claude Sonnet 5.5, 2026-12-18]
     pub fn next_image(&mut self) -> Result<Option<Image>> {
         let bus = self.pipeline.0.bus().context("the pipeline has no bus")?;
-        let mut failure = None;
         let waiting = std::time::Instant::now();
         while !self.empty {
             if self.stop.as_ref().is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -235,7 +237,14 @@ impl VideoReader {
                 self.empty = true;
                 bail!("{} gave no frame for {} s: the decoder is stuck", self.path.display(), HUNG.as_secs());
             }
-            if let Some(sample) = self.sink.try_pull_sample(gst::ClockTime::from_mseconds(50)) {
+            // Whether the decoder is done is asked before the queue is looked at: asked after, a frame that came in between,
+            // with the end or a failure right behind it, was thrown away. [Claude Opus 5.6, 2026-12-23]
+            if self.failed.is_none() {
+                self.failed = media::bus_error(&bus);
+            }
+            let over = self.failed.is_some() || self.sink.is_eos();
+            let wait = if over { gst::ClockTime::ZERO } else { gst::ClockTime::from_mseconds(50) };
+            if let Some(sample) = self.sink.try_pull_sample(wait) {
                 if dropped(self.skip_before, media::stream_ms(&sample)) {
                     continue;
                 }
@@ -244,15 +253,14 @@ impl VideoReader {
                 self.read += 1;
                 return Ok(Some(Image { data, width, height, t }));
             }
-            failure = media::bus_error(&bus);
-            if failure.is_some() || self.sink.is_eos() {
+            if over {
                 break;
             }
         }
         // The end stays the end: a caller that asks again gets it at once, not after another wait
         self.empty = true;
         // Before the first frame an end is a failure; after it, a cut-off file ends as a whole one does
-        match (self.read, failure) {
+        match (self.read, self.failed.take()) {
             // A file cut off (or broken) after some frames still ends, as before; the reason is not lost
             (n, Some(why)) if n > 0 => {
                 eprintln!("note: {} ended early after {n} frames: {why}", self.path.display());

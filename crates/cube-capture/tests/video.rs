@@ -173,3 +173,24 @@ fn an_hevc_video_is_read() {
     assert!(reader.info().codec.contains("H.265"), "{}", reader.info().codec);
     assert_eq!(all(&path, &VideoOptions::default()).len(), 30);
 }
+
+/// Breaks if a busy computer loses frames: the last one of about one video in a hundred went missing, and with it maybe a
+/// solve's last move. Many reads at once are the load; each must give every frame, in its time.
+/// [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn many_videos_read_at_once_are_whole() {
+    let (mp4, mkv) = (test_video("busy.mp4", 160, 120, 30), scratch("busy.mkv"));
+    encode(&mkv, &Clip { mux: "matroskamux", ..Clip::new(160, 120, 30) });
+    std::thread::scope(|scope| {
+        for reader in 0..8 {
+            let path = if reader % 2 == 0 { &mp4 } else { &mkv };
+            scope.spawn(move || {
+                for time in 0..12 {
+                    let images = all(path, &VideoOptions::default());
+                    assert_eq!(images.len(), 30, "reader {reader}, time {time}");
+                    assert_eq!(images.last().unwrap().t, 967.0, "reader {reader}, time {time}");
+                }
+            });
+        }
+    });
+}

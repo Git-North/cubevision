@@ -31,7 +31,28 @@ pub fn init() -> Result<()> {
     // The libraries are looked for before every call until they are found (not cached): see `libs`
     crate::libs::ensure()?;
     static START: OnceLock<std::result::Result<(), String>> = OnceLock::new();
-    START.get_or_init(|| gst::init().map_err(|e| format!("GStreamer did not start: {e}. Is it installed?"))).clone().map_err(|e| anyhow!(e))
+    let start = || {
+        gst::init().map_err(|e| format!("GStreamer did not start: {e}. Is it installed?"))?;
+        software_first();
+        Ok(())
+    };
+    START.get_or_init(start).clone().map_err(|e| anyhow!(e))
+}
+
+/// The hardware decoders that lose frames (macOS's; no other system has them)
+const LOSING: [&str; 2] = ["vtdec_hw", "vtdec"];
+
+/// What: puts those decoders behind every other, so that they are only taken for a video nothing else can read. Why: on a
+/// busy Mac about one read in a hundred lacked the video's last frame, which may show a solve's last move, and some never
+/// ended; the software decoder lost none in 2,000, and was as fast (76 frames a second against 68 at 1080p, 25 against 19
+/// at 4K, H.265 on an M2 Max). GST_PLUGIN_FEATURE_RANK, GStreamer's own setting, still has the last word. [Claude Opus 5.6, 2026-12-23]
+fn software_first() {
+    if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some() {
+        return;
+    }
+    for decoder in LOSING.iter().filter_map(|name| gst::ElementFactory::find(name)) {
+        decoder.set_rank(gst::Rank::MARGINAL);
+    }
 }
 
 /// What: whether GStreamer starts and has the elements this crate needs; the error says which are missing.
@@ -175,6 +196,19 @@ mod tests {
     use super::*;
 
     /// Breaks if GStreamer cannot be started twice (the app and a test both ask) or says nothing when a part lacks.
+    /// Breaks if a decoder that loses frames is chosen before the ones that do not. Says nothing on a system without it.
+    /// [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_decoder_that_loses_frames_comes_last() {
+        init().unwrap();
+        let sound = ["avdec_h264", "avdec_h265"].map(|name| gst::ElementFactory::find(name).map(|decoder| decoder.rank()));
+        for losing in LOSING.iter().filter_map(|name| gst::ElementFactory::find(name)) {
+            for sound in sound.iter().flatten() {
+                assert!(losing.rank() < *sound, "{} comes first", losing.name());
+            }
+        }
+    }
+
     #[test]
     fn gstreamer_starts_and_has_what_is_needed() {
         init().unwrap();
