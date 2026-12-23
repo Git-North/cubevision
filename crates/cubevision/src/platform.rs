@@ -98,7 +98,8 @@ pub fn own_temporary(folder: &Path, name: &str) -> std::io::Result<std::fs::File
     dir.create(folder)?;
     let ours = |file: &str| file.starts_with(&format!("{name}-")) && file.ends_with(".tmp");
     for left in std::fs::read_dir(folder)?.flatten().filter(|file| file.file_name().to_str().is_some_and(ours)) {
-        // One that another cubevision still uses is not harmed: on Windows it cannot be deleted, elsewhere it has no name
+        // One that another cubevision still uses is not harmed: elsewhere than on Windows it has no name, and there it is
+        // opened below so that nobody else may touch it. [Claude Opus 5.6, 2026-12-23]
         let _ = std::fs::remove_file(left.path());
     }
     let path = folder.join(format!("{name}-{}.tmp", std::process::id()));
@@ -106,9 +107,13 @@ pub fn own_temporary(folder: &Path, name: &str) -> std::io::Result<std::fs::File
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    // FILE_FLAG_DELETE_ON_CLOSE
+    // Deleted as it is closed (FILE_FLAG_DELETE_ON_CLOSE), and shared with nobody: Rust lets others read and delete a file
+    // it holds open, unless told otherwise. [Claude Opus 5.6, 2026-12-23]
     #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0400_0000);
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0400_0000).share_mode(0);
+    }
     let file = options.open(&path)?;
     #[cfg(unix)]
     std::fs::remove_file(&path)?;
@@ -189,6 +194,9 @@ mod tests {
         let mut read = String::new();
         file.read_to_string(&mut read).unwrap();
         assert_eq!(read, "pictures");
+        // Nobody else can open it while it is used: it has no name, or (Windows) is not shared
+        let path = dir.join(format!("waiting-{}.tmp", std::process::id()));
+        assert!(std::fs::File::open(&path).is_err() && (cfg!(unix) || std::fs::remove_file(&path).is_err()));
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions()) & 0o777, 0o600);
         drop(file);

@@ -95,6 +95,8 @@ impl CameraConfig {
 
 /// `/stop` gives up when nothing was read for this long: the decoder alone may take a minute, with no frame left to count
 const STUCK: Duration = Duration::from_secs(120);
+/// The longest the finding of a solve's moves is waited for: minutes on a slow computer, for a long solve
+const FINDING: Duration = Duration::from_secs(900);
 /// How often the terminal is told how much is left to read
 const TOLD_EVERY: Duration = Duration::from_secs(2);
 
@@ -616,13 +618,16 @@ fn ask_until_read(to: &Sender<Msg>, make: impl FnOnce(Sender<Result<Value>>) -> 
     let (tx, rx) = channel();
     to.send(make(tx)).map_err(|_| anyhow::anyhow!("the reader stopped"))?;
     let (mut left, mut since) = (waiting.left(), Instant::now());
+    let asked = Instant::now();
     loop {
         match rx.recv_timeout(stuck.min(Duration::from_millis(500))) {
             Ok(answer) => return answer,
             Err(RecvTimeoutError::Disconnected) => bail!("the reader stopped"),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if waiting.left() != left {
+        // Finding the moves counts as going on too: it has no frames to count, and may take longer than an answer is waited
+        // for otherwise, so that arming the next solve failed meanwhile. Not for ever: it may be stuck itself. [Claude Opus 5.6, 2026-12-23]
+        if waiting.left() != left || (waiting.is_finding() && asked.elapsed() < FINDING) {
             (left, since) = (waiting.left(), Instant::now());
         }
         if since.elapsed() >= stuck {
@@ -1295,6 +1300,30 @@ mod tests {
         drop(inbox);
         let gone = ask(&to, Msg::Status, Duration::from_millis(20)).unwrap_err();
         assert!(format!("{gone}").contains("reader stopped"), "{gone}");
+    }
+
+    /// Breaks if a next solve cannot be armed while the moves of the last one are found, or a reader that is stuck is waited
+    /// for all the same. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn an_answer_is_waited_for_while_the_moves_are_found() {
+        let waiting = Waiting::new(LIMITS, None);
+        let (to, inbox) = channel::<Msg>();
+        let finder = waiting.clone();
+        waiting.finding(true);
+        let worker = std::thread::spawn(move || {
+            let Ok(Msg::Arm(_, reply)) = inbox.recv() else { panic!("armed") };
+            std::thread::sleep(Duration::from_millis(400));
+            finder.finding(false);
+            reply.send(Ok(json!({ "armed": true }))).unwrap();
+            // The next question is never answered
+            let _kept = inbox.recv();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        let short = Duration::from_millis(100);
+        assert_eq!(ask_until_read(&to, |r| Msg::Arm(SCRAMBLE.into(), r), &waiting, short).unwrap()["armed"], true);
+        let stuck = ask_until_read(&to, |r| Msg::Arm(SCRAMBLE.into(), r), &waiting, short).unwrap_err();
+        assert!(format!("{stuck}").contains("no answer"), "{stuck}");
+        worker.join().unwrap();
     }
 
     /// One HTTP exchange on the connection: the whole answer as text (the server closes after it)
