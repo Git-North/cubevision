@@ -4,7 +4,7 @@
 //! on every system; nothing is hidden from the compiler. [Claude Sonnet 5.5, 2026-12-18]
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// What: runs a program for its output without a console window of its own. Why: on Windows a program started
@@ -75,6 +75,46 @@ pub fn data_dir(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<Path
     }
 }
 
+/// What: the folder `os` keeps what a user's programs can make again, from the environment as `data_dir`. Why apart from
+/// it: backups and cleaners tell the two apart. [Claude Opus 5.6, 2026-12-23]
+pub fn cache_dir(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let folder = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    match os {
+        "windows" => folder("LOCALAPPDATA"),
+        "macos" => folder("HOME").map(|home| home.join("Library").join("Caches")),
+        _ => folder("XDG_CACHE_HOME").filter(|dir| dir.has_root()).or_else(|| folder("HOME").map(|home| home.join(".cache"))),
+    }
+}
+
+/// What: a file of the program's own in `folder` that only this user can read, and that the system deletes once the
+/// program is done with it, even when it crashes. Why the system: a program that is killed cleans up nothing, and the
+/// file holds pictures of the room. On Unix its name is taken away at once; Windows deletes it as it is closed. What a
+/// power cut left there is cleared first. [Claude Opus 5.6, 2026-12-23]
+pub fn own_temporary(folder: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    let mut dir = std::fs::DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(folder)?;
+    let ours = |file: &str| file.starts_with(&format!("{name}-")) && file.ends_with(".tmp");
+    for left in std::fs::read_dir(folder)?.flatten().filter(|file| file.file_name().to_str().is_some_and(ours)) {
+        // One that another cubevision still uses is not harmed: on Windows it cannot be deleted, elsewhere it has no name
+        let _ = std::fs::remove_file(left.path());
+    }
+    let path = folder.join(format!("{name}-{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // FILE_FLAG_DELETE_ON_CLOSE
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0400_0000);
+    let file = options.open(&path)?;
+    #[cfg(unix)]
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
 /// The package winget installs GStreamer from (Windows only)
 pub const WINGET_ID: &str = "gstreamerproject.gstreamer";
 
@@ -131,6 +171,45 @@ mod tests {
         // The command is told where there is one, and names what it installs
         assert_eq!(runtime_command().is_some(), cfg!(target_os = "macos"));
         assert!(runtime_command().is_none_or(|command| command.contains("onnxruntime")));
+    }
+
+    /// Breaks if the file others must not read can be read, outlives its use, or what a crash left stays for ever.
+    /// [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_temporary_file_is_the_users_own_and_goes_by_itself() {
+        use std::io::{Read, Seek, Write};
+        let dir = std::env::temp_dir().join(format!("cubevision-own-{}", std::process::id())).join("deep");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, _) in [("waiting-1.tmp", "left by a crash"), ("notes.txt", "not ours")] {
+            std::fs::write(dir.join(file), b"old").unwrap();
+        }
+        let mut file = own_temporary(&dir, "waiting").unwrap();
+        file.write_all(b"pictures").unwrap();
+        file.rewind().unwrap();
+        let mut read = String::new();
+        file.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "pictures");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions()) & 0o777, 0o600);
+        drop(file);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(names, ["notes.txt"]);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// Breaks if a system's cache folder is not its own. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn each_system_has_its_cache_folder() {
+        let vars = |name: &str| match name {
+            "HOME" => Some("/home/u".into()),
+            "LOCALAPPDATA" => Some("/local".into()),
+            "XDG_CACHE_HOME" => Some("relative".into()),
+            _ => None,
+        };
+        assert_eq!(cache_dir("windows", vars), Some("/local".into()));
+        assert_eq!(cache_dir("macos", vars), Some(PathBuf::from("/home/u").join("Library").join("Caches")));
+        assert_eq!(cache_dir("linux", vars), Some(PathBuf::from("/home/u").join(".cache")));
+        assert_eq!(cache_dir("linux", |_| None), None);
     }
 
     /// Breaks if letting go of the console panics where there is none (the tests have none on CI, or share a

@@ -19,4 +19,5 @@ pub mod settings;
 pub mod solve;
 pub mod theme;
 pub mod tools;
+pub mod waiting;
 pub mod window;
