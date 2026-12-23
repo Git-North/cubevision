@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use eframe::egui;
 
 /// A picture of the window saved once it has run for some seconds, then the window closed: to check what it
@@ -53,6 +53,9 @@ fn save(file: &std::path::Path, image: &egui::ColorImage) -> Result<()> {
 
 /// Opens the window and runs the app until it is closed
 pub fn run(title: &str, size: [f32; 2], app: impl FnOnce(&eframe::CreationContext) -> Box<dyn eframe::App> + 'static) -> Result<()> {
+    if let Some(why) = crate::platform::window_problem() {
+        bail!("the window cannot be opened: {why}");
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0, 600.0]).with_title(title),
         ..Default::default()
@@ -72,7 +75,18 @@ pub fn run(title: &str, size: [f32; 2], app: impl FnOnce(&eframe::CreationContex
             Ok(app(cc))
         }),
     )
-    .map_err(|e| anyhow!("the window could not be opened: {e}"))
+    .map_err(told)
+}
+
+/// What is said when the window did not open. Why the graphics have words of their own: what wgpu says of a computer without
+/// a driver ("any enabled backend: {}") helps nobody. [Claude Opus 5.6, 2026-12-23]
+fn told(error: eframe::Error) -> anyhow::Error {
+    match error {
+        eframe::Error::Wgpu(why) => {
+            anyhow!("the window could not be opened: no graphics driver can draw it. {} ({why})", crate::platform::graphics_advice())
+        }
+        other => anyhow!("the window could not be opened: {other}"),
+    }
 }
 
 /// What a screen asks for once it has drawn itself
@@ -89,4 +103,16 @@ pub trait Screen {
     fn show(&mut self, ctx: &egui::Context) -> Next;
     /// The screen is left: what it started (a camera, a thread) is let go
     fn leave(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if a computer without a graphics driver is told only what wgpu calls it. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn no_graphics_driver_is_explained() {
+        let said = told(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)).to_string();
+        assert!(said.contains("no graphics driver") && said.contains(crate::platform::graphics_advice()), "{said}");
+    }
 }

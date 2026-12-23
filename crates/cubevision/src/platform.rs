@@ -56,6 +56,79 @@ pub fn gstreamer_command() -> &'static str {
     }
 }
 
+/// The libraries a window opens by name on Linux, on Wayland and on X11, and Debian's package of each. Nothing links them,
+/// so a system can lack one and only find out as the window starts. From winit's source, each tried by taking it away in a
+/// container. [Claude Opus 5.6, 2026-12-23]
+const WAYLAND: [(&str, &str); 2] = [("libwayland-client.so.0", "libwayland-client0"), ("libxkbcommon.so.0", "libxkbcommon0")];
+const X11: [(&str, &str); 6] = [
+    ("libX11.so.6", "libx11-6"),
+    ("libX11-xcb.so.1", "libx11-xcb1"),
+    ("libXcursor.so.1", "libxcursor1"),
+    ("libXi.so.6", "libxi6"),
+    ("libxkbcommon.so.0", "libxkbcommon0"),
+    ("libxkbcommon-x11.so.0", "libxkbcommon-x11-0"),
+];
+
+/// What: why this system cannot open a window, or None when nothing is known to be missing (always, on Windows and macOS).
+/// Why before the window is tried: without one of these libraries winit panics, and without the others it names a line of
+/// its own source. [Claude Opus 5.6, 2026-12-23]
+pub fn window_problem() -> Option<String> {
+    if cfg!(any(windows, target_os = "macos")) {
+        return None;
+    }
+    window_lacks(|name| std::env::var_os(name), opens)
+}
+
+/// What: the same, told the environment and which libraries open. Wayland first, and empty variables as none: so chooses
+/// winit. Why both are given: it is then tried on any system. [Claude Opus 5.6, 2026-12-23]
+fn window_lacks(var: impl Fn(&str) -> Option<OsString>, opens: impl Fn(&str) -> bool) -> Option<String> {
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+    let needed: &[(&str, &str)] = if set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET") {
+        &WAYLAND
+    } else if set("DISPLAY") {
+        &X11
+    } else {
+        return Some(
+            "there is no desktop to open it on (WAYLAND_DISPLAY and DISPLAY are not set). \
+             `cubevision --help` names the commands that need no window"
+                .to_owned(),
+        );
+    };
+    let missing: Vec<_> = needed.iter().filter(|(library, _)| !opens(library)).collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let (libraries, packages): (Vec<_>, Vec<_>) = missing.into_iter().copied().unzip();
+    Some(format!("it needs {}. To install: sudo apt install {}", libraries.join(", "), packages.join(" ")))
+}
+
+/// Whether the system finds this library. It stays open: the window opens it right after. [Claude Opus 5.6, 2026-12-23]
+#[cfg(all(unix, not(target_os = "macos")))]
+fn opens(library: &str) -> bool {
+    unsafe extern "C" {
+        fn dlopen(name: *const std::ffi::c_char, how: std::ffi::c_int) -> *mut std::ffi::c_void;
+    }
+    const RTLD_LAZY: std::ffi::c_int = 1;
+    // SAFETY: the name ends with a zero, and the libraries asked for only set themselves up when opened
+    std::ffi::CString::new(library).is_ok_and(|name| unsafe { !dlopen(name.as_ptr(), RTLD_LAZY).is_null() })
+}
+
+/// Windows and macOS open nothing by name for a window. [Claude Opus 5.6, 2026-12-23]
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn opens(_library: &str) -> bool {
+    true
+}
+
+/// What to do when no graphics driver can draw the window. Mesa's also draw without a graphics card, on the processor.
+/// [Claude Opus 5.6, 2026-12-23]
+pub fn graphics_advice() -> &'static str {
+    if cfg!(any(windows, target_os = "macos")) {
+        "Installing the graphics card's current driver may help"
+    } else {
+        "To install Mesa's drivers, which also draw without a graphics card: sudo apt install mesa-vulkan-drivers libegl1 libgl1-mesa-dri"
+    }
+}
+
 /// What to type to install ONNX Runtime oneself; None where no package manager is known to have one the program can
 /// use. Why only Homebrew's: the released Windows zip carries its own, and Linux distributions' are often older than
 /// the one the program asks for (the README tells how to name one). [Claude Opus 5.6, 2026-12-22]
@@ -131,6 +204,32 @@ mod tests {
         // The command is told where there is one, and names what it installs
         assert_eq!(runtime_command().is_some(), cfg!(target_os = "macos"));
         assert!(runtime_command().is_none_or(|command| command.contains("onnxruntime")));
+    }
+
+    /// Breaks if a system that cannot open a window is not told why and what to install, or one that can is told anything: a
+    /// missing library ended in a panic. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn what_a_window_lacks_is_named() {
+        let on = |set: &'static [&'static str]| move |name: &str| set.contains(&name).then(|| OsString::from(":0"));
+        let all = |_: &str| true;
+        assert_eq!(window_lacks(on(&["DISPLAY"]), all), None);
+        assert_eq!(window_lacks(on(&["WAYLAND_DISPLAY"]), all), None);
+        for nothing in [window_lacks(|_| None, all), window_lacks(|_| Some("".into()), all)] {
+            assert!(nothing.is_some_and(|why| why.contains("no desktop") && why.contains("--help")));
+        }
+        let without = |lacking: &'static str| move |name: &str| name != lacking;
+        let said = window_lacks(on(&["DISPLAY"]), without("libxkbcommon-x11.so.0")).unwrap();
+        assert_eq!(said, "it needs libxkbcommon-x11.so.0. To install: sudo apt install libxkbcommon-x11-0");
+        // Each desktop is asked for its own only, and Wayland's is the one taken where both are there
+        assert_eq!(window_lacks(on(&["WAYLAND_DISPLAY", "DISPLAY"]), without("libxkbcommon-x11.so.0")), None);
+        assert!(window_lacks(on(&["WAYLAND_SOCKET"]), without("libwayland-client.so.0")).is_some());
+        let none = window_lacks(on(&["DISPLAY"]), |_| false).unwrap();
+        assert!(X11.iter().all(|(library, package)| none.contains(library) && none.contains(package)), "{none}");
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(window_problem(), None);
+        }
+        assert!(!opens("libcubevision-is-not-a-library.so.9") || cfg!(any(windows, target_os = "macos")));
+        assert!(graphics_advice().contains("driver"));
     }
 
     /// Breaks if letting go of the console panics where there is none (the tests have none on CI, or share a

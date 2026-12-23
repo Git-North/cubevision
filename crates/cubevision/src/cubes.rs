@@ -138,7 +138,10 @@ pub fn show(ui: &mut egui::Ui, cube: &mut CubeView, room: egui::Vec2, second: Se
     // Room for the words under them
     let side = side(room - egui::vec2(0.0, if two { 18.0 } else { 0.0 }), two, gap);
     let wide = if two { side * 2.0 + gap } else { side };
-    ui.horizontal(|ui| {
+    // Its height is told, so that a video beside it stands level with it: a plain row starts from the middle of the video and
+    // hung below it, onto the moves. [Claude Opus 5.6, 2026-12-23]
+    let taken = egui::vec2(ui.available_width().min(room.x), if two { side + 18.0 } else { side });
+    ui.allocate_ui_with_layout(taken, egui::Layout::left_to_right(egui::Align::Min), |ui| {
         ui.add_space(((ui.available_width().min(room.x) - wide) / 2.0).max(0.0));
         if !two {
             cube.show(ui, side);

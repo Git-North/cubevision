@@ -332,6 +332,8 @@ how to run them by hand. The rest of this section builds from source.
   libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
   gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav`. Windows: `winget install
   gstreamerproject.gstreamer` (the runtime; building needs the official installer's development files).
+- On Linux, what a window needs, which every desktop has: X11 or Wayland, `libxkbcommon` (with `libxkbcommon-x11` on
+  X11) and a Vulkan or OpenGL driver. Mesa's software driver will do; what is missing is named at the start.
 - For CUDA, an NVIDIA driver recent enough for CUDA 13. On WSL2 the Windows driver is enough.
 - The models (see [Models](#models)).
 

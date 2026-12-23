@@ -532,7 +532,8 @@ impl Screen for ReplayScreen {
             ui.add_space(4.0);
             let mut go = None;
             let room = ui.available_size();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            // However little room is left, no more than that: egui's least height ran over the keys. [Claude Opus 5.6, 2026-12-23]
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     for (i, moves) in self.replay.written.iter().enumerate() {
@@ -602,5 +603,45 @@ mod tests {
             screen.play.speed
         };
         assert_eq!([egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowDown].map(&mut press), [2.0, 1.0, 0.5]);
+    }
+
+    /// Breaks if, beside a tall video, the cubes hang lower than it or the moves run over the names of the keys, as they did
+    /// in the smallest window; or if the moves do so in a window made smaller still. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_tall_video_leaves_room_for_the_moves() {
+        fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect().intersect(clip))),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, clip, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for (size, second) in [
+            (egui::vec2(900.0, 600.0), cubes::Second::Behind),
+            (egui::vec2(1240.0, 780.0), cubes::Second::Behind),
+            (egui::vec2(900.0, 420.0), cubes::Second::None),
+        ] {
+            let mut screen = ReplayScreen::new(crate::example::shown(), Arc::new(cubes::Look::new(true, second)), &ctx);
+            let picture = egui::ColorImage::filled([108, 192], egui::Color32::GRAY);
+            screen.picture = Some(ctx.load_texture("a tall video", picture, Default::default()));
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                let shapes = ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes;
+                out.clear();
+                shapes.iter().for_each(|clipped| texts(&clipped.shape, clipped.clip_rect, &mut out));
+            }
+            let at = |name: &str| out.iter().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {out:?}")).1;
+            let keys = at("Space").top();
+            // The first moves of the example, left of the facts
+            for (text, seen) in out.iter().filter(|(text, seen)| ["z2", "D2", "L", "R2"].contains(&text.as_str()) && seen.is_positive()) {
+                assert!(seen.bottom() <= keys, "{size}: {text} at {seen:?} is over the keys at {keys}");
+            }
+            if second == cubes::Second::Behind {
+                assert!(at("Front").bottom() < size.y * 0.55, "{size}: the cubes hang low, {:?}", at("Front"));
+            }
+        }
     }
 }

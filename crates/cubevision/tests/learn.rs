@@ -12,6 +12,8 @@ struct Rig<S> {
     screen: S,
     time: f64,
     drawn: Vec<(String, egui::Rect, egui::Rect)>,
+    /// A place of the window nothing was painted on
+    bare: Option<egui::Pos2>,
 }
 
 fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
@@ -22,11 +24,20 @@ fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rec
     }
 }
 
+/// Where something that cannot be seen through is painted
+fn painted(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<egui::Rect>) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.fill.is_opaque() => out.push(rect.rect.intersect(clip)),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| painted(shape, clip, out)),
+        _ => {}
+    }
+}
+
 impl<S: Screen> Rig<S> {
     fn new(screen: S) -> Self {
         let ctx = egui::Context::default();
         cubevision::theme::install(&ctx);
-        let mut rig = Rig { ctx, screen, time: 0.0, drawn: Vec::new() };
+        let mut rig = Rig { ctx, screen, time: 0.0, drawn: Vec::new(), bare: None };
         rig.frame(Vec::new());
         rig.frame(Vec::new());
         rig
@@ -40,6 +51,10 @@ impl<S: Screen> Rig<S> {
         let shapes = self.ctx.run(input, |ctx| next = self.screen.show(ctx)).shapes;
         self.drawn.clear();
         shapes.iter().for_each(|clipped| texts(&clipped.shape, clipped.clip_rect, &mut self.drawn));
+        let mut covers = Vec::new();
+        shapes.iter().for_each(|clipped| painted(&clipped.shape, clipped.clip_rect, &mut covers));
+        let places = (0..150 * 100).map(|i| egui::pos2((i % 150) as f32 * 6.0 + 3.0, (i / 150) as f32 * 6.0 + 3.0));
+        self.bare = places.into_iter().find(|&at| !covers.iter().any(|cover| cover.contains(at)));
         next
     }
 
@@ -238,4 +253,30 @@ fn cases_are_drawn_yellow_up_with_what_matters_in_colour() {
     assert_eq!([grey("oll"), grey("pll"), grey("f2l"), grey("coll")], [12, 0, 21, 4]);
     // Roux: the top's edges and centre, and what the middle slice carries
     assert_eq!(grey("cmll"), 8 + 1 + 7);
+}
+
+/// Breaks if a part of the smallest window is left unpainted: a heading too wide for the list pushed the page aside, and a
+/// strip of what is behind the window showed between them. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn nothing_shows_through_the_window() {
+    let mut lessons = Rig::new(LearnScreen::new(None));
+    assert_eq!(lessons.bare, None);
+    // The list to its end, where its last part opens
+    let last = "About the algorithms";
+    let to_the_end = |rig: &mut Rig<LearnScreen>| {
+        for _ in 0..40 {
+            let delta = egui::vec2(0.0, -400.0);
+            let scroll = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: Default::default() };
+            rig.frame(vec![egui::Event::PointerMoved(egui::pos2(100.0, 300.0)), scroll]);
+        }
+    };
+    to_the_end(&mut lessons);
+    lessons.click(last);
+    to_the_end(&mut lessons);
+    assert!(lessons.says("MIT"), "{:?}", lessons.all());
+    assert_eq!(lessons.bare, None);
+    let mut set = LearnScreen::at("pll", None);
+    set.open_case(4);
+    assert_eq!(Rig::new(set).bare, None);
+    assert_eq!(Rig::new(MapScreen::default()).bare, None);
 }

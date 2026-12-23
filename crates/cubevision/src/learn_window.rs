@@ -339,9 +339,10 @@ impl LearnScreen {
                     go = Some(Place::Set(i));
                 }
             }
-            // The licence of the algorithms asks to go wherever they do. [Claude Opus 5.6, 2026-12-23]
+            // The licence of the algorithms asks to go wherever they do. A short heading: this kind is not cut to the list's
+            // width, and one too wide pushed the page aside and left a bare strip. [Claude Opus 5.6, 2026-12-23]
             ui.add_space(12.0);
-            egui::CollapsingHeader::new(theme::faint("Where the algorithms come from")).show(ui, |ui| {
+            egui::CollapsingHeader::new(theme::faint("About the algorithms")).show(ui, |ui| {
                 ui.add(egui::Label::new(theme::faint(cube_teach::NOTICE)).wrap());
             });
         });
