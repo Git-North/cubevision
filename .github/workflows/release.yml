@@ -101,6 +101,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           Copy-Item target\release\cubevision.exe dist\
           Copy-Item LICENSE dist\
+          # What the program holds of others: the algorithms (MIT) and the typeface (OFL) ask for their notices beside it. [Claude Opus 5.6, 2026-12-23]
+          Copy-Item crates\cube-teach\data\LICENSE-algsets.txt, crates\cubevision\assets\fonts\OFL.txt dist\licenses
           .\dist\cubevision.exe --version
           if ($LASTEXITCODE -ne 0) { throw "the program does not start" }
           Compress-Archive -Path dist\* -DestinationPath cubevision-windows-x64.zip
