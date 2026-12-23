@@ -52,9 +52,19 @@ fn signs(text: &str) -> Vec<String> {
 
 /// The strings of a source file, without its comments and its tests
 fn strings(source: &str) -> Vec<String> {
+    // Line endings made the same first: Git gives a Windows computer others, and the tests were then read too. [Claude Opus 5.6, 2026-12-23]
+    let source = source.replace("\r\n", "\n");
     let source = source.split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
     let lines = source.lines().filter(|line| !line.trim_start().starts_with("//"));
     lines.flat_map(|line| line.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>()).collect()
+}
+
+/// Breaks if a file with Windows' line endings is read otherwise than the same one without. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn line_endings_make_no_difference() {
+    let source = "// \"no\"\nlet a = \"yes\";\n\n#[cfg(test)]\nmod tests {\n    let b = \"no\";\n}\n";
+    assert_eq!(strings(source), ["yes"]);
+    assert_eq!(strings(&source.replace('\n', "\r\n")), ["yes"]);
 }
 
 /// Breaks if a lesson, a chapter, a set or a string of the program has one of the signs.
