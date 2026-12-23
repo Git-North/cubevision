@@ -195,7 +195,6 @@ pub(crate) fn stream_ms(sample: &gst::Sample) -> Option<f64> {
 mod tests {
     use super::*;
 
-    /// Breaks if GStreamer cannot be started twice (the app and a test both ask) or says nothing when a part lacks.
     /// Breaks if a decoder that loses frames is chosen before the ones that do not. Says nothing on a system without it.
     /// [Claude Opus 5.6, 2026-12-23]
     #[test]
@@ -209,6 +208,7 @@ mod tests {
         }
     }
 
+    /// Breaks if GStreamer cannot be started twice (the app and a test both ask) or says nothing when a part lacks.
     #[test]
     fn gstreamer_starts_and_has_what_is_needed() {
         init().unwrap();
