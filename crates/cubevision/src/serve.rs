@@ -162,7 +162,7 @@ enum Pumped {
 /// fails, nobody listens, or `stop` is set. Why a closure: the camera and a video played in its place are two
 /// sources of the same kind, and a test can drive it with frames made up. Why some are held back here: while the frames of
 /// one solve are still being read, those after it belong to none, and only the last second of them may matter, to a solve
-/// that starts next. @SIG
+/// that starts next. [Claude Opus 5.6, 2026-12-23]
 fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Latest, stop: &AtomicBool, waiting: &Waiting) -> Pumped {
     let mut held: VecDeque<(Instant, Image)> = VecDeque::new();
     while !stop.load(Ordering::Relaxed) {
@@ -1082,7 +1082,7 @@ mod tests {
 
     /// Breaks if a reader slower than the camera loses frames of a solve, `/status` does not say at once that it is still
     /// reading, a next solve cannot be armed meanwhile, a full disk is not told, or a cancelled solve is read on.
-    /// One test for all: the camera's count is shared. @SIG
+    /// One test for all: the camera's count is shared. [Claude Opus 5.6, 2026-12-23]
     #[test]
     fn a_slow_computer_reads_every_frame_later() {
         let (addr, waiting, folder) = slow_server("whole", 5000);
