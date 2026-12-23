@@ -12,6 +12,7 @@ cube-core = { path = "../cube-core" }
 cube-decode = { path = "../cube-decode" }
 cube-infer = { path = "../cube-infer" }
 cube-capture = { path = "../cube-capture" }
+cube-teach = { path = "../cube-teach" }
 anyhow = "1"
 cube-view = { path = "../cube-view" }
 eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }

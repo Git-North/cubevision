@@ -224,6 +224,12 @@ pub fn length(alg: &str) -> usize {
     parse_alg(alg).moves.iter().filter(|m| !matches!(m.family, Family::X | Family::Y | Family::Z)).count()
 }
 
+/// What: how many turns of a face an algorithm is worth: a middle layer's turn is two, of the faces on its two sides. Why:
+/// a filmed solve is counted this way, as the camera sees the faces turn against the centres.
+pub fn face_turns(alg: &str) -> usize {
+    length(alg) + parse_alg(alg).moves.iter().filter(|m| matches!(m.family, Family::M | Family::E | Family::S)).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +273,7 @@ mod tests {
         assert_eq!(tidy("y U R U'"), Some("y U R".into()));
         assert_eq!(tidy("R U' U' R2 R2 L"), Some("R U2 L".into()));
         assert_eq!((length("x R U2 R' x'"), length("M2 U M2")), (3, 3));
+        assert_eq!((face_turns("x R U2 R' x'"), face_turns("M2 U M2"), face_turns("r U r'")), (3, 5, 3));
     }
 
     /// Breaks if a line of the file that says nothing known is passed over in silence. [Claude Opus 5.6, 2026-12-23]

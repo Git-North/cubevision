@@ -12,6 +12,15 @@ pub const FACE_NORMALS: [[f32; 3]; 6] =
 /// The colours of the faces U R F D L B, the WCA's: white, red, green, yellow, orange, blue
 pub const COLOURS: [[u8; 3]; 6] = [[245, 245, 245], [200, 36, 44], [0, 158, 84], [255, 214, 0], [255, 122, 0], [0, 84, 190]];
 
+/// The colour number of a sticker that does not matter, and how it is drawn. [Claude Opus 5.6, 2026-12-23]
+pub const ANY: u8 = 6;
+const GREY: [u8; 3] = [74, 77, 84];
+
+/// How a sticker's colour number is drawn
+pub fn colour(number: u8) -> [u8; 3] {
+    COLOURS.get(number as usize).copied().unwrap_or(GREY)
+}
+
 /// A sticker's place: its centre and the way it faces
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sticker {
@@ -133,7 +142,7 @@ pub fn quads(colours: &[u8; 54], turning: Option<(usize, f32)>, view: &Mat3) -> 
         };
         if let Some(cell) = seen(&s.centre, &s.normal, 0.5, [0, 0, 0], placed) {
             out.push(cell);
-            out.extend(seen(&s.centre, &s.normal, STICKER, COLOURS[colour.min(5) as usize], placed));
+            out.extend(seen(&s.centre, &s.normal, STICKER, self::colour(colour), placed));
         }
     }
     if let Some((face, placed)) = &turned {

@@ -18,7 +18,9 @@ use eframe::egui;
 
 use crate::cubes::Look;
 use crate::label_window::{self, LabelOptions};
+use crate::learn_window::{LEARN, LearnScreen};
 use crate::live::{LiveOptions, LiveScreen, Source};
+use crate::map_window::{MAP, MapScreen};
 use crate::replay_window::{ReplayScreen, Shown};
 use crate::settings::{self, Engine, Settings};
 use crate::solve::{Progress, Request, Solve, solve};
@@ -447,6 +449,27 @@ impl Home {
                     ctx,
                 )));
             }
+        });
+
+        // Needs nothing either, neither models nor a camera. [Claude Opus 5.6, 2026-12-23]
+        theme::card(ui, Some(LEARN), |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title("Learn"));
+            ui.add(
+                egui::Label::new(theme::muted(
+                    "Lessons from the first solve on, every popular algorithm, and the cube explained as a map.",
+                ))
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                if theme::primary(ui, true, "Lessons and algorithms", LEARN).clicked() {
+                    // Nothing is kept where the settings are not (a test)
+                    next = Some(Box::new(LearnScreen::new(self.file.as_ref().and_then(|_| crate::progress::Progress::file()))));
+                }
+                if theme::primary(ui, true, "The cube's map", MAP).clicked() {
+                    next = Some(Box::new(MapScreen::default()));
+                }
+            });
         });
 
         theme::card(ui, Some(theme::LABEL), |ui| {

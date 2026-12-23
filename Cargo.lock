@@ -850,6 +850,7 @@ dependencies = [
  "cube-core",
  "cube-decode",
  "cube-infer",
+ "cube-teach",
  "cube-view",
  "eframe",
  "gstreamer",

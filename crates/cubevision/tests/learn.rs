@@ -1,0 +1,166 @@
+//! The learning and the map screens, drawn without a window: every page of each, at the smallest size, and a round of
+//! practice by its keys. [Claude Opus 5.6, 2026-12-23]
+
+use cubevision::learn_window::{LearnScreen, drawn, yellow_up};
+use cubevision::map_window::MapScreen;
+use cubevision::progress::Progress;
+use cubevision::window::{Next, Screen};
+use eframe::egui;
+
+struct Rig<S> {
+    ctx: egui::Context,
+    screen: S,
+    time: f64,
+    drawn: Vec<(String, egui::Rect, egui::Rect)>,
+}
+
+fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+    match shape {
+        egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect(), clip)),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, clip, out)),
+        _ => {}
+    }
+}
+
+impl<S: Screen> Rig<S> {
+    fn new(screen: S) -> Self {
+        let ctx = egui::Context::default();
+        cubevision::theme::install(&ctx);
+        let mut rig = Rig { ctx, screen, time: 0.0, drawn: Vec::new() };
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        rig
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> Next {
+        self.time += 0.1;
+        let size = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(size), time: Some(self.time), events, ..Default::default() };
+        let mut next = Next::Stay;
+        let shapes = self.ctx.run(input, |ctx| next = self.screen.show(ctx)).shapes;
+        self.drawn.clear();
+        shapes.iter().for_each(|clipped| texts(&clipped.shape, clipped.clip_rect, &mut self.drawn));
+        next
+    }
+
+    fn key(&mut self, key: egui::Key) -> Next {
+        let press = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let next = self.frame(vec![press(true), press(false)]);
+        self.frame(Vec::new());
+        next
+    }
+
+    fn says(&self, words: &str) -> bool {
+        self.drawn.iter().any(|(text, _, _)| text.contains(words))
+    }
+
+    /// A click on the first text that is exactly this
+    fn click(&mut self, words: &str) {
+        let at = self.drawn.iter().find(|(text, at, clip)| text == words && clip.contains(at.center()));
+        let pos = at.unwrap_or_else(|| panic!("{words} is not shown: {:?}", self.all())).1.center();
+        let button =
+            |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        self.frame(vec![button(false)]);
+        self.frame(Vec::new());
+    }
+
+    fn all(&self) -> Vec<&str> {
+        self.drawn.iter().map(|(text, _, _)| text.as_str()).collect()
+    }
+
+    /// No text past the edge of the smallest window
+    fn fits(&self, page: &str) {
+        for (words, at, _) in self.drawn.iter().filter(|(words, _, _)| !words.is_empty()) {
+            assert!(at.right() <= 900.5 && at.left() >= -0.5, "{page}: {words:?} is past the edge: {at:?}");
+        }
+    }
+}
+
+/// Breaks if a lesson or a set cannot be opened, says nothing, or does not fit the smallest window.
+#[test]
+fn every_lesson_and_set_opens_and_fits() {
+    let mut rig = Rig::new(LearnScreen::new(None));
+    for lesson in cube_teach::lessons().iter().take(8) {
+        rig.click(&lesson.title);
+        assert_eq!(rig.drawn.iter().filter(|(text, _, _)| *text == lesson.title).count(), 2, "{}: its title over it", lesson.id);
+        rig.fits(&lesson.id);
+    }
+    // The sets lie further down the list: opened from a lesson that leads to them
+    for (set, link) in [("pll", "See the 21 cases of PLL"), ("oll", "See the 57 cases of OLL")] {
+        let rig = Rig::new(LearnScreen::at(set, None));
+        assert!(rig.says("Practise") && rig.says("Choose a case"), "{link}: {:?}", rig.all());
+        rig.fits(set);
+    }
+    for set in cube_teach::sets() {
+        let mut rig = Rig::new(LearnScreen::at(&set.id, None));
+        rig.screen.open_case(0);
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        assert!(rig.says(&set.cases[0].name) && rig.says("Learning") && rig.says("Copy"), "{}: {:?}", set.id, rig.all());
+        rig.fits(&set.id);
+    }
+}
+
+/// Breaks if practice does not time a case, does not keep the time, or leaves the screen on Escape instead of the practice.
+#[test]
+fn a_round_of_practice_is_timed_and_kept() {
+    let file = std::env::temp_dir().join(format!("cubevision-practice-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let mut rig = Rig::new(LearnScreen::at("pll", Some(file.clone())));
+    rig.click("Practise");
+    assert!(rig.says("From a solved cube") && rig.says("Start the clock (Space)"), "{:?}", rig.all());
+    rig.key(egui::Key::Space);
+    assert!(rig.says("Solved: stop (Space)"));
+    for _ in 0..5 {
+        rig.frame(Vec::new());
+    }
+    rig.key(egui::Key::Space);
+    assert!(rig.says("I know it (K)") && rig.says("Next (Space)"), "{:?}", rig.all());
+    let pll = cube_teach::set("pll").unwrap();
+    let timed = |progress: &Progress| pll.cases.iter().filter(|case| !progress.of(pll, case).times.is_empty()).count();
+    assert_eq!(timed(&Progress::load(&file)), 1);
+    rig.key(egui::Key::K);
+    assert!(rig.says("Start the clock (Space)"), "the next one");
+    assert_eq!(Progress::load(&file).known(pll), 1);
+    assert_eq!(rig.key(egui::Key::Escape), Next::Stay);
+    assert!(rig.says("Choose a case"));
+    assert_eq!(rig.key(egui::Key::Escape), Next::Home);
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// Breaks if a chapter of the map does not open or fit, a map cannot be drawn from steps typed in, or a wrong step is not
+/// told.
+#[test]
+fn every_chapter_opens_and_any_map_can_be_drawn() {
+    let mut rig = Rig::new(MapScreen::default());
+    for chapter in cube_teach::chapters() {
+        rig.click(&chapter.title);
+        assert!(rig.says(&chapter.title), "{}", chapter.id);
+        rig.fits(&chapter.id);
+    }
+    rig.click("Draw your own map");
+    assert!(rig.says("It comes back after 6 times.") && rig.says("6 points"), "{:?}", rig.all());
+    rig.click("R2, F2");
+    assert!(rig.says("12 points"), "{:?}", rig.all());
+    rig.fits("own");
+    rig.screen.draw("R, banana");
+    rig.frame(Vec::new());
+    assert!(rig.says("banana"), "{:?}", rig.all());
+    assert_eq!(rig.key(egui::Key::Escape), Next::Home);
+}
+
+/// Breaks if the cases are shown with the wrong side up or the wrong stickers grey.
+#[test]
+fn cases_are_drawn_yellow_up_with_what_matters_in_colour() {
+    let solved = yellow_up(&cube_core::Cube::solved());
+    assert_eq!((solved.colors()[4], solved.colors()[22], solved.colors()[31]), (3, 2, 0), "yellow up, green in front, white down");
+    let grey = |set: &str| {
+        let set = cube_teach::set(set).unwrap();
+        drawn(set, &set.cases[0].cube()).iter().filter(|&&colour| colour == cube_view::ANY).count()
+    };
+    // Of the last layer's 21 stickers: OLL looks at the 9 yellow ones, PLL at all; F2L at none of them
+    assert_eq!([grey("oll"), grey("pll"), grey("f2l"), grey("coll")], [12, 0, 21, 4]);
+    // Roux: the top's edges and centre, and what the middle slice carries
+    assert_eq!(grey("cmll"), 8 + 1 + 7);
+}

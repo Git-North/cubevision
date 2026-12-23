@@ -65,7 +65,7 @@ const WANTED: [(&str, &str, &str); 12] = [
     ),
     (
         "eoll",
-        "eoll | OLL in two steps: edges | beginner | edges-up | - | First step of the two-step way: makes the cross on top. Three cases only.",
+        "eoll | 2-look OLL: edges | beginner | edges-up | - | First step of the two-step way: makes the cross on top. Three cases only.",
         "",
     ),
 ];
@@ -124,17 +124,17 @@ type Smaller = (&'static str, &'static str, fn(&Case) -> bool);
 const SMALLER: [Smaller; 3] = [
     (
         "oll",
-        "ocll | OLL in two steps: corners | beginner | top-up | - | Second step of the two-step way: with the cross on top made, turns the corners up. Seven cases, and with the three edge cases they do any OLL.",
+        "ocll | 2-look OLL: corners | beginner | top-up | - | Second step of the two-step way: with the cross on top made, turns the corners up. Seven cases, and with the three edge cases they do any OLL.",
         |case| Goal::EdgesUp.reached(&case.cube()),
     ),
     (
         "pll",
-        "pll-corners | PLL in two steps: corners | beginner | corners | - | First step: puts the corners in their places. Two corners to swap side by side, or across.",
+        "pll-corners | 2-look PLL: corners | beginner | corners | - | First step: puts the corners in their places. Two corners to swap side by side, or across.",
         |case| ["t", "y"].contains(&case.id.as_str()),
     ),
     (
         "pll",
-        "epll | PLL in two steps: edges | beginner | solved | - | Second step: the corners are right, and four cases put the edges in their places. The cube is solved.",
+        "epll | 2-look PLL: edges | beginner | solved | - | Second step: the corners are right, and four cases put the edges in their places. The cube is solved.",
         |case| Goal::Corners.reached(&case.cube()),
     ),
 ];

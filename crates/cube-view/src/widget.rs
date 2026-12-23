@@ -173,6 +173,50 @@ impl CubeView {
     }
 }
 
+/// What: a cube that does not move, drawn small, from colour numbers (`ANY` for a sticker that does not matter). Why not a
+/// `CubeView`: a set of algorithms shows hundreds, and only those in sight cost anything this way. [Claude Opus 5.6, 2026-12-23]
+pub fn still(ui: &mut Ui, side: f32, colours: &[u8; 54], sense: Sense) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), sense);
+    if ui.is_rect_visible(rect) {
+        paint(&ui.painter_at(rect), rect, &quads(colours, None, &view(START_YAW, START_PITCH)));
+    }
+    response
+}
+
+/// What: the top layer seen from above, as cubers' sheets show a case: the top's nine stickers, and the row under each of
+/// its four sides, laid flat round it. [Claude Opus 5.6, 2026-12-23]
+pub fn top(ui: &mut Ui, side: f32, colours: &[u8; 54], sense: Sense) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), sense);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter_at(rect);
+    // Three cells of the top and a thin one on each side
+    let cell = side / 4.0;
+    let thin = cell * 0.36;
+    let origin = rect.min + Vec2::splat((side - 3.0 * cell) / 2.0);
+    let paint = |rect: egui::Rect, sticker: usize| {
+        let [r, g, b] = crate::geometry::colour(colours[sticker]);
+        painter.rect_filled(rect.shrink(cell * 0.05), cell * 0.08, Color32::from_rgb(r, g, b));
+    };
+    painter.rect_filled(egui::Rect::from_min_size(origin, Vec2::splat(3.0 * cell)), cell * 0.1, Color32::BLACK);
+    for i in 0..9 {
+        let at = origin + Vec2::new((i % 3) as f32, (i / 3) as f32) * cell;
+        paint(egui::Rect::from_min_size(at, Vec2::splat(cell)), i);
+    }
+    let end = origin + Vec2::splat(3.0 * cell);
+    for i in 0..3 {
+        let along = i as f32 * cell;
+        let (wide, tall) = (Vec2::new(cell, thin), Vec2::new(thin, cell));
+        // Front, back, right and left, each face's upper row as it lies against the top
+        paint(egui::Rect::from_min_size(Pos2::new(origin.x + along, end.y), wide), 18 + i);
+        paint(egui::Rect::from_min_size(Pos2::new(origin.x + along, origin.y - thin), wide), 45 + 2 - i);
+        paint(egui::Rect::from_min_size(Pos2::new(end.x, origin.y + along), tall), 9 + 2 - i);
+        paint(egui::Rect::from_min_size(Pos2::new(origin.x - thin, origin.y + along), tall), 36 + i);
+    }
+    response
+}
+
 /// The pieces with egui's painter: the fallback where there is no wgpu
 fn paint(painter: &egui::Painter, rect: egui::Rect, pieces: &[Quad]) {
     let (centre, half) = (rect.center(), rect.width() / 2.0);
@@ -186,6 +230,7 @@ fn paint(painter: &egui::Painter, rect: egui::Rect, pieces: &[Quad]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::ANY;
 
     /// One frame of a `CubeView` in a headless egui, and the shapes it painted
     fn frame(view: &mut CubeView, ctx: &egui::Context) -> Vec<egui::epaint::ClippedShape> {
@@ -214,6 +259,40 @@ mod tests {
         let (front, behind) = (colours(&view(START_YAW, START_PITCH)), colours(&view(START_YAW + 180.0, -START_PITCH)));
         assert_eq!((front.len(), behind.len()), (3, 3));
         assert!(front.iter().all(|colour| !behind.contains(colour)));
+    }
+
+    /// Breaks if a sticker of the flat top is drawn on the wrong side: each must lie next to the sticker of the top it
+    /// shares a piece with, which the cube itself tells. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn the_flat_top_lies_as_the_cube_does() {
+        let ctx = egui::Context::default();
+        // A colour number for each place, one at a time
+        let place_of = |sticker: usize| {
+            let mut colours = [ANY; 54];
+            colours[sticker] = 1;
+            let shapes = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| drop(top(ui, 100.0, &colours, Sense::hover())));
+            });
+            let red = Color32::from_rgb(200, 36, 44);
+            let found = shapes.shapes.iter().find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.fill == red => Some(rect.rect.center()),
+                _ => None,
+            });
+            found.unwrap_or_else(|| panic!("sticker {sticker} is not drawn"))
+        };
+        for face in [1, 2, 4, 5] {
+            for i in 0..3 {
+                let side = crate::geometry::sticker(face * 9 + i).centre;
+                let near = (0..9).min_by(|&a, &b| {
+                    let far = |j: usize| {
+                        let up = crate::geometry::sticker(j).centre;
+                        (up[0] - side[0]).hypot(up[2] - side[2])
+                    };
+                    far(a).total_cmp(&far(b))
+                });
+                assert!((place_of(face * 9 + i) - place_of(near.unwrap())).length() < 100.0 / 4.0, "face {face}, {i}");
+            }
+        }
     }
 
     /// Breaks if the second view moves the turns on, or draws nothing. [Claude Opus 5.6, 2026-12-23]

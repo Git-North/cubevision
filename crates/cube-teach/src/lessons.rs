@@ -15,6 +15,11 @@ pub enum Part {
     },
     /// A set of algorithms to go on to, by its id
     Set(String),
+    /// The map these steps draw (see `map`)
+    Map {
+        steps: Vec<String>,
+        words: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +47,9 @@ pub fn parse(text: &str) -> Result<Vec<Lesson>, String> {
         let part = if let Some(rest) = line.strip_prefix('@') {
             let [setup, moves, words] = parts(rest)?;
             Part::Show { setup, moves, words }
+        } else if let Some(rest) = line.strip_prefix('%') {
+            let (steps, words) = rest.split_once('|').ok_or_else(wrong)?;
+            Part::Map { steps: steps.split(',').map(|step| step.trim().to_owned()).collect(), words: words.trim().to_owned() }
         } else if let Some(id) = line.strip_prefix('>') {
             Part::Set(id.trim().to_owned())
         } else {
@@ -50,6 +58,12 @@ pub fn parse(text: &str) -> Result<Vec<Lesson>, String> {
         lessons.last_mut().ok_or_else(wrong)?.parts.push(part);
     }
     Ok(lessons)
+}
+
+/// The chapters on the cube as a graph
+pub fn chapters() -> &'static [Lesson] {
+    static CHAPTERS: OnceLock<Vec<Lesson>> = OnceLock::new();
+    CHAPTERS.get_or_init(|| parse(include_str!("../data/map.txt")).expect("the chapters' file, tested"))
 }
 
 /// The lessons that come with the program

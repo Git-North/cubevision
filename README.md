@@ -34,7 +34,7 @@ use (timer, reconstructions, community), use ChronoCube.
 
 ## What it does
 
-Two independent modes.
+Two independent modes, and a place to learn.
 
 **Live: `cubevision live`.** Point the webcam at a solved cube, white on top and green in front, and
 turn it. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
@@ -52,6 +52,14 @@ how long the solve stood still: in all, before each step, and as pale lines on t
 plays next to the cube, on the same clock. The solve can be copied as text, or as a link that plays it on the web. If the
 scramble was done with other colours on top and in front, say so with `--top` and `--front`. With
 `--json` you get the same result without a window.
+
+**Learning.** Without a camera or any download: lessons from the first solve to advanced methods, and the
+sets of algorithms cubers use (F2L for all four slots, OLL, PLL, both in two steps, COLL, CMLL, Winter and
+Summer Variation, ZBLS, ZBLL), each case with its picture, several ways to solve it, how often it comes up, and
+practice against the clock. A filmed solve is compared with them: its cross with the shortest one, its last pair,
+OLL and PLL with the usual way. The cube's map explains it as a graph, with maps to click through. The
+algorithms come from the MIT-licensed [@moishy/algsets](https://jsr.io/@moishy/algsets); each is played on the
+cube by the tests, which also prove the sets whole. `scripts/update-algorithms.sh` brings them up to date.
 
 ## How it works
 

@@ -12,7 +12,10 @@ use eframe::egui;
 
 use cube_decode::reconstruct::{PAUSE, Phase};
 
+use crate::coach::{self, Lesson};
 use crate::cubes::{self, Look};
+use crate::learn_window::drawn;
+use crate::map_window::cross_chart;
 use crate::replay::{Change, Playback, Replay, Stage, finished_with, link, pauses, stages, stillness, written};
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
@@ -162,6 +165,36 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
     asked
 }
 
+/// What the solve can teach: its cross next to the shortest one, and the cases it met with a way to solve each. [Claude Opus 5.6, 2026-12-23]
+fn teach(ui: &mut egui::Ui, lesson: &Lesson) {
+    if lesson.cross.is_none() && lesson.met.is_empty() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.label(theme::title("What this solve can teach"));
+    if let Some(found) = &lesson.cross {
+        ui.add(egui::Label::new(theme::muted(coach::cross_words(found))).wrap());
+        if found.made.len() > found.best.len() {
+            cross_chart(ui, found, 96.0);
+            ui.add(egui::Label::new(theme::faint("Turns left to the cross after each turn: yours, and in green the shortest")).wrap());
+        }
+    }
+    for met in &lesson.met {
+        ui.horizontal_top(|ui| {
+            let colours = drawn(met.set, &met.case.cube());
+            if met.set.open.is_none() {
+                cube_view::top(ui, 62.0, &colours, egui::Sense::hover());
+            } else {
+                cube_view::still(ui, 62.0, &colours, egui::Sense::hover());
+            }
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(theme::muted(met.words())).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(&met.case.algs[0]).monospace().size(13.0)).wrap());
+            });
+        });
+    }
+}
+
 pub struct ReplayScreen {
     shown: Shown,
     /// The time of the video the picture should show, its frames as they come, the one on screen
@@ -171,6 +204,8 @@ pub struct ReplayScreen {
     stop: Arc<AtomicBool>,
     replay: Replay,
     stages: Vec<Stage>,
+    /// What the solve can teach
+    lesson: Lesson,
     cube: CubeView,
     look: Arc<Look>,
     /// Where the replay stands
@@ -193,6 +228,7 @@ impl ReplayScreen {
             std::thread::spawn(move || pictures(video, wanted, frames, stop, ctx));
         }
         let stages = stages(&shown.result.reconstruction);
+        let lesson = coach::lesson(&replay, &shown.result);
         ReplayScreen {
             shown,
             wanted,
@@ -202,6 +238,7 @@ impl ReplayScreen {
             play: Playback::new(&replay),
             replay,
             stages,
+            lesson,
             cube,
             look,
             last: None,
@@ -450,6 +487,7 @@ impl Screen for ReplayScreen {
                         let at: Vec<String> = r.gaps.iter().map(|g| format!("{:.1} s", g / 1000.0)).collect();
                         ui.label(theme::faint(format!("Turns not followed around: {}", at.join(", "))));
                     }
+                    teach(ui, &self.lesson);
                 });
             });
 

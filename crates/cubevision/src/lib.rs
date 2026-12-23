@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod check;
+pub mod coach;
 pub mod colours;
 pub mod cubes;
 pub mod example;
@@ -10,9 +11,12 @@ pub mod fetch;
 pub mod json;
 pub mod label;
 pub mod label_window;
+pub mod learn_window;
 pub mod live;
+pub mod map_window;
 pub mod needs;
 pub mod platform;
+pub mod progress;
 pub mod read;
 pub mod replay;
 pub mod replay_window;

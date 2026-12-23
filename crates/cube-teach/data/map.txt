@@ -1,0 +1,43 @@
+# The cube as a graph, in chapters, written as lessons.txt is. "% steps | words" draws the map of those steps, separated by
+# commas. Every number here is counted or tried by the tests, or named as known from others' work.
+
+= points | Points and lines | beginner
+Think of every position of the cube as a point. When one turn leads from a position to another, draw a line between the two. All the points and lines together are a map of the cube. Mathematicians call such a map a graph.
+Solving the cube is then finding a way on this map, from where you are to one special point: the solved cube. A scramble is a walk away from it.
+Here is the smallest map: only the top may turn, by quarter turns. Four positions, and the fourth turn brings you back. Click a point to see its cube.
+% U | Quarter turns of the top
+With half turns of two faces there are twelve positions, and they lie on a ring. From any of them only two turns lead on: one goes on round the ring, the other goes back.
+% R2, U2 | Half turns of the right and the top
+
+= size | How large the map is | intermediate
+The whole map has 43,252,003,274,489,856,000 points: 43 quintillion. If you visited a thousand million of them each second, it would take you more than a thousand years.
+From every point 18 lines lead on: six faces, each turned once, twice or back. No point is special. Seen from any position the map looks exactly the same, so "solved" is only the point we chose.
+% U, U2, U', R, R2, R', F, F2, F', D, D2, D', L, L2, L', B, B2, B' | One turn away from solved, and what lies beyond
+One turn away there are 18 positions, two turns away 243, three turns away 3,240, four turns away 43,239. Each ring is about thirteen times the one before.
+It cannot go on like that, as the points run out. In 2010 it was proven, with 35 years of computer time, that no position is more than 20 turns from solved. That is called God's number. Most positions need 17 or 18.
+
+= algorithms | An algorithm is a walk that comes back | beginner
+Repeat any turns often enough, and the cube comes back to where it was. On the map that is a closed ring. The number of times it takes is called the order.
+The four turns R U R' U' come back after six times. Each point below is the cube after doing all four once more.
+% R U R' U' | R U R' U', again and again
+The Sune takes six times too, and R U takes 105. No sequence takes more than 1,260 times.
+% R U R' U R U2 R' | The Sune, again and again
+That is why you can always repair a cube you mixed up by repeating the same thing: carry on, and it comes back.
+
+= order-matters | Why the order of turns matters | intermediate
+On a flat street map, going right and then up leads to the same corner as going up and then right. On the cube it does not. R and then U is another point than U and then R.
+For opposite faces it does: L and R do not touch each other. Their map is a neat grid that closes on itself.
+% L, R | Left and right: the order does not matter
+Because order matters, there is a gap between doing A, B and undoing them in the same order. That small gap is what most algorithms are made of: almost everything is back, and a few pieces are not.
+
+= steps | Why we solve in steps | intermediate
+Nobody can see the whole map. So solvers use smaller maps, one after the other, that only look at some of the pieces.
+For the cross, only four edges count. That map has 190,080 points, and this program knows every one of them: no cross is more than eight turns away. Only 102 of them need all eight.
+Each step shrinks the part of the map you can still be in. After the cross and four pairs, only 62,208 positions are left. After OLL there are 288, and turned to the best side just 22 kinds: the 21 PLLs and the solved cube.
+That is the price of solving in steps. A solve takes some 55 turns where 20 would do, but a person can find it.
+
+= half-turns | A small world: half turns only | expert
+If you only allow half turns, you can never leave a small part of the map: 663,552 positions, all with just two colours on each side.
+With two pairs of opposite faces there are 192. Small worlds like this can be drawn whole, and computers use them to solve in few turns: first walk into the small world, then walk home inside it.
+% R2, L2, U2, D2 | Half turns of four faces
+% M2, U2 | The middle slice and the top: a very small world

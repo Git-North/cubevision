@@ -2,12 +2,12 @@
 # Most are from @moishy/algsets, MIT licence, © Moshe Rosenberg; most were collected on SpeedCubeDB.
 # Turns of the top before and after an algorithm are left out: how you hold the cube decides them.
 
-= eoll | OLL in two steps: edges | beginner | edges-up | - | First step of the two-step way: makes the cross on top. Three cases only.
+= eoll | 2-look OLL: edges | beginner | edges-up | - | First step of the two-step way: makes the cross on top. Three cases only.
 line | Line |  | F R U R' U' F' ; f U R U' R' f' ; R U R' U' M' U R U' r'
 l-shape | L-shape |  | f R U R' U' f' ; F U R U' R' F' ; M' U M U2 M' U M ; M U M' U2 M U M' ; r U R' U' M U R U' R'
 dot | Dot |  | F R U R' U' F' f R U R' U' f' ; F R U R' U' S R U R' U' f' ; R U2 R2 F R F' U2 R' F R F' ; M' U2 M U2 M' U M U2 M' U2 M
 
-= ocll | OLL in two steps: corners | beginner | top-up | - | Second step of the two-step way: with the cross on top made, turns the corners up. Seven cases, and with the three edge cases they do any OLL.
+= ocll | 2-look OLL: corners | beginner | top-up | - | Second step of the two-step way: with the cross on top made, turns the corners up. Seven cases, and with the three edge cases they do any OLL.
 oll-21 | OLL 21 (H) | H | R U R' U R U' R' U R U2 R' ; R U2 R' U' R U R' U' R U' R' ; F R U R' U' R U R' U' R U R' U' F' ; R' U' R U' R' U R U' R' U2 R
 oll-22 | OLL 22 (Pi) | Pi | R' U2 R2 U R2 U R2 U2 R' ; R U2 R2 U' R2 U' R2 U2 R ; f R U R' U' S' R U R' U' F' ; f R U R' U' f' F R U R' U' F'
 oll-23 | OLL 23 (Headlights) | Headlights | R2 D R' U2 R D' R' U2 R' ; R2 D' R U2 R' D R U2 R ; R U R' U R U2 R2 U' R U' R' U2 R ; R U R' U' R U' R' U2 R U' R' U2 R U R'
@@ -16,11 +16,11 @@ oll-25 | OLL 25 (Bowtie) | Bowtie | F' r U R' U' r' F R ; R U2 R D R' U2 R D' R2
 oll-26 | OLL 26 (Anti-Sune) | Anti-Sune | R U2 R' U' R U' R' ; R' U' R U' R' U2 R ; L' U' L U' L' U2 L ; L' U R U' L U R'
 oll-27 | OLL 27 (Sune) | Sune | R U R' U R U2 R' ; R' U2 R U R' U R ; L' U2 L U L' U L ; L U L' U L U2 L'
 
-= pll-corners | PLL in two steps: corners | beginner | corners | - | First step: puts the corners in their places. Two corners to swap side by side, or across.
+= pll-corners | 2-look PLL: corners | beginner | corners | - | First step: puts the corners in their places. Two corners to swap side by side, or across.
 t | T Permutation | Adjacent swap | R U R' U' R' F R2 U' R' U' R U R' F' ; F R U' R' U R U R2 F' R U R U' R' ; l b d' L' U' F U2 L' U' L' U L U' f' S M r u E U' R' ; R U R' U' R' F R2 U' R' U F' L' U L ; R2 u R2 u' R2 F2 u' F2 u F2
 y | Y Permutation | Diagonal swap | F R' F' R U R U' R' F R U' R' U R U R' F' ; F R U' R' U' R U R' F' R U R' U' R' F R F' ; F R' F R2 U' R' U' R U R' F' R U R' U' F' ; R2 U' R2 U' R2 U F U F' R2 F U' F' ; F R' F' R U R U' R2 U' R U R f' U' f
 
-= epll | PLL in two steps: edges | beginner | solved | - | Second step: the corners are right, and four cases put the edges in their places. The cube is solved.
+= epll | 2-look PLL: edges | beginner | solved | - | Second step: the corners are right, and four cases put the edges in their places. The cube is solved.
 h | H Permutation | Edges only | M2 U M2 U2 M2 U M2 ; M2 U' M2 U2 M2 U' M2 ; R2 S2 R2 U' R2 S2 R2 ; M2 U2 M2 U M2 U2 M2
 ua | Ua Permutation | Edges only | M2 U' M' U2 M U' M2 ; M2 U' M U2 M' U' M2 ; R' U R' U' R' U' R' U R U R2 ; R2 U R U R' U' R' U' R' U R'
 ub | Ub Permutation | Edges only | M2 U M' U2 M U M2 ; M2 U M U2 M' U M2 ; R U R' U R' U' R2 U' R' U R' U R ; R2 U' S' U2 S U' R2 ; R2 U' R' U' R U R U R U' R
