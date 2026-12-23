@@ -119,14 +119,32 @@ fn a_round_of_practice_is_timed_and_kept() {
     assert!(rig.says("I know it (K)") && rig.says("Next (Space)"), "{:?}", rig.all());
     let pll = cube_teach::set("pll").unwrap();
     let timed = |progress: &Progress| pll.cases.iter().filter(|case| !progress.of(pll, case).times.is_empty()).count();
-    assert_eq!(timed(&Progress::load(&file)), 1);
+    assert_eq!(timed(&Progress::load(&file).progress), 1);
     rig.key(egui::Key::K);
     assert!(rig.says("Start the clock (Space)"), "the next one");
-    assert_eq!(Progress::load(&file).known(pll), 1);
+    assert_eq!(Progress::load(&file).progress.known(pll), 1);
     assert_eq!(rig.key(egui::Key::Escape), Next::Stay);
     assert!(rig.says("Choose a case"));
     assert_eq!(rig.key(egui::Key::Escape), Next::Home);
     std::fs::remove_file(&file).unwrap();
+}
+
+/// Breaks if a damaged file is written over by only looking at the screen, or its loss is not told on it. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn a_damaged_file_is_told_on_the_screen_and_left_whole() {
+    let dir = std::env::temp_dir().join(format!("cubevision-told-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("learning.json");
+    std::fs::write(&file, "{\"cases\": {\"pll/t\": ").unwrap();
+    let mut rig = Rig::new(LearnScreen::at("pll", Some(file.clone())));
+    assert!(rig.says("is damaged") && rig.says("learning-damaged-1.json"), "{:?}", rig.all());
+    rig.fits("damaged");
+    rig.click("Understood");
+    assert!(!rig.says("is damaged"));
+    rig.screen.leave();
+    assert_eq!(std::fs::read_to_string(dir.join("learning-damaged-1.json")).unwrap(), "{\"cases\": {\"pll/t\": ");
+    assert!(!file.exists(), "nothing learnt since: nothing written");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Breaks if a chapter of the map does not open or fit, a map cannot be drawn from steps typed in, or a wrong step is not

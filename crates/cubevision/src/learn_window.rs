@@ -180,6 +180,8 @@ struct Practice {
 pub struct LearnScreen {
     progress: Progress,
     file: Option<PathBuf>,
+    /// What went wrong with that file, until it is read
+    told: Option<String>,
     place: Place,
     /// The cubes of the lesson open, one for each example
     demos: Vec<Demo>,
@@ -194,11 +196,15 @@ pub struct LearnScreen {
 impl LearnScreen {
     /// `file`: where what was learnt is kept (None: nowhere)
     pub fn new(file: Option<PathBuf>) -> Self {
-        let progress = file.as_deref().map(Progress::load).unwrap_or_default();
+        let loaded = file.as_deref().map(Progress::load);
+        // Not saved over a file that could not be read. [Claude Opus 5.6, 2026-12-23]
+        let file = file.filter(|_| loaded.as_ref().is_some_and(|loaded| loaded.save));
+        let (progress, told) = loaded.map_or_else(Default::default, |loaded| (loaded.progress, loaded.told));
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.as_nanos() as u64);
         let mut screen = LearnScreen {
             progress,
             file,
+            told,
             place: Place::Lesson(0),
             demos: Vec::new(),
             case: None,
@@ -241,11 +247,11 @@ impl LearnScreen {
         };
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         if let Some(file) = &self.file
             && let Err(e) = self.progress.save(file)
         {
-            eprintln!("note: what was learnt was not saved: {e:#}");
+            self.told = Some(format!("What you learnt just now was not saved: {e:#}"));
         }
     }
 
@@ -452,7 +458,7 @@ impl LearnScreen {
             return;
         };
         let case = &set.cases[i];
-        let mut other = None;
+        let (mut other, mut save) = (None, false);
         egui::ScrollArea::vertical().id_salt("case").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(theme::title(&case.name));
             if let Some(chance) = chance(set, case) {
@@ -467,7 +473,7 @@ impl LearnScreen {
                 for known in Known::ALL {
                     if ui.selectable_label(record.known == known, known.label()).clicked() && record.known != known {
                         self.progress.mark(set, case, known);
-                        self.save();
+                        save = true;
                     }
                 }
             });
@@ -494,6 +500,9 @@ impl LearnScreen {
                 });
             }
         });
+        if save {
+            self.save();
+        }
         if let Some(way) = other {
             self.open(set, i, way);
         }
@@ -588,6 +597,16 @@ impl Screen for LearnScreen {
         let home = theme::top_bar(ctx, "Learn", LEARN, |_| ());
         let frame = |left, right| egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left, right, top: 4, bottom: 10 });
         let width = ctx.screen_rect().width();
+        if let Some(told) = self.told.clone() {
+            egui::TopBottomPanel::top("told").frame(frame(14, 16)).show_separator_line(false).show(ctx, |ui| {
+                theme::banner(ui, theme::WARNING, "What you learnt", |ui| {
+                    ui.add(egui::Label::new(told).wrap());
+                    if ui.button("Understood").clicked() {
+                        self.told = None;
+                    }
+                });
+            });
+        }
         let list = egui::SidePanel::left("contents").frame(frame(14, 6)).show_separator_line(false).resizable(false);
         list.exact_width((width * 0.24).clamp(215.0, 300.0)).show(ctx, |ui| self.contents(ui));
         if let (Place::Set(i), None) = (self.place, &self.practice) {
@@ -607,7 +626,6 @@ impl Screen for LearnScreen {
         if home || escape { Next::Home } else { Next::Stay }
     }
 
-    fn leave(&mut self) {
-        self.save();
-    }
+    /// Nothing to save: each change was, as it was made. [Claude Opus 5.6, 2026-12-23]
+    fn leave(&mut self) {}
 }
