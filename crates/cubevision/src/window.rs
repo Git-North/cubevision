@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
-use eframe::egui;
+use eframe::{egui, egui_wgpu};
 
 /// A picture of the window saved once it has run for some seconds, then the window closed: to check what it
 /// shows without anyone in front of it
@@ -56,10 +56,13 @@ pub fn run(title: &str, size: [f32; 2], app: impl FnOnce(&eframe::CreationContex
     if let Some(why) = crate::platform::window_problem() {
         bail!("the window cannot be opened: {why}");
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0, 600.0]).with_title(title),
         ..Default::default()
     };
+    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup {
+        new.instance_descriptor.backends = usable(&new.instance_descriptor, opengl_starts);
+    }
     // eframe's own setting: the cube's pipeline must draw into a pass of the same sample count
     let samples = u32::from(options.multisampling).max(1);
     eframe::run_native(
@@ -85,8 +88,36 @@ fn told(error: eframe::Error) -> anyhow::Error {
         eframe::Error::Wgpu(why) => {
             anyhow!("the window could not be opened: no graphics driver can draw it. {} ({why})", crate::platform::graphics_advice())
         }
-        other => anyhow!("the window could not be opened: {other}"),
+        other => anyhow!("the window could not be opened: {}", without_source(&other.to_string())),
     }
+}
+
+/// winit's errors start with the file and line of its own source they come from: what follows is the error.
+/// [Claude Opus 5.6, 2026-12-23]
+fn without_source(said: &str) -> &str {
+    said.split_once(".rs:").map_or(said, |(_, rest)| rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(": "))
+}
+
+/// What: the ways to draw that wgpu may try, without OpenGL where only trying it would end the program. Why: on a Linux with
+/// libEGL but no OpenGL driver behind it wgpu panics, though Vulkan would have drawn the window. Not asked where OpenGL is not
+/// wanted, nor on the systems it was not seen on. [Claude Opus 5.6, 2026-12-23]
+fn usable(wanted: &wgpu::InstanceDescriptor, starts: impl FnOnce(wgpu::InstanceDescriptor) -> bool) -> wgpu::Backends {
+    let opengl = wgpu::Backends::GL;
+    let asked = crate::platform::OPENGL_MAY_PANIC && wanted.backends.contains(opengl);
+    if asked && !starts(wgpu::InstanceDescriptor { backends: opengl, ..wanted.clone() }) {
+        return wanted.backends - opengl;
+    }
+    wanted.backends
+}
+
+/// Whether wgpu gets through starting OpenGL. Its panic is caught, and not printed: the window opens all the same.
+/// [Claude Opus 5.6, 2026-12-23]
+fn opengl_starts(opengl: wgpu::InstanceDescriptor) -> bool {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| ()));
+    let started = std::panic::catch_unwind(|| drop(wgpu::Instance::new(&opengl))).is_ok();
+    std::panic::set_hook(hook);
+    started
 }
 
 /// What a screen asks for once it has drawn itself
@@ -112,7 +143,22 @@ mod tests {
     /// Breaks if a computer without a graphics driver is told only what wgpu calls it. [Claude Opus 5.6, 2026-12-23]
     #[test]
     fn no_graphics_driver_is_explained() {
-        let said = told(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)).to_string();
+        let said = told(eframe::Error::Wgpu(egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)).to_string();
         assert!(said.contains("no graphics driver") && said.contains(crate::platform::graphics_advice()), "{said}");
+        let winits = "winit EventLoopError: os error at /src/linux/mod.rs:788: Failed to open connection to X server";
+        assert_eq!(without_source(winits), "Failed to open connection to X server");
+        assert_eq!(without_source("no source: named"), "no source: named");
+    }
+
+    /// Breaks if OpenGL is still tried where that ends the program, or given up where it starts. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn opengl_is_left_out_only_where_it_cannot_start() {
+        let all = wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN | wgpu::Backends::GL, ..Default::default() };
+        let left = if crate::platform::OPENGL_MAY_PANIC { wgpu::Backends::VULKAN } else { all.backends };
+        assert_eq!(usable(&all, |opengl| opengl.backends != wgpu::Backends::GL), left);
+        assert_eq!(usable(&all, |_| true), all.backends);
+        let vulkan = wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() };
+        assert_eq!(usable(&vulkan, |_| panic!("asked for nothing")), wgpu::Backends::VULKAN);
+        assert!(opengl_starts(wgpu::InstanceDescriptor { backends: wgpu::Backends::empty(), ..Default::default() }));
     }
 }

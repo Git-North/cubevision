@@ -119,6 +119,10 @@ fn opens(_library: &str) -> bool {
     true
 }
 
+/// Whether starting OpenGL can end the program: on Linux, where libEGL is there without a driver behind it. Seen in a
+/// container; Windows and macOS start OpenGL in other ways. [Claude Opus 5.6, 2026-12-23]
+pub const OPENGL_MAY_PANIC: bool = cfg!(all(unix, not(target_os = "macos")));
+
 /// What to do when no graphics driver can draw the window. Mesa's also draw without a graphics card, on the processor.
 /// [Claude Opus 5.6, 2026-12-23]
 pub fn graphics_advice() -> &'static str {
@@ -178,6 +182,32 @@ mod tests {
         assert!(WINGET_ID.contains("gstreamer"));
     }
 
+    /// Breaks if a system that cannot open a window is not told why and what to install, or one that can is told anything: a
+    /// missing library ended in a panic. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn what_a_window_lacks_is_named() {
+        let on = |set: &'static [&'static str]| move |name: &str| set.contains(&name).then(|| OsString::from(":0"));
+        let all = |_: &str| true;
+        assert_eq!(window_lacks(on(&["DISPLAY"]), all), None);
+        assert_eq!(window_lacks(on(&["WAYLAND_DISPLAY"]), all), None);
+        for nothing in [window_lacks(|_| None, all), window_lacks(|_| Some("".into()), all)] {
+            assert!(nothing.is_some_and(|why| why.contains("no desktop") && why.contains("--help")));
+        }
+        let without = |lacking: &'static str| move |name: &str| name != lacking;
+        let said = window_lacks(on(&["DISPLAY"]), without("libxkbcommon-x11.so.0")).unwrap();
+        assert_eq!(said, "it needs libxkbcommon-x11.so.0. To install: sudo apt install libxkbcommon-x11-0");
+        // Each desktop is asked for its own only, and Wayland's is the one taken where both are there
+        assert_eq!(window_lacks(on(&["WAYLAND_DISPLAY", "DISPLAY"]), without("libxkbcommon-x11.so.0")), None);
+        assert!(window_lacks(on(&["WAYLAND_SOCKET"]), without("libwayland-client.so.0")).is_some());
+        let none = window_lacks(on(&["DISPLAY"]), |_| false).unwrap();
+        assert!(X11.iter().all(|(library, package)| none.contains(library) && none.contains(package)), "{none}");
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(window_problem(), None);
+        }
+        assert!(!opens("libcubevision-is-not-a-library.so.9") || cfg!(any(windows, target_os = "macos")));
+        assert!(graphics_advice().contains("driver"));
+    }
+
     /// Breaks if a system's data folder is not its own, an empty or relative variable is taken, or a system that
     /// tells nothing gives a folder all the same. [Claude Opus 5.6, 2026-12-22]
     #[test]
@@ -204,32 +234,6 @@ mod tests {
         // The command is told where there is one, and names what it installs
         assert_eq!(runtime_command().is_some(), cfg!(target_os = "macos"));
         assert!(runtime_command().is_none_or(|command| command.contains("onnxruntime")));
-    }
-
-    /// Breaks if a system that cannot open a window is not told why and what to install, or one that can is told anything: a
-    /// missing library ended in a panic. [Claude Opus 5.6, 2026-12-23]
-    #[test]
-    fn what_a_window_lacks_is_named() {
-        let on = |set: &'static [&'static str]| move |name: &str| set.contains(&name).then(|| OsString::from(":0"));
-        let all = |_: &str| true;
-        assert_eq!(window_lacks(on(&["DISPLAY"]), all), None);
-        assert_eq!(window_lacks(on(&["WAYLAND_DISPLAY"]), all), None);
-        for nothing in [window_lacks(|_| None, all), window_lacks(|_| Some("".into()), all)] {
-            assert!(nothing.is_some_and(|why| why.contains("no desktop") && why.contains("--help")));
-        }
-        let without = |lacking: &'static str| move |name: &str| name != lacking;
-        let said = window_lacks(on(&["DISPLAY"]), without("libxkbcommon-x11.so.0")).unwrap();
-        assert_eq!(said, "it needs libxkbcommon-x11.so.0. To install: sudo apt install libxkbcommon-x11-0");
-        // Each desktop is asked for its own only, and Wayland's is the one taken where both are there
-        assert_eq!(window_lacks(on(&["WAYLAND_DISPLAY", "DISPLAY"]), without("libxkbcommon-x11.so.0")), None);
-        assert!(window_lacks(on(&["WAYLAND_SOCKET"]), without("libwayland-client.so.0")).is_some());
-        let none = window_lacks(on(&["DISPLAY"]), |_| false).unwrap();
-        assert!(X11.iter().all(|(library, package)| none.contains(library) && none.contains(package)), "{none}");
-        if cfg!(any(windows, target_os = "macos")) {
-            assert_eq!(window_problem(), None);
-        }
-        assert!(!opens("libcubevision-is-not-a-library.so.9") || cfg!(any(windows, target_os = "macos")));
-        assert!(graphics_advice().contains("driver"));
     }
 
     /// Breaks if letting go of the console panics where there is none (the tests have none on CI, or share a
