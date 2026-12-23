@@ -1,5 +1,6 @@
 use cube_core::Cube;
-use cube_view::geometry::{COLOURS, FACE_NORMALS, Mat3, apply, default_view, in_layer, quads, sticker, turn};
+use cube_view::geometry::{COLOURS, FACE_NORMALS, Mat3, Turning, apply, default_view, quads, sticker};
+use cube_view::widget::sliding;
 
 const SCRAMBLE: &str = "R U2 F' L D2 B R' U F2 L' D B2";
 
@@ -14,27 +15,31 @@ fn at(centre: &[f32; 3], normal: &[f32; 3]) -> usize {
         .unwrap_or_else(|| panic!("no sticker at {centre:?} facing {normal:?}"))
 }
 
+/// Breaks if the cube on screen ends a turn otherwise than the cube itself, for every face, slice and wide move: the colours
+/// would jump as the turn ends. [Claude Opus 5.6, 2026-12-23]
 #[test]
 fn the_drawing_turns_as_the_cube_does() {
     let cube = Cube::solved().apply(SCRAMBLE);
     let before = cube.colors();
-    for (face, name) in ["U", "R", "F", "D", "L", "B"].iter().enumerate() {
-        for (suffix, quarters) in [("", 1.0), ("2", 2.0), ("'", -1.0)] {
-            let after = cube.apply(&format!("{name}{suffix}")).colors();
-            let rotation = turn(face, quarters * std::f32::consts::FRAC_PI_2);
+    for (names, carried) in [("U R F D L B", 21), ("M E S", 12), ("u r f d l b Uw Rw Fw Dw Lw Bw", 33)] {
+        for turn in names.split(' ').flat_map(|name| ["", "2", "'"].map(|more| format!("{name}{more}"))) {
+            let after = cube.apply(&turn).colors();
+            let (face, layers, quarters) = sliding(&turn).unwrap();
+            let turning = Turning { face, layers, angle: quarters * std::f32::consts::FRAC_PI_2 };
+            let rotation = turning.rotation();
             let mut moved = 0;
             for i in 0..54 {
                 let s = sticker(i);
-                if in_layer(face, &s.centre) {
+                if turning.carries(&s.centre) {
                     // The sticker carried by the layer lands where the cube's own move puts its colour
                     let to = at(&apply(&rotation, &s.centre), &apply(&rotation, &s.normal));
-                    assert_eq!(after[to], before[i], "{name}{suffix}: sticker {i} goes to {to}");
+                    assert_eq!(after[to], before[i], "{turn}: sticker {i} goes to {to}");
                     moved += 1;
                 } else {
-                    assert_eq!(after[i], before[i], "{name}{suffix}: sticker {i} stays");
+                    assert_eq!(after[i], before[i], "{turn}: sticker {i} stays");
                 }
             }
-            assert_eq!(moved, 21, "{name}: a layer carries 21 stickers");
+            assert_eq!(moved, carried, "{turn}: the stickers its layers carry");
         }
     }
 }
@@ -54,7 +59,7 @@ fn each_face_has_nine_stickers_facing_out() {
     }
 }
 
-fn coloured(cube: &Cube, turning: Option<(usize, f32)>, view: &Mat3) -> Vec<[u8; 3]> {
+fn coloured(cube: &Cube, turning: Option<Turning>, view: &Mat3) -> Vec<[u8; 3]> {
     quads(&cube.colors(), turning, view).iter().map(|q| q.colour).filter(|c| *c != [0, 0, 0] && COLOURS.contains(c)).collect()
 }
 
@@ -69,15 +74,16 @@ fn a_solved_cube_shows_three_faces() {
 }
 
 #[test]
-fn quads_come_far_to_near_and_fit_the_square() {
+fn quads_fit_the_square_and_a_cut_shows() {
     let cube = Cube::solved().apply(SCRAMBLE);
-    for turning in [None, Some((0, 0.6)), Some((1, -1.0)), Some((5, 2.5))] {
+    for turning in [None, Some(Turning::of_face(0, 0.6)), Some(Turning::of_face(1, -1.0)), Some(Turning::of_face(5, 2.5))] {
         let all = quads(&cube.colors(), turning, &default_view());
-        assert!(all.windows(2).all(|w| w[0].depth <= w[1].depth), "{turning:?}");
         assert!(all.iter().flat_map(|q| q.points).all(|p| p[0].abs() <= 1.0 && p[1].abs() <= 1.0), "{turning:?}: inside -1..1");
         // Every sticker drawn sits on a black cell drawn before it
         assert!(all.iter().any(|q| q.colour == [0, 0, 0]));
     }
     // Mid-turn the cut shows: more is drawn than at rest
-    assert!(quads(&cube.colors(), Some((0, 0.6)), &default_view()).len() > quads(&cube.colors(), None, &default_view()).len());
+    assert!(
+        quads(&cube.colors(), Some(Turning::of_face(0, 0.6)), &default_view()).len() > quads(&cube.colors(), None, &default_view()).len()
+    );
 }

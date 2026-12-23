@@ -99,7 +99,11 @@ fn without_an_orientation_read_the_cube_is_held_as_the_solve_is_written() {
         }
     }
     // The turns played are plain face turns: each one is shown turning
-    assert!(replay.turns.iter().all(|t| cube_view::widget::face_turn(t).is_some()), "{:?}", replay.turns);
+    assert!(
+        replay.turns.iter().all(|t| cube_view::widget::sliding(t).is_some_and(|turn| turn.1 == [true, false, false])),
+        "{:?}",
+        replay.turns
+    );
 }
 
 /// The frames of a video of the decoder's fixtures
@@ -215,6 +219,46 @@ fn playing_hands_over_the_turns_as_their_time_comes() {
     assert!((play.clock - from - 25.0).abs() < 1e-9);
     assert_eq!(play.seek(&replay, 1200.0), Change::Set(2));
     assert_eq!(play.seek(&replay, 1e9), Change::Set(4));
+}
+
+/// Breaks if the cube on screen is another one than the replay's own, however it got there: played through, stepped back in the
+/// middle of a turn, or sent elsewhere by a click on the bar. With slices and wide moves, which slide. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn the_cube_shown_is_the_replays_wherever_it_is_sent() {
+    use cubevision::replay::{Change, Playback};
+    let turns: Vec<String> = "M U' r2 E' Rw' S f D2 M2 y Lw' B".split(' ').map(str::to_owned).collect();
+    let times: Vec<f64> = (1..=turns.len()).map(|i| i as f64 * 300.0).collect();
+    let replay = Replay::of(Cube::solved().apply(SCRAMBLE), turns, times);
+    let mut play = Playback::new(&replay);
+    let mut cube = cube_view::CubeView::new(replay.cube_at(0));
+    let follow = |cube: &mut cube_view::CubeView, change: Change| match change {
+        Change::Nothing => {}
+        Change::Play(turns) => replay.turns[turns].iter().for_each(|turn| cube.play(turn)),
+        Change::Set(made) => cube.set(replay.cube_at(made)),
+    };
+    let (mut now, mut slid) = (0.0, 0);
+    let mut frame = |play: &mut Playback, cube: &mut cube_view::CubeView, change: Option<Change>| {
+        now += 1.0 / 60.0;
+        let change = change.unwrap_or_else(|| play.tick(&replay, 1.0 / 60.0));
+        follow(cube, change);
+        slid += usize::from(cube.advance(now).is_some_and(|turning| turning.layers[1]));
+        // Once what it was handed is played, and at once for the cube it will be
+        assert_eq!(cube.cube().stickers(), replay.cube_at(play.made).stickers(), "after {} turns", play.made);
+    };
+    for i in 0..400 {
+        let change = match i {
+            // In the middle of a turn: back, on, back twice, then to a place far ahead and one behind
+            60 | 90 | 91 => Some(play.step(&replay, false)),
+            62 | 63 => Some(play.step(&replay, true)),
+            100 => Some(play.seek(&replay, 2500.0)),
+            120 => Some(play.seek(&replay, 700.0)),
+            _ => None,
+        };
+        play.playing |= matches!(i, 75 | 95 | 121);
+        frame(&mut play, &mut cube, change);
+    }
+    assert!(play.made == replay.len() && !cube.busy(), "{} turns made", play.made);
+    assert!(slid > 40, "slices and wide moves turned on {slid} frames only");
 }
 
 #[test]

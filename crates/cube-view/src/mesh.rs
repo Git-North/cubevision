@@ -21,7 +21,8 @@ pub struct Vertex {
 }
 
 /// A piece's 8 corners: its outline moved half a pixel in (opaque), then half a pixel out (clear). `side` is the
-/// widget's side in pixels, so that the fringe is a pixel wide and not a widget's width.
+/// widget's side in pixels, so that the fringe is a pixel wide and not a widget's width. A piece thinner than a pixel, seen
+/// from its edge, is only as strong as it is thick: its outline moved in crossed itself, and drew a dashed line. [Claude Opus 5.6, 2026-12-23]
 pub fn corners(quad: &Quad, side: f32) -> [Vertex; VERTICES_PER_QUAD] {
     let to_pixels = |p: &[f32; 2]| [(p[0] + 1.0) * 0.5 * side, (p[1] + 1.0) * 0.5 * side];
     let points = quad.points.map(|p| to_pixels(&p));
@@ -34,8 +35,10 @@ pub fn corners(quad: &Quad, side: f32) -> [Vertex; VERTICES_PER_QUAD] {
         let length = dx.hypot(dy).max(1e-6);
         [sign * dy / length, -sign * dx / length]
     };
+    let longest = (0..4).map(|i| (points[(i + 1) % 4][0] - points[i][0]).hypot(points[(i + 1) % 4][1] - points[i][1])).fold(1e-6, f32::max);
+    let thick = (area.abs() / 2.0 / longest).min(1.0);
     let [r, g, b] = quad.colour;
-    let mut out = [Vertex { position: [0.0; 2], colour: [r, g, b, 255] }; VERTICES_PER_QUAD];
+    let mut out = [Vertex { position: [0.0; 2], colour: [r, g, b, (255.0 * thick).round() as u8] }; VERTICES_PER_QUAD];
     for i in 0..4 {
         let (before, after) = (edge_normal((i + 3) % 4), edge_normal(i));
         // The corner moves along the bisector far enough to be half a pixel from both edges, in and out
@@ -45,7 +48,8 @@ pub fn corners(quad: &Quad, side: f32) -> [Vertex; VERTICES_PER_QUAD] {
         let cos = (along[0] * after[0] + along[1] * after[1]).max(0.2);
         let reach = 0.5 / cos;
         let from_pixels = |p: [f32; 2]| [p[0] / side * 2.0 - 1.0, p[1] / side * 2.0 - 1.0];
-        out[i].position = from_pixels([points[i][0] - along[0] * reach, points[i][1] - along[1] * reach]);
+        let within = reach * thick;
+        out[i].position = from_pixels([points[i][0] - along[0] * within, points[i][1] - along[1] * within]);
         out[4 + i] =
             Vertex { position: from_pixels([points[i][0] + along[0] * reach, points[i][1] + along[1] * reach]), colour: [r, g, b, 0] };
     }

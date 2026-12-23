@@ -5,7 +5,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use crate::geometry::{FACE_NORMALS, apply, in_layer, sticker, turn};
+use crate::geometry::{FACE_NORMALS, Turning, apply, sticker, turn};
 
 /// Where the circles of the layers across each axis have their centre (y down, as on the screen): right and left, top and
 /// bottom, front and back. One apart from each other, so that each circle crosses the six of the other two axes
@@ -59,12 +59,19 @@ fn place(face: usize, at: &[f32; 3]) -> [f32; 2] {
     [one.centre[0] + unit[0] * along - unit[1] * side, one.centre[1] + unit[1] * along + unit[0] * side]
 }
 
-/// What: where the 54 stickers are on the square from -1 to 1, a layer on its way (its face and how far, in radians). Those on
-/// the face turning go round its middle; those round it slide along their circle, from one quarter turn to the next.
-pub fn places(turning: Option<(usize, f32)>) -> [[f32; 2]; 54] {
+/// The circles of the layers on their way, as axis and layer. [Claude Opus 5.6, 2026-12-23]
+pub fn turning_circles(turning: &Turning) -> impl Iterator<Item = (usize, f32)> {
+    let (axis, side) = (across(turning.face), if turning.face < 3 { 1.0 } else { -1.0 });
+    let layers = turning.layers;
+    (0..3).filter(move |&layer| layers[layer]).map(move |layer| (axis, side * (1.0 - layer as f32)))
+}
+
+/// What: where the 54 stickers are on the square from -1 to 1, with layers on their way or none. Those on a face that turns go
+/// round its middle; those round it slide along their circle, from one quarter turn to the next. [Claude Opus 5.6, 2026-12-23]
+pub fn places(turning: Option<Turning>) -> [[f32; 2]; 54] {
     std::array::from_fn(|index| {
         let (face, at) = (index / 9, sticker(index).centre);
-        let Some((turned, angle)) = turning.filter(|(turned, _)| in_layer(*turned, &at)) else { return place(face, &at) };
+        let Some(Turning { face: turned, angle, .. }) = turning.filter(|turning| turning.carries(&at)) else { return place(face, &at) };
         if across(face) == across(turned) {
             return place(face, &apply(&turn(turned, angle), &at));
         }
@@ -94,6 +101,7 @@ fn facing(face: usize, way: &[f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widget::sliding;
     use cube_core::Cube;
 
     fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -121,44 +129,52 @@ mod tests {
         }
     }
 
+    /// Every turn that slides, as written: faces, slices and wide moves, each a quarter, a half and back
+    fn turns() -> impl Iterator<Item = String> {
+        let names = ["U", "R", "F", "D", "L", "B", "M", "E", "S", "u", "Rw", "f", "Dw", "l", "b", "2R", "2-3U", "3Fw"];
+        names.into_iter().flat_map(|name| ["", "2", "'"].map(|more| format!("{name}{more}")))
+    }
+
     /// Breaks if a turn on the picture is another one than on the cube: each sticker has to end where the cube has its colour
-    /// then, for every face, and a quarter, a half and a turn back. [Claude Opus 5.6, 2026-12-23]
+    /// then, for every face, slice and wide move, and a quarter, a half and a turn back. [Claude Opus 5.6, 2026-12-23]
     #[test]
     fn a_turn_ends_where_the_cube_does() {
         let rest = places(None);
         let numbered = Cube::from_stickers(std::array::from_fn(|i| i as u8));
-        for (face, name) in "URFDLB".chars().enumerate() {
-            for (more, quarters) in [("", 1.0), ("2", 2.0), ("'", -1.0)] {
-                let turned = numbered.apply(&format!("{name}{more}"));
-                let moved = places(Some((face, quarters * FRAC_PI_2)));
-                for (to, &from) in turned.stickers().iter().enumerate() {
-                    let off = apart(moved[from as usize], rest[to]);
-                    assert!(off < 1e-2, "{name}{more}: sticker {from} is {off} from place {to}");
-                }
+        for turn in turns() {
+            let (face, layers, quarters) = sliding(&turn).unwrap();
+            let turned = numbered.apply(&turn);
+            let moved = places(Some(Turning { face, layers, angle: quarters * FRAC_PI_2 }));
+            for (to, &from) in turned.stickers().iter().enumerate() {
+                let off = apart(moved[from as usize], rest[to]);
+                assert!(off < 1e-2, "{turn}: sticker {from} is {off} from place {to}");
             }
         }
     }
 
-    /// Breaks if a point jumps while its layer turns, leaves its circle, or goes the long way round.
+    /// Breaks if a point jumps while its layer turns, leaves its circle, goes the long way round, or moves with a layer at rest,
+    /// or if other circles are lit up than those turning. [Claude Opus 5.6, 2026-12-23]
     #[test]
     fn the_points_slide_along_their_circle() {
-        for face in 0..6 {
-            for way in [-1.0, 1.0] {
-                let mut last = places(None);
-                for step in 1..=200 {
-                    let now = places(Some((face, way * step as f32 / 100.0 * FRAC_PI_2)));
-                    for index in 0..54 {
-                        assert!(apart(last[index], now[index]) < 0.03, "face {face}, step {step}: sticker {index} jumps");
-                        let round = circles_of(index)
-                            .into_iter()
-                            .find(|&(axis, along)| axis == across(face) && along == if face < 3 { 1.0 } else { -1.0 });
-                        if let Some((axis, along)) = round {
+        for turn in turns() {
+            let (face, layers, quarters) = sliding(&turn).unwrap();
+            let mut last = places(None);
+            for step in 1..=200 {
+                let turning = Turning { face, layers, angle: quarters * step as f32 / 200.0 * FRAC_PI_2 };
+                let (now, lit) = (places(Some(turning)), turning_circles(&turning).collect::<Vec<_>>());
+                assert_eq!(lit.len(), layers.iter().filter(|layer| **layer).count());
+                for index in 0..54 {
+                    assert!(apart(last[index], now[index]) < 0.03, "{turn}, step {step}: sticker {index} jumps");
+                    match circles_of(index).into_iter().find(|on| lit.contains(on)) {
+                        Some((axis, along)) => {
                             let round = circle(axis, along);
-                            assert!((apart(now[index], round.centre) - round.radius).abs() < 1e-3);
+                            assert!((apart(now[index], round.centre) - round.radius).abs() < 1e-3, "{turn}: {index} leaves its circle");
                         }
+                        // On no circle that turns: at rest, or on the face of a layer that does
+                        None => assert!(turning.carries(&sticker(index).centre) || now[index] == last[index], "{turn}: {index} moves"),
                     }
-                    last = now;
                 }
+                last = now;
             }
         }
     }

@@ -2,7 +2,7 @@
 //! is an adapter, and skipped (said so) where there is none, as on a CI runner with no GPU.
 //! What breaks if one fails: the cube would be blank or the wrong colours on screen. [Claude Sonnet 5.5, 2026-12-18]
 
-use cube_view::geometry::{COLOURS, default_view, quads, view};
+use cube_view::geometry::{COLOURS, Turning, default_view, quads, view};
 use cube_view::gpu::{CubeGpu, SHADER};
 use cube_view::mesh::{MAX_QUADS, VERTICES_PER_QUAD, Vertex, build};
 
@@ -124,7 +124,7 @@ fn a_cube_drawn_off_screen_has_every_sticker_in_its_colour() {
 fn a_layer_mid_turn_and_an_srgb_target_draw_too() {
     let Some((device, queue)) = device() else { return };
     let colours: [u8; 54] = std::array::from_fn(|i| (i / 9) as u8);
-    let pieces = quads(&colours, Some((2, 0.6)), &view(-30.0, 25.0));
+    let pieces = quads(&colours, Some(Turning::of_face(2, 0.6)), &view(-30.0, 25.0));
     let mut vertices = Vec::new();
     let indices = build(&pieces, SIDE as f32, &mut vertices);
     for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {

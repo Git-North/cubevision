@@ -2,18 +2,20 @@
 
 use std::collections::VecDeque;
 
-use cube_core::Cube;
+use cube_core::{Cube, Family, layers, parse_move};
 use egui::{Color32, Pos2, Response, Sense, Shape, Stroke, Ui, Vec2};
 
-use crate::circles::{circle, circles_of, places};
-use crate::geometry::{IDENTITY, Mat3, Quad, mul, quads, view};
+use crate::circles::{circle, circles_of, places, turning_circles};
+use crate::geometry::{IDENTITY, Mat3, Quad, Turning, mul, quads, view};
 use crate::gpu::{self, CubeCallback};
 use crate::mesh;
 
-/// A face turn being played
+/// A move being played
 struct Playing {
     token: String,
+    /// The face its layers are counted from, and which turn
     face: usize,
+    layers: [bool; 3],
     /// Quarter turns, clockwise: 1, 2 or -1
     quarters: f32,
     /// When it started, in egui's clock (seconds)
@@ -33,8 +35,8 @@ pub struct CubeView {
     pub held: Mat3,
     /// Draw on the GPU (once `gpu::init` has run); false draws with egui's painter, as before
     pub gpu: bool,
-    /// The layer turning as last drawn, for a second view of the same moment
-    turning: Option<(usize, f32)>,
+    /// The layers turning as last drawn, for a second view of the same moment
+    turning: Option<Turning>,
 }
 
 /// The eye's yaw and pitch (degrees) after a drag of `moved` points: yaw wraps round, pitch stops at straight
@@ -43,16 +45,16 @@ pub fn dragged(yaw: f32, pitch: f32, moved: Vec2) -> (f32, f32) {
     ((yaw + moved.x * 0.5) % 360.0, (pitch + moved.y * 0.5).clamp(-89.0, 89.0))
 }
 
-/// A face turn's face and quarter turns, clockwise ("U", "R2", "F'"); None for anything else
-pub fn face_turn(token: &str) -> Option<(usize, f32)> {
-    let mut chars = token.chars();
-    let face = "URFDLB".find(chars.next()?)?;
-    match chars.as_str() {
-        "" => Some((face, 1.0)),
-        "2" | "2'" => Some((face, 2.0)),
-        "'" => Some((face, -1.0)),
-        _ => None,
+/// What: the layers a move turns and its quarter turns, clockwise seen from the face they are counted from: a face turn, a
+/// slice, a wide move. None for a turn of the whole cube, and for what is no move. Why read by cube-core: the picture then
+/// turns the very layers the move changes. [Claude Opus 5.6, 2026-12-23]
+pub fn sliding(token: &str) -> Option<(usize, [bool; 3], f32)> {
+    let turn = parse_move(token)?;
+    let (face, layers) = layers(&turn);
+    if matches!(turn.family, Family::X | Family::Y | Family::Z) || layers == [false; 3] {
+        return None;
     }
+    Some((face, layers, if turn.turns == 3 { -1.0 } else { f32::from(turn.turns) }))
 }
 
 /// The eye's yaw and pitch (degrees) a new view starts at, and `reset_view` returns to.
@@ -97,8 +99,8 @@ impl CubeView {
         self.playing = None;
     }
 
-    /// One more move to play: a face turn is shown turning, anything else (a rotation, a wide move, a slice)
-    /// changes the cube at once when its turn comes
+    /// One more move to play: a face turn, a slice and a wide move are shown turning, a turn of the whole cube
+    /// changes the cube at once when its turn comes. [Claude Opus 5.6, 2026-12-23]
     pub fn play(&mut self, token: &str) {
         self.waiting.push_back(token.to_owned());
     }
@@ -108,8 +110,8 @@ impl CubeView {
         self.playing.is_some() || !self.waiting.is_empty()
     }
 
-    /// The moves move on to time `now` (seconds); the layer turning and how far (radians), if any
-    pub fn advance(&mut self, now: f64) -> Option<(usize, f32)> {
+    /// The moves move on to time `now` (seconds); the layers turning, if any
+    pub fn advance(&mut self, now: f64) -> Option<Turning> {
         loop {
             if let Some(playing) = &self.playing {
                 // The more moves wait, the faster each goes: the cube catches up
@@ -117,14 +119,15 @@ impl CubeView {
                 let progress = ((now - playing.started) as f32 / seconds.max(1e-3)).clamp(0.0, 1.0);
                 if progress < 1.0 {
                     let eased = progress * progress * (3.0 - 2.0 * progress);
-                    return Some((playing.face, eased * playing.quarters * std::f32::consts::FRAC_PI_2));
+                    let angle = eased * playing.quarters * std::f32::consts::FRAC_PI_2;
+                    return Some(Turning { face: playing.face, layers: playing.layers, angle });
                 }
                 self.cube = self.cube.apply(&playing.token);
                 self.playing = None;
             }
             let token = self.waiting.pop_front()?;
-            match face_turn(&token) {
-                Some((face, quarters)) => self.playing = Some(Playing { token, face, quarters, started: now }),
+            match sliding(&token) {
+                Some((face, layers, quarters)) => self.playing = Some(Playing { token, face, layers, quarters, started: now }),
                 None => self.cube = self.cube.apply(&token),
             }
         }
@@ -160,14 +163,15 @@ impl CubeView {
     }
 
     /// What: the same cube at the same moment as nine circles and 54 points (see `circles`), in a square of `side` points. The
-    /// circle turning is lit up, and those of the sticker under the mouse. `letters`: the faces named on their middle points,
+    /// circles turning are lit up, and those of the sticker under the mouse. `letters`: the faces named on their middle points,
     /// for a cube held white on top and green in front. Why after `show`: as for `show_too`. [Claude Opus 5.6, 2026-12-23]
     pub fn show_circles(&self, ui: &mut Ui, side: f32, letters: bool) -> Response {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let half = side / 2.0;
+        // A little within the square: a dot at the edge of an outer circle, where a turn takes some, was cut in half. [Claude Opus 5.6, 2026-12-23]
+        let half = side / 2.0 * 0.93;
         let on = |[x, y]: [f32; 2]| rect.center() + Vec2::new(x, y) * half;
         let points = places(self.turning);
         let size = (half * 0.055).max(2.5);
@@ -176,10 +180,7 @@ impl CubeView {
             (0..54).min_by(|a, b| near(a).total_cmp(&near(b))).filter(|i| near(i) < size * 1.8)
         });
         let mut lit: Vec<(usize, f32)> = under.map(|i| circles_of(i).to_vec()).unwrap_or_default();
-        if let Some((face, _)) = self.turning {
-            // Faces come as top, right, front and then the opposite ones; axes as right, top, front
-            lit.push(([1, 0, 2][face % 3], if face < 3 { 1.0 } else { -1.0 }));
-        }
+        lit.extend(self.turning.iter().flat_map(turning_circles));
         let painter = ui.painter_at(rect);
         let line = |axis: usize, along: f32, stroke: Stroke| {
             let round = circle(axis, along);
@@ -476,12 +477,68 @@ mod tests {
     }
 
     #[test]
-    fn face_turns_are_told_from_the_rest() {
-        assert_eq!(face_turn("U"), Some((0, 1.0)));
-        assert_eq!(face_turn("B'"), Some((5, -1.0)));
-        assert_eq!(face_turn("R2"), Some((1, 2.0)));
-        for other in ["", "x", "y2", "Rw", "r", "M'", "U3", "2R"] {
-            assert_eq!(face_turn(other), None, "{other}");
+    fn what_slides_is_told_from_the_rest() {
+        let (own, middle, two) = ([true, false, false], [false, true, false], [true, true, false]);
+        for (token, want) in [
+            ("U", (0, own, 1.0)),
+            ("B'", (5, own, -1.0)),
+            ("R2", (1, own, 2.0)),
+            ("R2'", (1, own, 2.0)),
+            ("M", (4, middle, 1.0)),
+            ("E'", (3, middle, -1.0)),
+            ("S2", (2, middle, 2.0)),
+            ("r", (1, two, 1.0)),
+            ("Lw'", (4, two, -1.0)),
+        ] {
+            assert_eq!(sliding(token), Some(want), "{token}");
+        }
+        for other in ["", "x", "y2", "z'", "R4", "5U", "Q"] {
+            assert_eq!(sliding(other), None, "{other}");
+        }
+    }
+
+    /// Breaks if a dot or a circle reaches past the picture's square, where it is cut, at rest or on the way. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn the_circles_stay_in_their_square() {
+        let ctx = egui::Context::default();
+        for (side, turn) in [100.0, 134.0, 400.0].into_iter().flat_map(|side| ["Rw", "U", "f'", "Dw2", "l", "b"].map(|turn| (side, turn))) {
+            let mut cube = CubeView::new(Cube::solved());
+            cube.play(turn);
+            for step in 0..20 {
+                cube.turning = cube.advance(f64::from(step) * 0.01);
+                let mut square = egui::Rect::NOTHING;
+                let drawn = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| square = cube.show_circles(ui, side, false).rect);
+                });
+                for clipped in &drawn.shapes {
+                    if let Shape::Circle(round) = &clipped.shape {
+                        let reach = egui::Rect::from_center_size(round.center, Vec2::splat(2.0 * round.radius + round.stroke.width));
+                        assert!(square.contains_rect(reach), "{turn}, step {step}: {reach:?} is past {square:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Breaks if a slice or a wide move jumps, leaves another cube than the move does, or goes on after the cube was set
+    /// anew in the middle of it, as a step back in a replay does. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn slices_and_wide_moves_slide_and_end_on_the_cube_they_make() {
+        let start = Cube::solved().apply("R U2 F' L D2 B R'");
+        for token in ["M", "M'", "M2", "E", "E'", "E2", "S", "S'", "S2", "r", "Uw'", "f2", "Lw", "d'", "b"] {
+            let mut view = CubeView::new(start.clone());
+            view.play(token);
+            view.advance(0.0);
+            let half = view.advance(0.09).unwrap_or_else(|| panic!("{token} jumps"));
+            assert!(half.layers[1] && half.angle != 0.0, "{token}: {half:?}");
+            assert_eq!(view.advance(5.0), None);
+            assert_eq!(view.cube.stickers(), start.apply(token).stickers(), "{token}");
+            view.play(token);
+            view.advance(6.0);
+            assert!(view.advance(6.09).is_some());
+            view.set(start.clone());
+            assert_eq!(view.advance(6.1), None);
+            assert_eq!(view.cube.stickers(), start.stickers(), "{token}: set anew");
         }
     }
 
@@ -494,9 +551,9 @@ mod tests {
         let want = Cube::solved().apply("R y U2 M F'");
         assert_eq!(view.cube().colors(), want.colors());
         // Mid-way through the first: the R layer is turning, nothing is applied yet
-        assert_eq!(view.advance(0.0), Some((1, 0.0)));
-        let (face, angle) = view.advance(0.01).unwrap();
-        assert!(face == 1 && angle > 0.0 && angle < std::f32::consts::FRAC_PI_2);
+        assert_eq!(view.advance(0.0), Some(Turning::of_face(1, 0.0)));
+        let turning = view.advance(0.01).unwrap();
+        assert!(turning.face == 1 && turning.angle > 0.0 && turning.angle < std::f32::consts::FRAC_PI_2);
         assert!(view.busy());
         // Long after: all played, the cube at rest
         let mut now = 0.0;

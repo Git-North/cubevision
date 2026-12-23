@@ -84,8 +84,11 @@ fn cpu_cost() {
             view.yaw = frame as f32;
             let start = std::time::Instant::now();
             if on_gpu {
-                let pieces =
-                    cube_view::geometry::quads(&view.cube().colors(), Some((1, 0.5)), &cube_view::geometry::view(view.yaw, view.pitch));
+                let pieces = cube_view::geometry::quads(
+                    &view.cube().colors(),
+                    Some(cube_view::geometry::Turning::of_face(1, 0.5)),
+                    &cube_view::geometry::view(view.yaw, view.pitch),
+                );
                 cube_view::mesh::build(&pieces, 640.0, &mut vertices);
                 let made = start.elapsed();
                 gpu.upload(&device, &queue, 0, &vertices);
