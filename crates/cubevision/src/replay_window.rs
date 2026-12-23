@@ -632,6 +632,7 @@ mod tests {
                 let shapes = ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes;
                 out.clear();
                 shapes.iter().for_each(|clipped| texts(&clipped.shape, clipped.clip_rect, &mut out));
+                assert_eq!(crate::legible::hard_to_read(&shapes), [""; 0]);
             }
             let at = |name: &str| out.iter().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {out:?}")).1;
             let keys = at("Space").top();

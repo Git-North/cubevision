@@ -7,6 +7,9 @@ use cubevision::progress::{Known, Progress};
 use cubevision::window::{Next, Screen};
 use eframe::egui;
 
+#[path = "common/legible.rs"]
+mod legible;
+
 struct Rig<S> {
     ctx: egui::Context,
     screen: S,
@@ -14,6 +17,8 @@ struct Rig<S> {
     drawn: Vec<(String, egui::Rect, egui::Rect)>,
     /// A place of the window nothing was painted on
     bare: Option<egui::Pos2>,
+    /// The texts in sight that are cut short
+    cut: Vec<String>,
 }
 
 fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
@@ -33,11 +38,22 @@ fn painted(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<egui::Rect>) {
     }
 }
 
+/// The texts in sight that end in dots for want of room
+fn cut_short(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(text) if text.galley.elided && clip.contains(text.visual_bounding_rect().center()) => {
+            out.push(text.galley.text().to_owned());
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| cut_short(shape, clip, out)),
+        _ => {}
+    }
+}
+
 impl<S: Screen> Rig<S> {
     fn new(screen: S) -> Self {
         let ctx = egui::Context::default();
         cubevision::theme::install(&ctx);
-        let mut rig = Rig { ctx, screen, time: 0.0, drawn: Vec::new(), bare: None };
+        let mut rig = Rig { ctx, screen, time: 0.0, drawn: Vec::new(), bare: None, cut: Vec::new() };
         rig.frame(Vec::new());
         rig.frame(Vec::new());
         rig
@@ -51,6 +67,9 @@ impl<S: Screen> Rig<S> {
         let shapes = self.ctx.run(input, |ctx| next = self.screen.show(ctx)).shapes;
         self.drawn.clear();
         shapes.iter().for_each(|clipped| texts(&clipped.shape, clipped.clip_rect, &mut self.drawn));
+        assert_eq!(legible::hard_to_read(&shapes), [""; 0]);
+        self.cut.clear();
+        shapes.iter().for_each(|clipped| cut_short(&clipped.shape, clipped.clip_rect, &mut self.cut));
         let mut covers = Vec::new();
         shapes.iter().for_each(|clipped| painted(&clipped.shape, clipped.clip_rect, &mut covers));
         let places = (0..150 * 100).map(|i| egui::pos2((i % 150) as f32 * 6.0 + 3.0, (i / 150) as f32 * 6.0 + 3.0));
@@ -279,4 +298,23 @@ fn nothing_shows_through_the_window() {
     set.open_case(4);
     assert_eq!(Rig::new(set).bare, None);
     assert_eq!(Rig::new(MapScreen::default()).bare, None);
+}
+
+/// Breaks if a title is cut short in the smallest window: two lessons read "Your first solve: ..." and two sets "2-look OLL:
+/// ...", and only what was cut told them apart. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn no_title_is_cut_short() {
+    let mut lessons = Rig::new(LearnScreen::new(None));
+    for _ in 0..12 {
+        assert_eq!(lessons.cut, [""; 0]);
+        let delta = egui::vec2(0.0, -120.0);
+        let scroll = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: Default::default() };
+        // The pointer also passes over the list: each title is lit up, and still has to be legible
+        (0..6).for_each(|i| {
+            lessons.frame(vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0 + 70.0 * i as f32))]);
+        });
+        lessons.frame(vec![scroll]);
+    }
+    assert_eq!(Rig::new(LearnScreen::at("pll", None)).cut, [""; 0]);
+    assert_eq!(Rig::new(MapScreen::default()).cut, [""; 0]);
 }

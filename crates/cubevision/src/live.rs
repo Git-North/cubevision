@@ -659,6 +659,7 @@ mod tests {
         let mut out = String::new();
         let shapes = ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes;
         shapes.iter().for_each(|clipped| text(&clipped.shape, &mut out));
+        assert_eq!(crate::legible::hard_to_read(&shapes), [""; 0]);
         out
     }
 

@@ -417,14 +417,14 @@ impl Home {
                 Ok(()) => !scramble.is_empty(),
                 Err(e) => {
                     if !scramble.is_empty() {
-                        ui.label(egui::RichText::new(format!("{e:#}")).color(theme::ERROR));
+                        ui.label(theme::wrong(format!("{e:#}")));
                     }
                     false
                 }
             };
             let video = self.video.clone().filter(|video| video.is_file());
             if self.video.is_some() && video.is_none() {
-                ui.label(egui::RichText::new("That file was not found.").color(theme::ERROR));
+                ui.label(theme::wrong("That file was not found."));
             }
             let can = ready && self.gstreamer.is_none() && valid && video.is_some();
             // The example beside it, in the mode it is an example of; it needs nothing. [Claude Opus 5.6, 2026-12-22]
@@ -585,10 +585,10 @@ impl Home {
                     return;
                 }
                 if let Some(why) = self.gstreamer.clone() {
-                    ui.add(egui::Label::new(theme::faint(why)).wrap());
+                    ui.add(egui::Label::new(theme::noted(why)).wrap());
                 }
                 if let Some(failed) = &self.install_failed {
-                    ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
+                    ui.add(egui::Label::new(theme::wrong(failed)).wrap());
                 }
                 ui.horizontal_wrapped(|ui| {
                     if can && ui.button("Install GStreamer").on_hover_text("With winget, Windows' own installer").clicked() {
@@ -599,7 +599,7 @@ impl Home {
                         self.look_again();
                     }
                 });
-                ui.label(theme::faint(if can {
+                ui.label(theme::noted(if can {
                     "Or type this in a terminal, then press Check again:"
                 } else {
                     "Type this in a terminal, then press Check again:"
@@ -613,9 +613,9 @@ impl Home {
     /// library, the way out where no command is known. [Claude Opus 5.6, 2026-12-22]
     fn runtime_missing(&mut self, ui: &mut egui::Ui, why: &str) {
         theme::banner(ui, theme::WARNING, "Running the models needs ONNX Runtime, which was not found", |ui| {
-            ui.add(egui::Label::new(theme::faint(why)).wrap());
+            ui.add(egui::Label::new(theme::noted(why)).wrap());
             if let Some(command) = needs::runtime_command() {
-                ui.label(theme::faint("Type this in a terminal, then press Check again:"));
+                ui.label(theme::noted("Type this in a terminal, then press Check again:"));
                 theme::command(ui, command);
             }
             if ui.button("Check again").clicked() {
@@ -646,7 +646,7 @@ impl Home {
                 return;
             }
             if let Some(failed) = &self.download_failed {
-                ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
+                ui.add(egui::Label::new(theme::wrong(failed)).wrap());
             }
             ui.horizontal(|ui| {
                 if ui.button("Download the models").on_hover_text("About 70 MB, from cubevision's releases on GitHub").clicked() {
@@ -661,7 +661,7 @@ impl Home {
                 }
             });
             // On a line of its own: beside the button, a long path was wrapped onto the cube. [Claude Opus 5.6, 2026-12-22]
-            ui.add(egui::Label::new(theme::faint(format!("They go in {folder}"))).wrap());
+            ui.add(egui::Label::new(theme::noted(format!("They go in {folder}"))).wrap());
         });
     }
 }
@@ -918,6 +918,7 @@ mod tests {
         }
         let mut out = Vec::new();
         shapes.iter().for_each(|clipped| text(&clipped.shape, &mut out));
+        assert_eq!(crate::legible::hard_to_read(&shapes), [""; 0]);
         out
     }
 

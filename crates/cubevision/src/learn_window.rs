@@ -315,15 +315,9 @@ impl LearnScreen {
         let mut go = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let entry = |ui: &mut egui::Ui, open: bool, name: &str, more: String| {
-                let width = ui.available_width();
-                let button =
-                    egui::Button::selectable(open, name).right_text(theme::faint(more)).truncate().min_size(egui::vec2(width, 30.0));
-                ui.add(button).clicked()
-            };
             ui.label(theme::strong("Lessons", 15.0));
             for (i, lesson) in lessons().iter().enumerate() {
-                if entry(ui, self.place == Place::Lesson(i), &lesson.title, String::new()) {
+                if theme::entry(ui, self.place == Place::Lesson(i), &lesson.title, "") {
                     go = Some(Place::Lesson(i));
                 }
             }
@@ -335,7 +329,7 @@ impl LearnScreen {
                     ui.label(theme::strong(format!("Algorithms: {}", level_name(set.level).to_lowercase()), 15.0));
                 }
                 let known = self.progress.known(set);
-                if entry(ui, self.place == Place::Set(i), &set.name, format!("{known}/{}", set.cases.len())) {
+                if theme::entry(ui, self.place == Place::Set(i), &set.name, &format!("{known}/{}", set.cases.len())) {
                     go = Some(Place::Set(i));
                 }
             }

@@ -318,7 +318,7 @@ impl MapScreen {
             }
         });
         if let Some(wrong) = &self.wrong {
-            ui.label(egui::RichText::new(wrong).color(theme::ERROR));
+            ui.label(theme::wrong(wrong));
         }
         if let Some(own) = &mut self.own {
             if let [one] = &own.map.by[..] {
@@ -339,8 +339,7 @@ impl Screen for MapScreen {
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut go = None;
             for (i, name) in chapters().iter().map(|chapter| chapter.title.as_str()).chain(["Draw your own map"]).enumerate() {
-                let button = egui::Button::selectable(self.chapter == i, name).truncate().min_size(egui::vec2(ui.available_width(), 30.0));
-                if ui.add(button).clicked() {
+                if theme::entry(ui, self.chapter == i, name, "") {
                     go = Some(i);
                 }
             }
