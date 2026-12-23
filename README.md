@@ -41,7 +41,7 @@ turn it. Each move is written 10 frames after you make it (a third of a second a
 tracker is sure of it, and a written move never changes afterwards. A 3D cube plays the moves. Faces
 are named by the colour of their centre, so you can hold and rotate the cube any way you like. The cube on
 screen turns as yours does (a switch keeps it still), alone, with its back beside it, or next to one that
-stays still.
+stays still. It can also show its stickers as dots on nine circles, one for each layer, that slide as you turn.
 
 **Video: `cubevision video solve.mp4 --scramble "R U R' …"`.** Give a video of a solve and its scramble.
 cubevision returns every move of the solve, played on a 3D cube that turns as the cube did in the
@@ -58,7 +58,7 @@ sets of algorithms cubers use (F2L for all four slots, OLL, PLL, both in two ste
 Summer Variation, ZBLS, ZBLL), each case with its picture, several ways to solve it, and practice against
 the clock; how often a case comes up is told for the sets that are met by chance (not for WV, SV and ZBLS).
 A filmed solve is compared with them: its cross with the shortest one, its last pair, OLL and PLL with the
-usual way. The cube's map explains it as a graph, with maps to click through. The algorithms come from the
+usual way. The cube's map explains it as a graph, with maps to click through and the sticker graph of nine circles to turn. The algorithms come from the
 MIT-licensed [@moishy/algsets](https://jsr.io/@moishy/algsets); each is played on the cube by the tests,
 which also prove the sets whole. `scripts/update-algorithms.sh latest` brings them up to date.
 

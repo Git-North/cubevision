@@ -274,7 +274,7 @@ fn a_solve_is_written_with_its_scramble_and_its_stages() {
     let text = cubevision::replay::written(" R U F ", &solve());
     assert_eq!(
         text,
-        "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second\nNo pause of 0.5 s or more (read by cubevision)\n"
+        "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second\nNo pauses of 0.5 s or more (read by cubevision)\n"
     );
 }
 
@@ -297,13 +297,13 @@ fn the_time_spent_still_and_the_stages_made_together_are_told() {
     assert_eq!(pauses.first(), Some(&(2867.0, 4100.0)));
     assert!((pauses.iter().map(|(from, to)| to - from).sum::<f64>() - solve.pause).abs() < 1e-6);
     assert_eq!(stages[3].still, 4100.0 - 2867.0);
-    assert_eq!(stillness(solve), format!("Still for {:.2} s of it ({:.0} %)", solve.pause / 1000.0, solve.pause / 106.0));
+    assert_eq!(stillness(solve), format!("Paused for {:.2} s ({:.0} %)", solve.pause / 1000.0, solve.pause / 106.0));
     assert!(text.contains(&stillness(solve)));
     // On the screen too
     let mut rig = Rig::of(cubevision::example::shown());
     rig.frame(0.0, None);
     let words = rig.frame(0.01, None).1;
-    for said in [stillness(solve).as_str(), "with", "1.23 s still"] {
+    for said in [stillness(solve).as_str(), "with", "1.23 s pause"] {
         assert!(words.lines().any(|line| line == said), "{said} is not shown:\n{words}");
     }
     assert!(!words.lines().any(|line| line == "0 moves"), "{words}");
@@ -417,7 +417,7 @@ fn the_replay_tells_the_engine_and_the_time_per_frame() {
     let since = std::time::Instant::now();
     let words = loop {
         let (_, words) = rig.frame(0.01, None);
-        if words.contains("The video cannot be shown") {
+        if words.contains("Can't show the video") {
             break words;
         }
         assert!(since.elapsed().as_secs() < 20, "the video's failure is not said:\n{words}");
@@ -478,7 +478,7 @@ fn the_example_plays_without_a_video() {
     for said in [cubevision::example::ABOUT, "10.60", "40 moves", "OLL", "PLL", "Example"] {
         assert!(words.contains(said), "{said} is not shown:\n{words}");
     }
-    for said in ["cannot be shown", "Frames read", "Models on", "Stickers read"] {
+    for said in ["show the video", "Frames read", "Models on", "Stickers that match"] {
         assert!(!words.contains(said), "{said} is said of the example:\n{words}");
     }
 }

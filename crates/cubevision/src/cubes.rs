@@ -20,10 +20,12 @@ pub enum Second {
     Behind,
     /// The same side, kept still while the first one turns
     Still,
+    /// No cube: its stickers as points on nine circles, a circle for each layer. [Claude Opus 5.6, 2026-12-23]
+    Circles,
 }
 
 impl Second {
-    pub const ALL: [Second; 3] = [Second::None, Second::Behind, Second::Still];
+    pub const ALL: [Second; 4] = [Second::None, Second::Behind, Second::Still, Second::Circles];
 
     /// Its name in the settings' file
     pub fn key(self) -> &'static str {
@@ -31,6 +33,7 @@ impl Second {
             Second::None => "none",
             Second::Behind => "behind",
             Second::Still => "still",
+            Second::Circles => "circles",
         }
     }
 
@@ -41,8 +44,9 @@ impl Second {
     fn label(self) -> &'static str {
         match self {
             Second::None => "One cube",
-            Second::Behind => "Two: front and back",
-            Second::Still => "Two: turning and still",
+            Second::Behind => "Front and back",
+            Second::Still => "Turning and still",
+            Second::Circles => "Cube and circles",
         }
     }
 }
@@ -80,7 +84,8 @@ impl Look {
         self.second.store(second as u8, Ordering::Relaxed);
         let mut spin = self.spin() && why_not.is_none();
         let switch = ui.add_enabled(why_not.is_none(), egui::Button::selectable(spin, "Turn with my cube"));
-        let switch = switch.on_hover_text("The cube on screen is held as yours is").on_disabled_hover_text(why_not.unwrap_or_default());
+        let switch =
+            switch.on_hover_text("The cube on screen turns the way you hold yours").on_disabled_hover_text(why_not.unwrap_or_default());
         if switch.clicked() {
             spin = !spin;
             self.spin.store(spin, Ordering::Relaxed);
@@ -154,8 +159,16 @@ pub fn show(ui: &mut egui::Ui, cube: &mut CubeView, room: egui::Vec2, second: Se
                 ui.label(theme::faint(name));
             });
         };
-        let (first, other) = if second == Second::Behind { ("Front", "Back") } else { ("Turning", "Still") };
+        let (first, other) = match second {
+            Second::Behind => ("Front", "Back"),
+            Second::Circles => ("Cube", "Circles"),
+            _ => ("Turning", "Still"),
+        };
         named(ui, first, &mut |ui| drop(cube.show(ui, side)));
+        if second == Second::Circles {
+            named(ui, other, &mut |ui| drop(cube.show_circles(ui, side, false)));
+            return;
+        }
         let held = if second == Second::Behind { cube.held } else { *still };
         named(ui, other, &mut |ui| drop(cube.show_too(ui, side, &held, second == Second::Behind)));
     });

@@ -57,7 +57,7 @@ const TURNS: [(&str, f64); 40] = [
 ];
 
 /// Said at the foot of the replay, in place of what was measured while reading
-pub const ABOUT: &str = "An example that comes with cubevision, found in a rendered video of a solve";
+pub const ABOUT: &str = "This example comes with cubevision. It was read from a computer-made video of a solve";
 
 /// The example as its replay shows it. What a video alone gives (its frames, the cube's orientation) is left empty.
 pub fn shown() -> Shown {

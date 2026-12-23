@@ -2,12 +2,12 @@
 # Most are from @moishy/algsets, MIT licence, © Moshe Rosenberg; most were collected on SpeedCubeDB.
 # Turns of the top before and after an algorithm are left out: how you hold the cube decides them.
 
-= eoll | 2-look OLL: edges | beginner | edges-up | - | First step of the two-step way: makes the cross on top. Three cases only.
+= eoll | 2-look OLL: edges | beginner | edges-up | - | The first half of two-look OLL. These three cases make the yellow cross.
 line | Line |  | F R U R' U' F' ; f U R U' R' f' ; R U R' U' M' U R U' r'
 l-shape | L-shape |  | f R U R' U' f' ; F U R U' R' F' ; M' U M U2 M' U M ; M U M' U2 M U M' ; r U R' U' M U R U' R'
 dot | Dot |  | F R U R' U' F' f R U R' U' f' ; F R U R' U' S R U R' U' f' ; R U2 R2 F R F' U2 R' F R F' ; M' U2 M U2 M' U M U2 M' U2 M
 
-= ocll | 2-look OLL: corners | beginner | top-up | - | Second step of the two-step way: with the cross on top made, turns the corners up. Seven cases, and with the three edge cases they do any OLL.
+= ocll | 2-look OLL: corners | beginner | top-up | - | The second half of two-look OLL. Once you have the cross, these seven cases turn the corners yellow.
 oll-21 | OLL 21 (H) | H | R U R' U R U' R' U R U2 R' ; R U2 R' U' R U R' U' R U' R' ; F R U R' U' R U R' U' R U R' U' F' ; R' U' R U' R' U R U' R' U2 R
 oll-22 | OLL 22 (Pi) | Pi | R' U2 R2 U R2 U R2 U2 R' ; R U2 R2 U' R2 U' R2 U2 R ; f R U R' U' S' R U R' U' F' ; f R U R' U' f' F R U R' U' F'
 oll-23 | OLL 23 (Headlights) | Headlights | R2 D R' U2 R D' R' U2 R' ; R2 D' R U2 R' D R U2 R ; R U R' U R U2 R2 U' R U' R' U2 R ; R U R' U' R U' R' U2 R U' R' U2 R U R'
@@ -16,17 +16,17 @@ oll-25 | OLL 25 (Bowtie) | Bowtie | F' r U R' U' r' F R ; R U2 R D R' U2 R D' R2
 oll-26 | OLL 26 (Anti-Sune) | Anti-Sune | R U2 R' U' R U' R' ; R' U' R U' R' U2 R ; L' U' L U' L' U2 L ; L' U R U' L U R'
 oll-27 | OLL 27 (Sune) | Sune | R U R' U R U2 R' ; R' U2 R U R' U R ; L' U2 L U L' U L ; L U L' U L U2 L'
 
-= pll-corners | 2-look PLL: corners | beginner | corners | - | First step: puts the corners in their places. Two corners to swap side by side, or across.
+= pll-corners | 2-look PLL: corners | beginner | corners | - | The first half of two-look PLL. It puts the corners in place by swapping two of them, either next to each other or diagonally.
 t | T Permutation | Adjacent swap | R U R' U' R' F R2 U' R' U' R U R' F' ; F R U' R' U R U R2 F' R U R U' R' ; l b d' L' U' F U2 L' U' L' U L U' f' S M r u E U' R' ; R U R' U' R' F R2 U' R' U F' L' U L ; R2 u R2 u' R2 F2 u' F2 u F2
 y | Y Permutation | Diagonal swap | F R' F' R U R U' R' F R U' R' U R U R' F' ; F R U' R' U' R U R' F' R U R' U' R' F R F' ; F R' F R2 U' R' U' R U R' F' R U R' U' F' ; R2 U' R2 U' R2 U F U F' R2 F U' F' ; F R' F' R U R U' R2 U' R U R f' U' f
 
-= epll | 2-look PLL: edges | beginner | solved | - | Second step: the corners are right, and four cases put the edges in their places. The cube is solved.
+= epll | 2-look PLL: edges | beginner | solved | - | The second half of two-look PLL. The corners are in place, and these four cases finish the edges and solve the cube.
 h | H Permutation | Edges only | M2 U M2 U2 M2 U M2 ; M2 U' M2 U2 M2 U' M2 ; R2 S2 R2 U' R2 S2 R2 ; M2 U2 M2 U M2 U2 M2
 ua | Ua Permutation | Edges only | M2 U' M' U2 M U' M2 ; M2 U' M U2 M' U' M2 ; R' U R' U' R' U' R' U R U R2 ; R2 U R U R' U' R' U' R' U R'
 ub | Ub Permutation | Edges only | M2 U M' U2 M U M2 ; M2 U M U2 M' U M2 ; R U R' U R' U' R2 U' R' U R' U R ; R2 U' S' U2 S U' R2 ; R2 U' R' U' R U R U R U' R
 z | Z Permutation | Edges only | M U2 M2 U2 M U' M2 U' M2 ; M2 U M2 U M' U2 M2 U2 M' ; M' U' M2 U' M2 U' M' U2 M2 ; M2 U' M2 U' M' U2 M2 U2 M' ; M' U M2 U M2 U M' U2 M2
 
-= pll | PLL | intermediate | solved | - | Puts the last layer's pieces in their places once its top is one colour: the last step of CFOP. 21 cases, the first full set most cubers learn.
+= pll | PLL | intermediate | solved | - | The last step of CFOP. The top is already yellow, and one of these 21 algorithms moves the pieces to where they belong. For most cubers this is the first full set they learn.
 aa | Aa Permutation | Edge swap | x R2 D2 R U R' D2 R U' R x' ; x' R U' R D2 R' U R D2 R2 x ; R' B' R U' R D R' U R D' R2 B R
 ab | Ab Permutation | Edge swap | x R' U R' D2 R U' R' D2 R2 x' ; x' R2 D2 R' U' R D2 R' U R' x ; l' U R' D2 R U' R' D2 R2 x'
 e | E Permutation | Edge swap | x' D R U R' D' R U' R' D R U' R' D' R U R' x ; x' R U' R' D R U R' D' R U R' D R U' R' D' x ; R' U' R' D' R U' R' D R U R' D' R U R' D R2 ; R2 U F' R' U R U' R' U R U' R' U R U' F U' R2 ; x' L' U L D' L' U' L D L' U' L D' L' U L D
@@ -49,7 +49,7 @@ v | V Permutation | Diagonal swap | D2 R' U R D' R2 U' R' U R' U R' D' R U2 R' ;
 y | Y Permutation | Diagonal swap | F R' F' R U R U' R' F R U' R' U R U R' F' ; F R U' R' U' R U R' F' R U R' U' R' F R F' ; F R' F R2 U' R' U' R U R' F' R U R' U' F' ; R2 U' R2 U' R2 U F U F' R2 F U' F' ; F R' F' R U R U' R2 U' R U R f' U' f
 z | Z Permutation | Edges only | M U2 M2 U2 M U' M2 U' M2 ; M2 U M2 U M' U2 M2 U2 M' ; M' U' M2 U' M2 U' M' U2 M2 ; M2 U' M2 U' M' U2 M2 U2 M' ; M' U M2 U M2 U M' U2 M2
 
-= oll | OLL | intermediate | top-up | - | Turns the whole top one colour in one go. 57 cases: learn the two-step way first, then these group by group.
+= oll | OLL | intermediate | top-up | - | Turns the whole top yellow with one algorithm. There are 57 cases, so learn the two-step version first and then add these a group at a time.
 oll-1 | OLL 1 | Dot | R U2 R2 F R F' U2 R' F R F' ; R U' R2 D' r U' r' D R2 U R' ; f R U R' U' R f' U' r' U' R U M' ; L' U2 L2 F' L' F U2 L F' L' F
 oll-2 | OLL 2 | Dot | f U R U' R' f' F U R U' R' F' ; F R U R' U' F' f R U R' U' f' ; R U' R2 D' r U r' D R2 U R' ; F R U R' U' S R U R' U' f' ; r U r' U2 R U2 R' U2 r U' r'
 oll-3 | OLL 3 | Dot | f R U R' U' f' U' F R U R' U' F' ; R' F2 R2 U2 R' F R U2 R2 F2 R ; r' R2 U R' U r U2 r' U M' ; M R U R' U r U2 r' U M'
@@ -108,7 +108,7 @@ oll-55 | OLL 55 | I shape | R U2 R2 U' R U' R' U2 F R F' ; R' F U R U' R2 F' R2 
 oll-56 | OLL 56 | I shape | r U r' U R U' R' U R U' R' r U' r' ; r U r' U R U' R' M' U R U2 r' ; F R U R' U' R F' r U R' U' r' ; r' U' r U' R' U R U' R' U R r' U r
 oll-57 | OLL 57 | Corners oriented | R U R' U' M' U R U' r' ; R U' R' S' R U R' S ; R U R' S' R U' R' S ; R U R' U' R' r U R U' r'
 
-= f2l | F2L | intermediate | two-layers | front-right | Pairs a corner with its edge and puts both in the front right slot. Best understood rather than learnt by heart: use these where your own way is long.
+= f2l | F2L | intermediate | two-layers | front-right | Puts a corner and its edge into the front right slot together. You can work most of these out yourself, so look a case up when your own way feels long.
 f2l-1 | F2L 1 | Free Pairs | R U' R' ; R' F R F' ; y' r' U' R U M' ; y U F' L F L2 U L
 f2l-2 | F2L 2 | Free Pairs | F R' F' R ; y' U' R' U R ; F' U F ; y U' L' U L
 f2l-3 | F2L 3 | Free Pairs | F' U' F ; y' R' U' R ; y L' U' L ; S U R U' R' S'
@@ -151,7 +151,7 @@ f2l-39 | F2L 39 | Pieces In Slot | R U' R' U R U2 R' U R U' R' ; R U2 R U R' U R
 f2l-40 | F2L 40 | Pieces In Slot | r U' r' U2 r U r' R U R' ; F' L' U2 L F R U R' ; R U' R' F R U R' U' F' R U' R' ; R U' R' U' R U' R' U y' R' U' R
 f2l-41 | F2L 41 | Pieces In Slot | R U' R' r U' r' U2 r U r' ; R U' R' F' L' U2 L F ; R U R' U' y M U' R' F R U M' ; R U R' U' R U' R' U2 y' R' U' R
 
-= f2l-left | F2L, front left | intermediate | two-layers | front-left | The same 41 cases for the front left slot, without turning the cube.
+= f2l-left | F2L, front left | intermediate | two-layers | front-left | The same 41 cases for the front left slot, so you don't have to turn the cube.
 f2l-1 | F2L 1 | Free Pairs | F' r U r' ; F' L F L' ; y' U R U' R' ; d R U' R'
 f2l-2 | F2L 2 | Free Pairs | L' U L ; L F' L' F ; r U' r' F ; r' U' F U F' r
 f2l-3 | F2L 3 | Free Pairs | L' U' L ; R' F R U R' F' R ; y' S U R U' R' S' ; S' F U' F' U S
@@ -194,7 +194,7 @@ f2l-39 | F2L 39 | Pieces In Slot | L' U' L U L' U2 L U L' U' L ; F' L F L2 U2 L 
 f2l-40 | F2L 40 | Pieces In Slot | L' U L F R U2 R' F' ; L' U L l' U l U2 l' U' l ; L' U L R' F R U2 R' F' R ; L' U L U2 y L U L' U L U' L'
 f2l-41 | F2L 41 | Pieces In Slot | l' U l U2 l' U' l L' U' L ; L' U L U L' U L U' y' R U R' ; F R U2 R' F' L' U' L ; R' F R U2 R' F' R L' U' L
 
-= f2l-back-left | F2L, back left | advanced | two-layers | back-left | The same 41 cases for the back left slot, which you do not see: no turn of the cube needed.
+= f2l-back-left | F2L, back left | advanced | two-layers | back-left | The same 41 cases for the back left slot. You can't see this slot while you solve it, but you save turning the cube.
 f2l-1 | F2L 1 | Free Pairs | L U' L' ; L U2 L' ; L' f U f' ; r U B' U' B r'
 f2l-2 | F2L 2 | Free Pairs | l U L' U' M' ; f' L f ; y' U' L' U L ; d' R' U R
 f2l-3 | F2L 3 | Free Pairs | y R' U' R ; f' L' f ; R U B' U' B R' ; f' r' U z
@@ -280,7 +280,7 @@ f2l-39 | F2L 39 | Pieces In Slot | R' U' R U R' U2 R U R' U' R ; R' U R U R' U' 
 f2l-40 | F2L 40 | Pieces In Slot | R' U R r' U r U2 r' U' r ; R' F' U2 F R f R f' ; R' U R f U R2 U' f' ; R2 F' U' F U R U' R
 f2l-41 | F2L 41 | Pieces In Slot | r' U r U2 r' U' r R' U' R ; R' U R' U' F' U F R2 ; f R' f' U2 R' U' R U' R' U R ; f R' f' U2 R' U' R U2 R' U2 R
 
-= coll | COLL | advanced | corners | - | When the top's edges are up already: turns the corners up and puts them in their places together. What is left is an edge PLL, or nothing.
+= coll | COLL | advanced | corners | - | For when the top edges are already yellow. It solves the four corners completely, and then only the edges are left to place.
 as-1 | AS 1 | Anti-Sune | R U2 R' U' R U' R' ; R' U' R U' R' U2 R ; L' U' L U' L' U2 L ; L U2 L' U' L U' L'
 as-2 | AS 2 | Anti-Sune | R2 D R' U R D' R' U R' U' R U' R' ; R' U' R U' R' U R' D' R U R' D R2 ; R U R' f' U' R U2 R' U' R U' R' f R U' R'
 as-3 | AS 3 | Anti-Sune | R2 D R' U2 R D' R2 U' R U' R' ; R' U' F' R U R' U' R' F R2 U' R' U R ; M F' r U R' U2 r' F2 r ; f' L F L' U2 L' U2 L U2 S
@@ -322,7 +322,7 @@ h-2 | H 2 | H | F R U' R' U R U2 R' U' R U R' U' F' ; f R2 S' U' R2 U' R2 U R2 F
 h-3 | H 3 | H | R U R' U R U L' U R' U' L ; R U R' U R U r' F R' F' r ; R' F' R U2 R U2 R' F U' R U' R' ; R U R2 D' R U2 R' D R U' R U2 R'
 h-4 | H 4 | H | F R U R' U' R U R' U' R U R' U' F' ; F U R U' R' U R U' R' U R U' R' F'
 
-= wv | Winter Variation | advanced | top-up | front-right | Puts the last pair in, joined on top, and turns the top's corners up with it. For when the edges are up already.
+= wv | Winter Variation | advanced | top-up | front-right | Puts in the last pair and turns the top corners yellow at the same time. The pair has to be joined and the top edges already yellow.
 wv-1 | WV 1 |  | L' U2 R U R' U2 L ; L' U2 R U2 R' U2 L ; f' L U L' U' L' f ; R' D' R U R' D R U' R U' R'
 wv-2 | WV 2 |  | R U' R' ; R U R' U' R U R' U' R U R' U' R U R' U' R U R' ; l F' l'
 wv-3 | WV 3 |  | R' F R U R U' R' F' ; L U' R U L' U R' ; R U' R' U F R' F' r U R U' r' ; R' F R F' U L U F U' F' L'
@@ -351,7 +351,7 @@ wv-25 | WV 25 |  | R U2 R2 U2 R U R' U R ; R U2 R' U R U R' U R U2 R' ; R U' R' 
 wv-26 | WV 26 |  | R U' R2 U' R U' R' U2 R ; R U R' U F2 L' U L U' L' U' L F2 ; R' D' R U' R' D R2 U' r' l' U R U' R' L ; R U' R' U R U2 R' U' R U' R'
 wv-27 | WV 27 |  | R U R' U' R U R' U' R U' R' ; R U' R' F R U R' U' R U R' U' R U R' U' F' ; R U' R' U' R U R' U R U' R' U R U2 R' ; R U' R' U R' U' R U' R' U R U' R' U2 R
 
-= cmll | CMLL | advanced | block-corners | - | Roux: with the two blocks made, turns the four top corners up and puts them in their places. The middle slice and the top's edges come after. Picked by the program, the shortest of all it knows.
+= cmll | CMLL | advanced | block-corners | - | Solves the four top corners in Roux, after the two blocks. The middle slice and the top edges can be anywhere. For each case the app starts with the shortest algorithm it has.
 as-1 | Anti-Sune 1 | Anti-Sune | r U2 R' U' R U' r' ; l U2 L' U' L U' l' ; r' U' R U' R' U2 r ; l' U' L U' L' U2 l
 as-2 | Anti-Sune 2 | Anti-Sune | R' F U2 F' R F R' U2 R F' ; F U' R2 D R' U' R D' R2 U F' ; R' F2 R2 U2 R' F' R U2 R2 F2 R ; R' F U2 R' D' R U2 R' D R F' R
 as-3 | Anti-Sune 3 | Anti-Sune | M F' r U R' U2 r' F2 r ; x M U' L U R' U2 L' U2 L ; f' L F L' U2 L' U2 L U2 S ; L' R U' L U R' U2 L' U2 L
@@ -395,7 +395,7 @@ h-4 | H 4 | H | f R f' U R' U R U' R2 F R F' R ; F R' F R F' R U2 R' F R' F' R F
 t | Turned up already 1 | Turned up already | L' R' U2 R U R' U2 L U' R ; R' U L' U2 R U' R' U2 R L ; l' U R' D2 R U' R' D2 R2 x' ; R2 u R2 u' R2 F2 u' F2 u F2
 y | Turned up already 2 | Turned up already | R2 U' R2 U' R2 U F U F' R2 F U' F' ; R' U L' U2 R U' L R' U L' U2 R U' L ; F R' F' R U R U' R2 U' R U R f' U' f ; R' U R' U' y R' F' R2 U' R' U R' F R F
 
-= sv | Summer Variation | expert | top-up | front-right | Winter Variation's twin: the last pair goes in the other way round, and the corners turn up with it.
+= sv | Summer Variation | expert | top-up | front-right | Like Winter Variation, for a last pair that's joined the other way round.
 sv-1 | SV 1 |  | R' D' r U2 r' D R ; L R U' R' U L' U2 R U' R' ; R U R' U2 L U' R U R' L' ; R U R D R' U2 R D' R' U2 R'
 sv-2 | SV 2 |  | R' D' R U R' D R U R U R' ; L' R U R' U L U R U2 L' U' L U2 R' ; R U R' U2 R U R' U R U2 R' ; R U R' U R' U2 R U R' U R
 sv-3 | SV 3 |  | R U R D R' U R D' R' U' R' ; R L U' R' U' L' U' L U' L' ; R U' R' U' R2 D R' U' R D' R2 ; M x D L U L' D' L R'
@@ -424,7 +424,7 @@ sv-25 | SV 25 |  | R U R D' R U' R' D R U R ; R U2 R' U R U' R' U R U' R' U R U2
 sv-26 | SV 26 |  | R U R D R' U R D' R2
 sv-27 | SV 27 |  | R' U L U' R2 U R' L' ; R U R' U' R U2 R' U' R U' R' ; R U R' U2 R' U' R U' R' U2 R
 
-= zbls | ZBLS | expert | edges-up | front-right | Puts the last pair in and turns the top's edges up with it, for ZBLL to finish the cube.
+= zbls | ZBLS | expert | edges-up | front-right | Puts in the last pair and turns the top edges yellow at the same time, so that you can finish with ZBLL.
 f2l-1-1 |  | F2L 1 | R U' R'
 f2l-1-2 |  | F2L 1 | R' F R F' ; M' U R U' r'
 f2l-1-3 |  | F2L 1 | R' F R F' R U2 R' ; R B U' B' R' ; R' F R F2 U F ; F2 r U r' F ; y' U2 R2 F R F' R
@@ -728,7 +728,7 @@ f2l-40-5 |  | F2L 40 | r U' r' U2 r U r' R U R' ; R' F R D R U R U' R2 D' F'
 f2l-41-1 |  | F2L 41 | R U R' F U R U' R' F' R U R' ; R U R' U' R U' R' U2 F' U' F
 f2l-41-5 |  | F2L 41 | R U' M' U' r' U2 r U r'
 
-= zbll | ZBLL | expert | solved | - | Solves the whole last layer at once when its edges are up: 472 cases, the largest set speedcubers learn.
+= zbll | ZBLL | expert | solved | - | Solves the whole last layer in one go when the top edges are already yellow. It has 472 cases, and few cubers learn them all.
 t-1 | ZBLL T 1 | T | L' U L U2 R' L' U L U R U R' U R ; R' U R U2 R' L' U R U L U r' F r ; S R B' U' R2 U B U' R2 U R' S' ; L' U R' U' L R U2 R' U R U R' U R ; R' F' R U2 R U2 R' F R' U' R2 U' R2 U2 R
 t-2 | ZBLL T 2 | T | L' U R' U' L U' R' U2 R' U R' U' R U2 R2 ; F' R U2 R' U2 R' F U2 R U R U' R2 U2 R ; M U M' F' L F L' U' L' U l U' M' ; R' D U R' U2 R U' R' U' R D' R U R' U2 R ; F R U2 R' F' S R' F R S' U2 R' F' R
 t-3 | ZBLL T 3 | T | R' U' R U R' F2 R U2 R' U2 R' F2 R2 ; R2 D' r U2 r' R U R' D R U R ; r U2 r' U2 r' F2 r F2 L' U L U' L' U2 L ; R2 D' r U2 M U R' D R U R

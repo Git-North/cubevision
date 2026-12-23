@@ -143,7 +143,7 @@ fn a_round_of_practice_is_timed_and_kept() {
     let _ = std::fs::remove_file(&file);
     let mut rig = Rig::new(LearnScreen::at("pll", Some(file.clone())));
     rig.click("Practise");
-    assert!(rig.says("From a solved cube") && rig.says("Start the clock (Space)"), "{:?}", rig.all());
+    assert!(rig.says("Hold a solved cube") && rig.says("Start the clock (Space)"), "{:?}", rig.all());
     rig.key(egui::Key::Space);
     assert!(rig.says("Solved: stop (Space)"));
     for _ in 0..5 {
@@ -249,9 +249,9 @@ fn every_chapter_opens_and_any_map_can_be_drawn() {
         rig.fits(&chapter.id);
     }
     rig.click("Draw your own map");
-    assert!(rig.says("It comes back after 6 times.") && rig.says("6 points"), "{:?}", rig.all());
+    assert!(rig.says("It comes back after 6 times.") && rig.says("6 positions"), "{:?}", rig.all());
     rig.click("R2, F2");
-    assert!(rig.says("12 points"), "{:?}", rig.all());
+    assert!(rig.says("12 positions"), "{:?}", rig.all());
     rig.fits("own");
     rig.screen.draw("R, banana");
     rig.frame(Vec::new());

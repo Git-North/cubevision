@@ -314,9 +314,9 @@ fn result(r: &VisionResult, mismatch: bool, start_at: f64, device: &str, seconds
         })
         .collect();
     let warning = if mismatch {
-        Some("the scramble does not seem to be this solve's")
+        Some("the scramble doesn't seem to match this solve")
     } else if !r.solved {
-        Some("some turns could not be followed: the moves found do not end on a solved cube")
+        Some("the moves found don't end on a solved cube, so some turns are missing")
     } else {
         None
     };
@@ -907,7 +907,7 @@ mod tests {
         assert_eq!((ok["frames"].as_u64(), ok["cubeFound"].as_u64(), ok["device"].as_str()), (Some(30), Some(30), Some("cpu")));
         assert_eq!(ok["seconds"].as_f64(), Some(1.5));
         if !r.solved {
-            assert!(ok["warning"].as_str().unwrap().contains("could not be followed"), "{ok}");
+            assert!(ok["warning"].as_str().unwrap().contains("some turns are missing"), "{ok}");
         }
         let odd = result(&r, true, 500.0, "cpu", 1.5, 30, 30);
         assert_eq!((odd["solved"].as_bool(), odd["steps"].as_array().map(Vec::len)), (Some(false), Some(0)));

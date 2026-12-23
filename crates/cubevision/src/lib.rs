@@ -6,6 +6,7 @@ pub mod check;
 pub mod coach;
 pub mod colours;
 pub mod cubes;
+pub mod demo;
 pub mod example;
 pub mod fetch;
 pub mod json;

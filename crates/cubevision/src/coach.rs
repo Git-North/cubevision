@@ -26,7 +26,7 @@ impl Met {
     pub fn words(&self) -> String {
         let usual = face_turns(&self.case.algs[0]);
         let turns = |n: usize| if n == 1 { "1 turn".to_owned() } else { format!("{n} turns") };
-        format!("{}: {}. You took {}, the usual way takes {}.", self.step, self.case.name, turns(self.taken as usize), turns(usual))
+        format!("{}: {}. You used {} and the usual algorithm has {}.", self.step, self.case.name, turns(self.taken as usize), turns(usual))
     }
 }
 

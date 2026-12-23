@@ -25,7 +25,7 @@ struct Cli {
     /// Without a command: the window, on its first screen
     #[command(subcommand)]
     command: Option<Command>,
-    /// The folder of the models (default: `models` next to the program if it is there, else in the user's data folder)
+    /// Folder with the models (default: `models` next to the program if it exists, otherwise your data folder)
     #[arg(long, env = "CUBE_MODELS")]
     models: Option<PathBuf>,
     #[arg(long, value_name = "PNG", hide = true)]
@@ -44,23 +44,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// The moves turned in front of the camera, as they are made, on a 3D cube
+    /// Follow a cube in front of the camera and write down its moves
     Live(LiveArgs),
-    /// The moves of a solve filmed, from its video and its scramble, played back on a 3D cube
+    /// Read the moves of a solve from its video and scramble, and play them on a 3D cube
     Video(VideoArgs),
-    /// Asks for moves from a solved cube and saves the camera's crops of it, labelled with the cube's state
+    /// Take labelled pictures of your cube, for training the reader
     Label(LabelArgs),
-    /// Tells, without a window, whether the models run on a device and how fast, and what the camera gives
+    /// Check whether the models run on this computer, how fast they are, and what the camera delivers
     Check(CheckArgs),
-    /// Downloads the released models into the models' folder, and checks them
+    /// Download the models and check the files
     FetchModels(FetchArgs),
-    /// Times each step on a video: capture, detector, crops, reader, live tracker, decoder
+    /// Measure how long each step takes on a video
     Bench(BenchArgs),
-    /// Scores a video's reconstruction against the truth of a synthetic solve
+    /// Compare the moves read from a computer-made video with the real ones
     Eval(EvalArgs),
-    /// Tells, without a window, whether GStreamer (to read a camera or a video) can be used, and what to do if not
+    /// Check whether GStreamer works, and how to install it if it doesn't
     Needs,
-    /// A localhost API for a timer: the camera read during each solve, its moves and CFOP splits answered
+    /// Run a local API that a timer can use to read each solve through the camera
     Serve(ServeArgs),
 }
 
@@ -69,7 +69,7 @@ struct ServeArgs {
     /// The port, on 127.0.0.1
     #[arg(long, default_value_t = 4731)]
     port: u16,
-    /// A page that may drive it (its origin, as http://localhost:4730); several may be named, "*" for any
+    /// Web page allowed to use it, given as its origin (http://localhost:4730). Can be repeated; "*" allows any page
     #[arg(long = "allow-origin", default_values_t = ["http://localhost:4730".to_string(), "http://localhost:5173".to_string()])]
     origins: Vec<String>,
     /// Which camera: /dev/video<N>
@@ -82,13 +82,13 @@ struct ServeArgs {
     height: u32,
     #[arg(long, default_value_t = 30)]
     fps: u32,
-    /// The part of the frame read, W:H:X:Y (default: all of it, scaled to 1280 wide)
+    /// Part of the frame to read, as W:H:X:Y (default: the whole frame, scaled to 1280 wide)
     #[arg(long)]
     crop: Option<String>,
     /// Camera controls set with v4l2-ctl before it opens, as name=value,name=value
     #[arg(long)]
     controls: Option<String>,
-    /// A video played at its own pace in place of the camera, to try it without one
+    /// Use a video instead of the camera
     #[arg(long, value_name = "VIDEO")]
     source: Option<PathBuf>,
     #[command(flatten)]
@@ -105,7 +105,7 @@ struct Shared {
     /// Where the models run: cpu, cuda, directml, openvino-cpu, openvino-gpu, openvino-npu, migraphx, coreml, coreml-gpu, coreml-ane (default: the first that works)
     #[arg(long)]
     device: Option<Device>,
-    /// The folder of the models (default: `models` next to the program if it is there, else in the user's data folder)
+    /// Folder with the models (default: `models` next to the program if it exists, otherwise your data folder)
     #[arg(long, env = "CUBE_MODELS")]
     models: Option<PathBuf>,
 }
@@ -115,13 +115,13 @@ struct LabelArgs {
     /// The session's folder (default: cubevision-labels/session-<time> in the current folder)
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Where and how it is filmed (the room, the light, the cube), kept with the images
+    /// Note saved with the pictures: the room, the lighting, the cube
     #[arg(long, default_value = "")]
     note: String,
-    /// Moves that scramble in a sequence (as many undo them)
+    /// Number of scrambling moves in a sequence. The same number undoes them
     #[arg(long, default_value_t = 20)]
     length: usize,
-    /// The moves asked for come from it (default: the time)
+    /// Seed for choosing the moves (default: the current time)
     #[arg(long)]
     seed: Option<u64>,
     #[arg(long, hide = true)]
@@ -164,16 +164,16 @@ struct EvalArgs {
 
 #[derive(clap::Args)]
 struct CheckArgs {
-    /// Seconds the models are timed, and the camera read
+    /// How many seconds to time the models and read the camera
     #[arg(long, default_value_t = 10.0)]
     seconds: f64,
-    /// Also read the camera with the models, as the live mode does
+    /// Also run the models on the camera's picture, like live mode
     #[arg(long)]
     with_camera: bool,
     /// Which camera: 0 is the system's first
     #[arg(long, default_value_t = 0)]
     camera: u32,
-    /// With the camera: save the crop where the reader saw the most of a cube to this PNG, to look at
+    /// With the camera, save the clearest picture of the cube to this PNG
     #[arg(long, value_name = "PNG")]
     save_crop: Option<PathBuf>,
     #[command(flatten)]
@@ -185,14 +185,14 @@ struct LiveArgs {
     /// Which camera: 0 is the system's first
     #[arg(long, default_value_t = 0)]
     camera: u32,
-    /// The size and rate asked of the camera; it gives the closest it has
+    /// Size and frame rate to ask the camera for. It uses the closest it has
     #[arg(long, default_value_t = 1280)]
     width: u32,
     #[arg(long, default_value_t = 720)]
     height: u32,
     #[arg(long, default_value_t = 30)]
     fps: u32,
-    /// A video played at its own pace in place of the camera, to try the live mode without one
+    /// Use a video instead of the camera
     #[arg(long, value_name = "VIDEO")]
     source: Option<PathBuf>,
     /// The scramble the cube starts from, held white on top and green in front (default: solved)
@@ -215,7 +215,7 @@ struct VideoArgs {
     /// Colour in front when scrambling
     #[arg(long, default_value = "green")]
     front: String,
-    /// Colour of the cross (default: the one the solve shows)
+    /// Colour of the cross (default: found from the solve)
     #[arg(long)]
     cross: Option<String>,
     /// Print the result as JSON, without opening a window
@@ -224,10 +224,10 @@ struct VideoArgs {
     /// Print the result as text, without opening a window
     #[arg(long)]
     no_window: bool,
-    /// Read frame by frame, the detector looking at one frame in so many once the cube is read (default: batches, every frame)
+    /// Read frame by frame and look for the cube only in every Nth frame (default: every frame, in batches)
     #[arg(long, value_name = "FRAMES")]
     detect_every: Option<u32>,
-    /// Also write the frames as they were read to this file (JSON), to study the decoding alone
+    /// Also save what was read from each frame to this JSON file
     #[arg(long, value_name = "FILE")]
     dump: Option<PathBuf>,
     #[command(flatten)]
@@ -241,7 +241,8 @@ fn models_dir(named: &Option<PathBuf>) -> Result<PathBuf> {
     }
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
     let data = cubevision::platform::data_dir(std::env::consts::OS, |name| std::env::var_os(name));
-    cubevision::fetch::folder(beside.as_deref(), data.as_deref()).context("the models' folder is not known: name it with --models")
+    cubevision::fetch::folder(beside.as_deref(), data.as_deref())
+        .context("there's no default folder for the models here. Choose one with --models")
 }
 
 /// What: the engine whose bundled runtime runs this device (None: none does, the system's is left to load).

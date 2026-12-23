@@ -153,7 +153,7 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
         let t = time_at(at.x);
         if let Some(stage) = stages.iter().find(|stage| t >= stage.from && t < stage.to) {
             let still = pauses.iter().find(|(start, end)| t >= *start && t < *end);
-            let still = still.map_or(String::new(), |(start, end)| format!("\nStill for {:.2} s here", (end - start) / 1000.0));
+            let still = still.map_or(String::new(), |(start, end)| format!("\nPaused here for {:.2} s", (end - start) / 1000.0));
             response.on_hover_text_at_pointer(format!(
                 "{}: {:.2} s, {} moves{still}",
                 stage.name(),
@@ -171,12 +171,12 @@ fn teach(ui: &mut egui::Ui, lesson: &Lesson) {
         return;
     }
     ui.add_space(10.0);
-    ui.label(theme::title("What this solve can teach"));
+    ui.label(theme::title("How to improve this solve"));
     if let Some(found) = &lesson.cross {
         ui.add(egui::Label::new(theme::muted(coach::cross_words(found))).wrap());
         if found.made.len() > found.best.len() {
             cross_chart(ui, found, 96.0);
-            ui.add(egui::Label::new(theme::faint("Turns left to the cross after each turn: yours, and in green the shortest")).wrap());
+            ui.add(egui::Label::new(theme::faint("Turns left until the cross is done. The green line is the shortest solution")).wrap());
         }
     }
     for met in &lesson.met {
@@ -327,7 +327,7 @@ impl Screen for ReplayScreen {
 
         let title = self.shown.title.clone();
         let home = theme::top_bar(ctx, "Video", theme::VIDEO, |ui| {
-            let why_not = (!self.replay.follows()).then_some("Nothing tells how the cube was held in this solve");
+            let why_not = (!self.replay.follows()).then_some("This solve has no information on how the cube was held");
             self.look.controls(ui, why_not);
             ui.add(egui::Label::new(theme::faint(title)).truncate());
         });
@@ -335,7 +335,7 @@ impl Screen for ReplayScreen {
             vec![
                 crate::solve::models_line(&self.shown.device, self.shown.ms_per_frame),
                 format!("Frames read: {} of {}", self.shown.result.read_frames, self.shown.result.frames),
-                format!("Stickers read that fit the moves: {:.1} %", self.shown.result.agreement * 100.0),
+                format!("Stickers that match the moves: {:.1} %", self.shown.result.agreement * 100.0),
                 if self.shown.mirrored { "The video is mirrored".to_owned() } else { String::new() },
             ]
         } else {
@@ -363,10 +363,10 @@ impl Screen for ReplayScreen {
                     }
                     self.play.playing = !self.play.playing;
                 }
-                if ui.button("Back a move").on_hover_text("Left arrow").clicked() {
+                if ui.button("Previous move").on_hover_text("Left arrow").clicked() {
                     self.step(false);
                 }
-                if ui.button("On a move").on_hover_text("Right arrow").clicked() {
+                if ui.button("Next move").on_hover_text("Right arrow").clicked() {
                     self.step(true);
                 }
                 ui.add_space(8.0);
@@ -402,9 +402,9 @@ impl Screen for ReplayScreen {
                     });
                     ui.label(theme::muted(format!("{} moves, {:.2} turns a second", rec.moves, rec.tps)));
                     ui.label(theme::muted(stillness(rec)))
-                        .on_hover_text("Pauses of half a second or more between two turns: the pale lines on the bar below");
+                        .on_hover_text("Pauses of half a second or more. They're the pale lines on the bar below");
                     if let Some(warning) = &self.shown.warning {
-                        theme::banner(ui, theme::WARNING, "Not followed to the end", |ui| {
+                        theme::banner(ui, theme::WARNING, "Some moves are missing", |ui| {
                             ui.add(egui::Label::new(warning.as_str()).wrap());
                         });
                     }
@@ -429,7 +429,7 @@ impl Screen for ReplayScreen {
                                 });
                                 if let Some(before) = finished_with(&self.stages, i) {
                                     ui.label(theme::faint("with"));
-                                    ui.label(theme::faint(before.name())).on_hover_text("Already made when that one was done");
+                                    ui.label(theme::faint(before.name())).on_hover_text("It was already solved when that step ended");
                                     ui.end_row();
                                     continue;
                                 }
@@ -442,9 +442,9 @@ impl Screen for ReplayScreen {
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 1.0;
                                         ui.add(moves);
-                                        let still = theme::faint(format!("{:.2} s still", stage.still / 1000.0));
+                                        let still = theme::faint(format!("{:.2} s pause", stage.still / 1000.0));
                                         ui.add(egui::Label::new(still).extend())
-                                            .on_hover_text("The pause before its first turn: looking for its pieces");
+                                            .on_hover_text("The pause before the first turn of this step");
                                     });
                                 }
                                 ui.add(egui::Label::new(theme::faint(split.alg.as_str())).wrap());
@@ -455,12 +455,12 @@ impl Screen for ReplayScreen {
                     stage_asked = go;
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Copy the solve").on_hover_text("The scramble and each stage's moves, as text").clicked() {
+                        if ui.button("Copy the solve").on_hover_text("Copy the scramble and the moves as text").clicked() {
                             ctx.copy_text(written(&self.shown.scramble, rec));
                             self.copied = Some(now);
                         }
                         // To show the solve to someone without the video. [Claude Opus 5.6, 2026-12-23]
-                        if ui.button("Copy a link").on_hover_text("Plays the scramble and the moves on the web, in Twizzle").clicked() {
+                        if ui.button("Copy a link").on_hover_text("Copy a link that plays this solve on the Twizzle website").clicked() {
                             ctx.copy_text(link(&r.hold, &self.shown.scramble, rec));
                             self.copied = Some(now);
                         }
@@ -485,7 +485,7 @@ impl Screen for ReplayScreen {
                     ui.label(theme::faint(format!("Wide moves: {wide}; slices: {slices}")));
                     if !r.gaps.is_empty() {
                         let at: Vec<String> = r.gaps.iter().map(|g| format!("{:.1} s", g / 1000.0)).collect();
-                        ui.label(theme::faint(format!("Turns not followed around: {}", at.join(", "))));
+                        ui.label(theme::faint(format!("Some turns may be missing around {}", at.join(", "))));
                     }
                     teach(ui, &self.lesson);
                 });
@@ -522,7 +522,7 @@ impl Screen for ReplayScreen {
                 } else if let Some(error) = self.frames.error() {
                     ui.add_sized(
                         [ui.available_width() - height, height],
-                        egui::Label::new(theme::muted(format!("The video cannot be shown: {error}"))).wrap(),
+                        egui::Label::new(theme::muted(format!("Can't show the video: {error}"))).wrap(),
                     );
                 }
                 let two = second != cubes::Second::None;

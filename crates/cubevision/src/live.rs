@@ -331,7 +331,7 @@ pub(crate) fn died(worker: Option<&std::thread::JoinHandle<()>>) -> Option<Strin
 
 /// Said of work that ended without a word of its own
 pub(crate) const CRASHED: &str =
-    "cubevision made a mistake of its own and this stopped. Go back Home and start again; the terminal it was started from tells more.";
+    "Something went wrong inside cubevision. Go Home and start again. If you opened it from a terminal, there are details there.";
 
 /// The camera's picture drawn as large as fits above `below` points of text, its corners rounded; where it is
 pub(crate) fn picture(ui: &mut egui::Ui, texture: &egui::TextureHandle, below: f32) -> egui::Rect {
@@ -519,14 +519,14 @@ impl Screen for LiveScreen {
         let mut mirror = self.mirror.load(Ordering::Relaxed);
         let camera = self.camera;
         let home = theme::top_bar(ctx, "Live", theme::LIVE, |ui| {
-            if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Show the camera as a mirror does").changed() {
+            if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Flip the picture like a mirror").changed() {
                 self.mirror.store(mirror, Ordering::Relaxed);
             }
-            let why_not = (tells_hold == Some(false)).then_some("These models do not tell how the cube is held");
+            let why_not = (tells_hold == Some(false)).then_some("These models can't tell how the cube is held");
             self.look.controls(ui, why_not);
             if self.look.spin() && held.is_some() {
                 let straighten =
-                    ui.button("Straighten").on_hover_text("When it sits askew: the nearest straight hold is how you hold it now (S)");
+                    ui.button("Straighten").on_hover_text("Hold your cube straight and press this if the one on screen looks tilted (S)");
                 if straighten.clicked() {
                     self.asked.straighten.store(true, Ordering::Relaxed);
                 }
@@ -557,20 +557,20 @@ impl Screen for LiveScreen {
                     ui.label(theme::strong(confirmed.len().to_string(), 30.0));
                     ui.label(theme::muted(if confirmed.len() == 1 { "move" } else { "moves" }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Start again").on_hover_text("Your cube is solved, white on top, green in front (R)").clicked() {
+                        if ui.button("Start again").on_hover_text("Start from a solved cube with white on top and green in front (R)").clicked() {
                             self.start_again();
                         }
                         let take = ui.add_enabled(!confirmed.is_empty(), egui::Button::new("Take back"));
-                        if take.on_hover_text("Take the last move written back, when you did not make it (Backspace)").clicked() {
+                        if take.on_hover_text("Remove the last move if you didn't make it (Backspace)").clicked() {
                             self.asked.undo.store(true, Ordering::Relaxed);
                         }
                     });
                 });
                 if lost {
-                    theme::banner(ui, theme::WARNING, "The cube on screen may no longer match yours", |ui| {
+                    theme::banner(ui, theme::WARNING, "The cube on screen may not match yours any more", |ui| {
                         ui.add(
                             egui::Label::new(
-                                "If it does not: solve your cube, hold it white on top and green in front, then press Start again.",
+                                "If they're different, solve your cube, hold it with white on top and green in front, and press Start again.",
                             )
                             .wrap(),
                         );
@@ -590,7 +590,7 @@ impl Screen for LiveScreen {
                     });
                     if confirmed.is_empty() && pending.is_empty() {
                         ui.label(theme::muted(
-                            "Start from a solved cube, white on top and green in front. Each move you make is written here.",
+                            "Start with a solved cube, white on top and green in front. Your moves will show up here.",
                         ));
                     }
                 });
@@ -613,19 +613,19 @@ impl Screen for LiveScreen {
             }
             ui.add_space(4.0);
             let (colour, what) = match (boxed.is_some(), faces, turning) {
-                (false, _, _) => (theme::FAINT, "No cube in sight".to_owned()),
+                (false, _, _) => (theme::FAINT, "Can't see a cube".to_owned()),
                 (true, 0, true) => (theme::BLUE, "A layer is turning".to_owned()),
                 (true, 0, false) if unread => {
-                    (theme::WARNING, "The cube is seen but not read: more light, or hold it still a moment".to_owned())
+                    (theme::WARNING, "The colours aren't clear. Try more light, or hold the cube still for a moment".to_owned())
                 }
-                (true, 0, false) => (theme::WARNING, "Cube in sight".to_owned()),
+                (true, 0, false) => (theme::WARNING, "Found the cube".to_owned()),
                 (true, n, _) => (theme::GOOD, format!("{n} face{} read", if n == 1 { "" } else { "s" })),
             };
             ui.horizontal(|ui| {
                 state_line(ui, colour, &what);
                 if let Some(fit) = fit {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(theme::faint(format!("{:.0} % of the stickers read fit the cube on screen", fit * 100.0)));
+                        ui.label(theme::faint(format!("{:.0} % of the stickers match the cube on screen", fit * 100.0)));
                     });
                 }
             });
@@ -689,7 +689,7 @@ mod tests {
         let words = (1..60).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
         // The front goes to the left: what pointed at the eye (z) points along -x
         assert!((screen.cube.held[0][2] + 1.0).abs() < 0.01, "{:?}", screen.cube.held);
-        for said in ["Front", "Back", "Straighten", "Two: front and back"] {
+        for said in ["Front", "Back", "Straighten", "Front and back"] {
             assert!(words.lines().any(|line| line == said), "{said} is not shown:\n{words}");
         }
         screen.look = Arc::new(Look::new(false, Second::None));

@@ -7,6 +7,7 @@ use cube_teach::{Cross, Lesson, Map, Part, chapters};
 use cube_view::CubeView;
 use eframe::egui;
 
+use crate::demo::Demo;
 use crate::theme;
 use crate::window::{Next, Screen};
 
@@ -96,9 +97,9 @@ impl Drawn {
     /// The map, and beside it the cube of the point chosen with the ways that lead on
     fn show(&mut self, ui: &mut egui::Ui) {
         let rings = self.map.rings();
-        let counted = format!("{} points{}", self.map.points.len(), if self.map.whole { "" } else { ", the nearest ones of many more" });
+        let counted = format!("{} positions{}", self.map.points.len(), if self.map.whole { "" } else { ", closest to solved" });
         let rings: Vec<String> = rings.iter().map(usize::to_string).collect();
-        ui.add(egui::Label::new(theme::faint(format!("{counted}. At each distance from solved: {}", rings.join(", ")))).wrap());
+        ui.add(egui::Label::new(theme::faint(format!("{counted}. By number of steps from solved: {}", rings.join(", ")))).wrap());
         let side = (ui.available_width() * 0.6).clamp(200.0, 430.0);
         ui.horizontal_top(|ui| {
             self.draw(ui, side);
@@ -107,7 +108,7 @@ impl Drawn {
                 self.cube.show(ui, cube);
                 let way = self.map.way(self.chosen).join(" ");
                 let steps = self.map.points[self.chosen].steps;
-                let words = if steps == 0 { "Here the cube is solved.".to_owned() } else { format!("{steps} from solved: {way}") };
+                let words = if steps == 0 { "This is the solved cube.".to_owned() } else { format!("{steps} from solved: {way}") };
                 ui.add(egui::Label::new(theme::muted(words)).wrap());
                 let mut to = None;
                 // Every step from here, as a button; few enough that they fit
@@ -224,9 +225,31 @@ pub fn cross_chart(ui: &mut egui::Ui, found: &CrossFound, height: f32) {
     line(found.left.iter().enumerate().map(|(i, &left)| at(i, left)).collect(), MAP);
 }
 
+/// A button for each turn of a face, one that mixes the cube, and one that has it solved again
+fn turn_it(ui: &mut egui::Ui, view: &mut CubeView) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+        for turn in ["U", "U'", "R", "R'", "F", "F'", "D", "D'", "L", "L'", "B", "B'"] {
+            if theme::chip(ui, turn, theme::Chip::Done).clicked() {
+                view.play(turn);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Mix it up").clicked() {
+            "R2 D L' F2 U B' R D2 F' L".split_whitespace().for_each(|turn| view.play(turn));
+        }
+        if ui.button("Solved cube").clicked() {
+            view.set(Cube::solved());
+        }
+    });
+}
+
 pub struct MapScreen {
     chapter: usize,
     drawn: Vec<Drawn>,
+    /// The cubes shown with their circles, in the chapter's order
+    circles: Vec<Demo>,
     /// Steps typed in, to draw one's own map of
     typed: String,
     own: Option<Drawn>,
@@ -235,7 +258,8 @@ pub struct MapScreen {
 
 impl Default for MapScreen {
     fn default() -> Self {
-        let mut screen = MapScreen { chapter: 0, drawn: Vec::new(), typed: "R U R' U'".to_owned(), own: None, wrong: None };
+        let mut screen =
+            MapScreen { chapter: 0, drawn: Vec::new(), circles: Vec::new(), typed: "R U R' U'".to_owned(), own: None, wrong: None };
         screen.go(0);
         screen
     }
@@ -252,6 +276,14 @@ impl MapScreen {
                 |part| if let Part::Map { steps, .. } = part { Some(steps.iter().map(String::as_str).collect::<Vec<_>>()) } else { None },
             )
             .map(|steps| Drawn::new(&steps))
+            .collect();
+        self.circles = parts
+            .iter()
+            .filter_map(|part| if let Part::Circles { moves, .. } = part { Some(Demo::new(Cube::solved(), moves)) } else { None })
+            .map(|mut demo| {
+                demo.circles = Some(true);
+                demo
+            })
             .collect();
         if chapter == chapters().len() && self.own.is_none() {
             self.draw_own();
@@ -273,7 +305,7 @@ impl MapScreen {
             }
         }
         if steps.is_empty() || steps.len() > 18 {
-            self.wrong = Some("From one to eighteen steps, a comma between them.".to_owned());
+            self.wrong = Some("Enter 1 to 18 steps with commas between them.".to_owned());
         }
         if self.wrong.is_none() {
             self.own = Some(Drawn::new(&steps));
@@ -282,7 +314,7 @@ impl MapScreen {
 
     fn read(&mut self, ui: &mut egui::Ui, chapter: &'static Lesson) {
         ui.label(theme::strong(&chapter.title, 24.0));
-        let mut drawn = self.drawn.iter_mut();
+        let (mut drawn, mut circles) = (self.drawn.iter_mut(), self.circles.iter_mut());
         for part in &chapter.parts {
             match part {
                 Part::Text(text) => {
@@ -293,6 +325,17 @@ impl MapScreen {
                     ui.label(theme::muted(words));
                     drawn.show(ui);
                 }
+                Part::Circles { moves, words } => {
+                    let Some(demo) = circles.next() else { continue };
+                    theme::card(ui, None, |ui| {
+                        ui.label(theme::muted(words));
+                        let side = ((ui.available_width() - 10.0) / 2.0).clamp(180.0, 340.0);
+                        demo.show(ui, side);
+                        if moves.is_empty() {
+                            turn_it(ui, &mut demo.view);
+                        }
+                    });
+                }
                 Part::Show { .. } | Part::Set(_) => {}
             }
         }
@@ -300,7 +343,7 @@ impl MapScreen {
 
     fn own(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::strong("Draw your own map", 24.0));
-        ui.add(egui::Label::new(egui::RichText::new("Type one or more steps with commas between them. A step is a turn, or a whole algorithm. The map shows every position they lead to.").size(15.5)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new("Type the moves you want to allow, with commas between them. You can use single turns or whole algorithms. The map shows every position you can reach.").size(15.5)).wrap());
         ui.horizontal(|ui| {
             let typed = ui.add(theme::field(&mut self.typed, "R2, U2").desired_width((ui.available_width() - 110.0).max(120.0)));
             let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

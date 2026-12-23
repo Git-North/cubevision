@@ -142,7 +142,8 @@ impl Progress {
             Ok(bytes) => String::from_utf8(bytes).unwrap_or_default(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded { progress: Progress::default(), save: true, told: None },
             Err(e) => {
-                let told = format!("{} cannot be read ({e}). It is left as it is, and nothing new is saved.", file.display());
+                let told =
+                    format!("Couldn't read {} ({e}). The file hasn't been changed, and new progress won't be saved.", file.display());
                 return Loaded { progress: Progress::default(), save: false, told: Some(told) };
             }
         };
@@ -153,12 +154,15 @@ impl Progress {
         let aside = aside.expect("a name not taken yet");
         match std::fs::rename(file, &aside) {
             Ok(()) => {
-                let told = format!("The file of what you learnt is damaged. It is kept as {}, and a new one is begun.", aside.display());
+                let told =
+                    format!("Your progress file is damaged. It has been kept as {}, and you're starting with a new one.", aside.display());
                 Loaded { progress: Progress::default(), save: true, told: Some(told) }
             }
             Err(e) => {
-                let told =
-                    format!("{} is damaged and cannot be put aside ({e}). It is left as it is, and nothing new is saved.", file.display());
+                let told = format!(
+                    "{} is damaged and couldn't be renamed ({e}). The file hasn't been changed, and new progress won't be saved.",
+                    file.display()
+                );
                 Loaded { progress: Progress::default(), save: false, told: Some(told) }
             }
         }

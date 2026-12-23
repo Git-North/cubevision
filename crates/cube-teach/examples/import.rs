@@ -14,58 +14,58 @@ const MOST: usize = 5;
 const WANTED: [(&str, &str, &str); 12] = [
     (
         "pll",
-        "pll | PLL | intermediate | solved | - | Puts the last layer's pieces in their places once its top is one colour: the last step of CFOP. 21 cases, the first full set most cubers learn.",
+        "pll | PLL | intermediate | solved | - | The last step of CFOP. The top is already yellow, and one of these 21 algorithms moves the pieces to where they belong. For most cubers this is the first full set they learn.",
         "",
     ),
     (
         "oll",
-        "oll | OLL | intermediate | top-up | - | Turns the whole top one colour in one go. 57 cases: learn the two-step way first, then these group by group.",
+        "oll | OLL | intermediate | top-up | - | Turns the whole top yellow with one algorithm. There are 57 cases, so learn the two-step version first and then add these a group at a time.",
         "",
     ),
     (
         "f2l",
-        "f2l | F2L | intermediate | two-layers | front-right | Pairs a corner with its edge and puts both in the front right slot. Best understood rather than learnt by heart: use these where your own way is long.",
+        "f2l | F2L | intermediate | two-layers | front-right | Puts a corner and its edge into the front right slot together. You can work most of these out yourself, so look a case up when your own way feels long.",
         "fr",
     ),
     (
         "f2l",
-        "f2l-left | F2L, front left | intermediate | two-layers | front-left | The same 41 cases for the front left slot, without turning the cube.",
+        "f2l-left | F2L, front left | intermediate | two-layers | front-left | The same 41 cases for the front left slot, so you don't have to turn the cube.",
         "fl",
     ),
     (
         "f2l",
-        "f2l-back-left | F2L, back left | advanced | two-layers | back-left | The same 41 cases for the back left slot, which you do not see: no turn of the cube needed.",
+        "f2l-back-left | F2L, back left | advanced | two-layers | back-left | The same 41 cases for the back left slot. You can't see this slot while you solve it, but you save turning the cube.",
         "bl",
     ),
     ("f2l", "f2l-back-right | F2L, back right | advanced | two-layers | back-right | The same 41 cases for the back right slot.", "br"),
     (
         "coll-epll",
-        "coll | COLL | advanced | corners | - | When the top's edges are up already: turns the corners up and puts them in their places together. What is left is an edge PLL, or nothing.",
+        "coll | COLL | advanced | corners | - | For when the top edges are already yellow. It solves the four corners completely, and then only the edges are left to place.",
         "",
     ),
     (
         "wv",
-        "wv | Winter Variation | advanced | top-up | front-right | Puts the last pair in, joined on top, and turns the top's corners up with it. For when the edges are up already.",
+        "wv | Winter Variation | advanced | top-up | front-right | Puts in the last pair and turns the top corners yellow at the same time. The pair has to be joined and the top edges already yellow.",
         "",
     ),
     (
         "sv",
-        "sv | Summer Variation | expert | top-up | front-right | Winter Variation's twin: the last pair goes in the other way round, and the corners turn up with it.",
+        "sv | Summer Variation | expert | top-up | front-right | Like Winter Variation, for a last pair that's joined the other way round.",
         "",
     ),
     (
         "zbls",
-        "zbls | ZBLS | expert | edges-up | front-right | Puts the last pair in and turns the top's edges up with it, for ZBLL to finish the cube.",
+        "zbls | ZBLS | expert | edges-up | front-right | Puts in the last pair and turns the top edges yellow at the same time, so that you can finish with ZBLL.",
         "",
     ),
     (
         "zbll",
-        "zbll | ZBLL | expert | solved | - | Solves the whole last layer at once when its edges are up: 472 cases, the largest set speedcubers learn.",
+        "zbll | ZBLL | expert | solved | - | Solves the whole last layer in one go when the top edges are already yellow. It has 472 cases, and few cubers learn them all.",
         "",
     ),
     (
         "eoll",
-        "eoll | 2-look OLL: edges | beginner | edges-up | - | First step of the two-step way: makes the cross on top. Three cases only.",
+        "eoll | 2-look OLL: edges | beginner | edges-up | - | The first half of two-look OLL. These three cases make the yellow cross.",
         "",
     ),
 ];
@@ -124,17 +124,17 @@ type Smaller = (&'static str, &'static str, fn(&Case) -> bool);
 const SMALLER: [Smaller; 3] = [
     (
         "oll",
-        "ocll | 2-look OLL: corners | beginner | top-up | - | Second step of the two-step way: with the cross on top made, turns the corners up. Seven cases, and with the three edge cases they do any OLL.",
+        "ocll | 2-look OLL: corners | beginner | top-up | - | The second half of two-look OLL. Once you have the cross, these seven cases turn the corners yellow.",
         |case| Goal::EdgesUp.reached(&case.cube()),
     ),
     (
         "pll",
-        "pll-corners | 2-look PLL: corners | beginner | corners | - | First step: puts the corners in their places. Two corners to swap side by side, or across.",
+        "pll-corners | 2-look PLL: corners | beginner | corners | - | The first half of two-look PLL. It puts the corners in place by swapping two of them, either next to each other or diagonally.",
         |case| ["t", "y"].contains(&case.id.as_str()),
     ),
     (
         "pll",
-        "epll | 2-look PLL: edges | beginner | solved | - | Second step: the corners are right, and four cases put the edges in their places. The cube is solved.",
+        "epll | 2-look PLL: edges | beginner | solved | - | The second half of two-look PLL. The corners are in place, and these four cases finish the edges and solve the cube.",
         |case| Goal::Corners.reached(&case.cube()),
     ),
 ];
@@ -154,7 +154,7 @@ fn shape(cube: &Cube) -> Option<&'static str> {
     SHAPES.iter().find(|(_, alg)| Goal::TopUp.solved_by(cube, alg).is_some()).map(|(name, _)| *name)
 }
 
-const ROUX: &str = "cmll | CMLL | advanced | block-corners | - | Roux: with the two blocks made, turns the four top corners up and puts them in their places. The middle slice and the top's edges come after. Picked by the program, the shortest of all it knows.";
+const ROUX: &str = "cmll | CMLL | advanced | block-corners | - | Solves the four top corners in Roux, after the two blocks. The middle slice and the top edges can be anywhere. For each case the app starts with the shortest algorithm it has.";
 
 /// The heading of a set, by its id
 fn headings(id: &str) -> &'static str {

@@ -20,6 +20,11 @@ pub enum Part {
         steps: Vec<String>,
         words: String,
     },
+    /// These moves on a solved cube and on its circles; none: turns to try oneself. [Claude Opus 5.6, 2026-12-23]
+    Circles {
+        moves: String,
+        words: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +55,9 @@ pub fn parse(text: &str) -> Result<Vec<Lesson>, String> {
         } else if let Some(rest) = line.strip_prefix('%') {
             let (steps, words) = rest.split_once('|').ok_or_else(wrong)?;
             Part::Map { steps: steps.split(',').map(|step| step.trim().to_owned()).collect(), words: words.trim().to_owned() }
+        } else if let Some(rest) = line.strip_prefix('&') {
+            let (moves, words) = rest.split_once('|').ok_or_else(wrong)?;
+            Part::Circles { moves: moves.trim().to_owned(), words: words.trim().to_owned() }
         } else if let Some(id) = line.strip_prefix('>') {
             Part::Set(id.trim().to_owned())
         } else {

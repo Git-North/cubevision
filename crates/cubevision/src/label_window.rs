@@ -418,23 +418,25 @@ impl Screen for LabelScreen {
                     match phase {
                         Phase::Paused(Pause::Start) => {
                             ui.label(theme::title("Show the solved cube to the camera"));
-                            ui.label(theme::muted("Then press Space. Hold it any way you like: the colours tell which face is which."));
+                            ui.label(theme::muted("You can hold it any way you like. Press Space when it's in view."));
                         }
                         Phase::Paused(Pause::Undone) => {
                             ui.label(theme::title("Move taken back"));
-                            ui.label(theme::muted("Put your cube back as the one above, then press Space."));
+                            ui.label(theme::muted("Make your cube look like the one above and press Space."));
                         }
                         Phase::Paused(Pause::Lost) => {
                             ui.label(theme::title("Sequence set aside"));
-                            ui.label(theme::muted("Solve your cube, then press Space: a new sequence starts."));
+                            ui.label(theme::muted("Solve your cube and press Space to start a new sequence."));
                         }
                         Phase::Paused(Pause::Done) => {
-                            ui.label(theme::title("Sequence finished: is your cube solved?"));
-                            ui.label(theme::muted("Space: yes, the next sequence starts. X: no, this one is set aside."));
+                            ui.label(theme::title("That was the last move. Is your cube solved?"));
+                            ui.label(theme::muted(
+                                "Press Space if it is, and the next sequence starts. Press X if it isn't, and this one won't be used.",
+                            ));
                         }
                         Phase::Still => {
-                            ui.label(theme::title("Show the cube, turn nothing"));
-                            ui.label(theme::muted("Tilt it, bring it closer, further, show another corner."));
+                            ui.label(theme::title("Show the cube without turning any layer"));
+                            ui.label(theme::muted("Tilt it, move it closer and further away, and show all its corners."));
                             ui.add(
                                 egui::ProgressBar::new(progress as f32).fill(theme::LABEL).desired_width(ui.available_width().min(320.0)),
                             );
@@ -453,7 +455,7 @@ impl Screen for LabelScreen {
                                     ui.vertical(|ui| {
                                         ui.add_space(12.0);
                                         ui.label(egui::RichText::new(in_words(mv)).size(18.0));
-                                        ui.label(theme::muted("as seen facing that face. Then press Space."));
+                                        ui.label(theme::muted("as you look at that face. Then press Space."));
                                     });
                                 });
                             }
@@ -477,8 +479,8 @@ impl Screen for LabelScreen {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
                         theme::key(ui, "Space", "done");
-                        theme::key(ui, "Backspace", "take the last move back");
-                        theme::key(ui, "X", "my cube no longer matches");
+                        theme::key(ui, "Backspace", "undo the last move");
+                        theme::key(ui, "X", "my cube doesn't match");
                         theme::key(ui, "Esc", "end");
                     });
                 });
@@ -501,22 +503,25 @@ impl Screen for LabelScreen {
             }
             ui.add_space(4.0);
             let (what, colour) = match (boxed.is_some(), recording, agreement) {
-                (false, _, _) => ("No cube in sight: nothing is saved".to_owned(), theme::WARNING),
-                (true, false, _) => ("Paused: nothing is saved".to_owned(), theme::WARNING),
-                (true, true, None) => ("Saving. The reader reads no face here".to_owned(), theme::MUTED),
+                (false, _, _) => ("Can't see a cube, so nothing is being saved".to_owned(), theme::WARNING),
+                (true, false, _) => ("Paused".to_owned(), theme::WARNING),
+                (true, true, None) => ("Saving. The reader can't make out a face".to_owned(), theme::MUTED),
                 (true, true, Some(a)) if a >= 0.75 => {
                     (format!("Saving. The reader agrees with the cube on screen ({:.0} %)", a * 100.0), theme::GOOD)
                 }
                 (true, true, Some(a)) if a >= 0.5 => {
-                    (format!("Saving. The reader half agrees with the cube on screen ({:.0} %)", a * 100.0), theme::WARNING)
+                    (format!("Saving. The reader partly agrees with the cube on screen ({:.0} %)", a * 100.0), theme::WARNING)
                 }
                 (true, true, Some(a)) => (
-                    format!("Saving. The reader disagrees with the cube on screen ({:.0} %): check your cube against it", a * 100.0),
+                    format!(
+                        "Saving, but the reader sees something else ({:.0} % agree). Check that your cube looks like the one on screen",
+                        a * 100.0
+                    ),
                     theme::ERROR,
                 ),
             };
             state_line(ui, colour, &what);
-            ui.label(theme::faint("Only the square around the cube is saved, never the whole picture."));
+            ui.label(theme::faint("Only the square around the cube is saved."));
         });
         // The still time's bar moves without a new frame
         if phase == Phase::Still {

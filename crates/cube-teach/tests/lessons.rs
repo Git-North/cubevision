@@ -145,7 +145,7 @@ fn the_three_pairs_lie_as_told() {
         assert!(two_layers_but(&cube, Some(Slot::FrontRight)), "{words}");
         cube.stickers().iter().position(|&s| s == 29).unwrap()
     };
-    assert!(white("Joined, straight in") > 8 && white("Apart, hidden and joined in one go") > 8);
+    assert!(white("Already joined") > 8 && white("Apart, with white on the side") > 8);
     assert!(white("White on top") < 9);
 }
 
@@ -157,12 +157,12 @@ fn the_other_examples_do_what_their_words_say() {
         (0..54).filter(|&i| cube.stickers()[i] as usize != i).collect()
     };
     let is_corner = |i: &usize| [0, 2, 6, 8].contains(&(i % 9));
-    let commutator = moved(moves("Three corners go round, all else stays"));
+    let commutator = moved(moves("Only three corners have moved"));
     assert!(commutator.len() == 9 && commutator.iter().all(is_corner), "{commutator:?}");
     let slices = moved(moves("Two pairs of edges change places"));
     assert!(slices.len() == 8 && !slices.iter().any(is_corner), "{slices:?}");
     let faces = |alg: &str| -> Vec<Vec<u8>> { Cube::solved().apply(alg).colors().chunks(9).map(<[u8]>::to_vec).collect() };
-    for face in faces(moves("Chequered on all six sides")) {
+    for face in faces(moves("Chequerboard")) {
         assert!((0..9).all(|i| face[i] == face[if i % 2 == 0 { 0 } else { 1 }]) && face[0] != face[1], "{face:?}");
     }
     for face in faces(moves("Six dots")) {
@@ -175,8 +175,8 @@ fn the_other_examples_do_what_their_words_say() {
         counts.sort_unstable();
         assert_eq!(counts[4..], [4, 5], "{face:?}");
     }
-    let flipped = moved(moves("The superflip: each edge turned over in its place"));
+    let flipped = moved(moves("The superflip, with every edge flipped in place"));
     assert_eq!(flipped.len(), 24);
-    let superflip = Cube::solved().apply(moves("The superflip: each edge turned over in its place"));
+    let superflip = Cube::solved().apply(moves("The superflip, with every edge flipped in place"));
     assert!(flipped.iter().all(|&i| superflip.stickers()[superflip.stickers()[i] as usize] as usize == i));
 }

@@ -3,109 +3,109 @@
 # cube by the tests, and so is every claim that a step always works.
 
 = notation | Reading moves | beginner
-Every algorithm is written with the first letters of the faces: Up, Down, Right, Left, Front, Back. A letter alone turns that face a quarter turn clockwise, as you would see it looking straight at that face.
-@ | R U F | Three turns: right, up, front
-A ' after the letter turns it the other way, and a 2 turns it twice. R' undoes R, and R2 undoes itself.
-@ | R R' U2 U2 | Each second turn undoes the first
-Small letters turn two layers together: r is the right face and the middle layer beside it. It is also written Rw.
+Cubers write moves with the first letter of each face: U for up, D for down, R for right, L for left, F for front and B for back. A single letter means a quarter turn clockwise, as you'd see it if you looked straight at that face.
+@ | R U F | Right, then up, then front
+An apostrophe means the other way, so R' undoes R. A 2 means turning it twice.
+@ | R R' U2 U2 | R and R' cancel out, and so do two U2s
+A small letter turns two layers at once. For example, r is the right face together with the middle layer next to it. Some people write it as Rw.
 @ | r r' | Two layers, there and back
-M, E and S turn a middle layer: M follows L, E follows D, S follows F. x, y and z turn the whole cube, as R, U and F turn.
-@ | M2 E2 S2 | Three middle layers make a chequered cube
-The centres never move against each other, so they tell you which colour a face will have: white is always opposite yellow, green opposite blue, red opposite orange.
+M, E and S are the middle layers. M turns the same way as L, E the same way as D, and S the same way as F. If you see x, y or z, turn the whole cube the way you'd turn R, U or F.
+@ | M2 E2 S2 | Turning all three middle layers makes a chequerboard
+The centres always stay in the same places relative to each other. White is opposite yellow, green is opposite blue and red is opposite orange, so the centre tells you what colour that side will be.
 
 = first-layers | Your first solve: two layers | beginner
-You solve a cube in layers, from the bottom up. You need to understand the first steps, not learn them by heart.
-Step 1, the cross. Hold white at the bottom. Bring the four white edges there, each next to the centre of its other colour. It never takes more than eight turns, though yours will be longer at first.
-Step 2, the white corners. Turn the top until a white corner sits above the place it belongs to, at the front right. Then repeat the four turns below until it is in, white down. It takes one, three or five times.
-@ R U R' U' R U R' U' R U R' U' | R U R' U' R U R' U' R U R' U' | The four turns, three times
-Step 3, the middle edges. Find an edge on top without yellow. Turn the top until its side colour meets its centre. If it must go to the right, use the first example; if to the left, the second.
+This method builds the cube from the bottom up. You can work out the first few steps by trying things, and there are only a few move sequences to remember.
+Step 1 is the cross. Hold the cube with white at the bottom and bring the four white edges down there. The other colour on each edge has to match the centre next to it. Eight turns are always enough, but expect to need more while you're learning.
+Step 2 is the white corners. Find a white corner in the top layer and turn the top until the corner is above the spot where it belongs, at the front right. Repeat R U R' U' until it drops in with white facing down. That takes one, three or five goes.
+@ R U R' U' R U R' U' R U R' U' | R U R' U' R U R' U' R U R' U' | R U R' U' three times
+Step 3 is the middle layer. Find an edge on top that has no yellow on it, and turn the top until the colour on its side matches the centre below. The first example moves it down to the right and the second moves it down to the left.
 @ F' U' F U R U R' U' | U R U' R' U' F' U F | From the top to the right
 @ F U F' U' L' U' L U | U' L' U L U F U' F' | From the top to the left
-If the edge you need sits in the wrong place in the middle layer, put any other edge there with the same turns: it comes out on top.
+Sometimes the edge you want is already in the middle layer but in the wrong spot. Use the same moves to put some other edge there, and yours comes back up to the top.
 
 = last-layer | Your first solve: the last layer | beginner
-The last layer needs four short algorithms. Each may have to be repeated, but it always works.
-Step 4, the yellow cross. Look only at the yellow edges on top. Hold a line across, or an L at the back left, and do the algorithm. From nothing it takes it three times.
+You need four short algorithms for the last layer. You may have to repeat one of them, but they work on any cube.
+Step 4 makes a yellow cross on top. Look only at the yellow edges. If two of them make a line, hold it from left to right. If they make an L, hold it at the back left. Then do the algorithm and look again. If no edge is yellow, you'll need to do it three times.
 @ F U R U' R' F' | F R U R' U' F' | Makes the cross on top
 > eoll
-Step 5, the yellow face. Do the next algorithm until the top is all yellow. When one corner is yellow already, hold it at the front left. When none is, hold a yellow sticker at the left side, near you. When two are, hold a yellow sticker at the front, on the left. It takes three times at most.
+Step 5 turns the rest of the top yellow with an algorithm called the Sune. How you hold the cube depends on how many corners are already yellow on top. With one, hold it at the front left. With none, hold the cube so that the front left corner has yellow on its left side. With two, hold it so that the front left corner has yellow on its front. You'll need the Sune three times at most.
 @ R U2 R' U' R U' R' | R U R' U R U2 R' | The Sune
 > ocll
-Step 6, the corners. Look for a side whose two corners have the same colour, and hold it at the left. If there is none, do the algorithm once from anywhere, and then there is one.
+Step 6 puts the corners in place. Look for a side where both top corners have the same colour and hold that side on the left. If you can't find one, do the algorithm from any side and look again.
 @ F R U' R' U R U R2 F' R U R U' R' | R U R' U' R' F R2 U' R' U' R U R' F' | Swaps the two corners on the right
 > pll-corners
-Step 7, the edges. If a side is all one colour, hold it at the back, and do the algorithm once or twice. If none is, do it from anywhere first.
+Step 7 puts the last edges in place. If one side is finished, hold it at the back and do the algorithm once or twice. If no side is finished, do it once from anywhere and one will be.
 @ R2 U R U R' U' R' U' R' U R' | R U' R U R U R U' R' U' R2 | Moves three edges round
 > epll
 
 = pairs | Faster: corners and edges in pairs | intermediate
-The first big step for speed: put each corner in together with its edge, instead of one after the other. It is called F2L, the first two layers, and it saves many turns.
-Three ways in are the base of everything. First, a pair joined on top, the corner beside the slot:
-@ R U' R' | R U R' | Joined, straight in
-Then a corner and an edge that are apart, with white on the side:
-@ R U R' U' | U R U' R' | Apart, hidden and joined in one go
-Then white on top. Turn the corner out of the way first, and it becomes one of the two above.
+As a beginner you put in a corner and later the edge above it. You can save a lot of turns by joining the two on top and putting them in together. Cubers call this F2L, short for first two layers.
+Most pairs come down to one of three situations. In the first, the corner and edge are already joined and only have to go in.
+@ R U' R' | R U R' | Already joined
+In the second they're apart, and the corner has white on its side.
+@ R U R' U' | U R U' R' | Apart, with white on the side
+In the third the corner has white on top. Turn it on its side first and you're back at one of the other two.
 @ R U R' U' R U2 R' | R U2 R' U R U' R' | White on top
-For any other case, ask: how do I make it one of the first two? Try that before you look a case up. The sets below show a good way for each of the 41 cases, for all four slots, so you need not turn the cube.
+When you meet something else, try to turn it into one of the first two before you look it up. If you do want to look it up, the sets below have all 41 cases for each of the four slots. With those you don't have to turn the cube round to reach a slot.
 > f2l
 > f2l-left
 > f2l-back-left
 > f2l-back-right
 
 = order | What to learn next | intermediate
-This order gives the most time back for each algorithm learnt.
-First the two-step last layer: three algorithms for the edges, seven for the corners, two and four to place them. With these sixteen you can solve any last layer in four looks.
+There are hundreds of algorithms, and you'll get more out of some than others. This is the order most people learn them in.
+Start with the two-step last layer. It has 16 algorithms, and with them you can solve any last layer by stopping to look four times.
 > eoll
 > ocll
 > pll-corners
 > epll
-Then all of PLL. Each case comes up once in 18 to 72 solves, and a whole look is saved each time.
+Learn the rest of PLL next. You then place the corners and edges together and look one time fewer in every solve. Each case comes up once in 18 to 72 solves.
 > pll
-Then all of OLL, group by group: start with the shapes you meet most. Mark the ones you are learning, and practise only those.
+OLL is next, and with 57 cases it takes a while. Learn it one group of shapes at a time. You can mark the cases you're working on here and practise only those.
 > oll
-After that most solvers gain more from smoother pairs than from more algorithms. The replay of a filmed solve shows it: the pale lines on its bar are the moments you stood still.
+After that, smoother pairs usually save more time than another set of algorithms. If you film a solve and open it here, the pale lines on its bar show where you stopped to look.
 
 = cross | Planning the cross | intermediate
-You have 15 seconds to look before a solve. Use them to plan the whole cross, so that you can do it without looking and search for your first pair meanwhile.
-From any scramble the cross can be made in eight turns or fewer. Most need five or six. The map of the cube in this program shows how far your cross was from the shortest one.
-Plan it with white at the bottom from the start, so that you never turn the cube over. Learn to see where an edge goes when another one moves.
-An edge in the bottom layer the wrong way round costs three or four turns: look for that one first.
+In a competition you get 15 seconds to look at the cube before you start. Try to plan the whole cross in that time. Then you can do it without watching your hands and already look for the first pair.
+Any cross can be solved in eight turns or fewer, and most take five or six. When you open a filmed solve here, you can compare your cross with the shortest one.
+Plan with white at the bottom from the start, so you don't have to flip the cube over afterwards. It takes practice to see where one edge ends up when you move another.
+Check for an edge that's in the bottom layer the wrong way round. It costs three or four turns to fix, so plan that one first.
 
 = smooth | No pauses: looking ahead | advanced
-Most of a slow solve is not turning, it is searching. Turn slower than you can, and use the time to look for the next pair while your hands finish this one.
-Do not watch the pair you are putting in: you know where it goes. Watch the other pieces on top.
-Practise with a slow even beat, one turn a second at first, without ever stopping. Then a little faster.
-Film a solve and open it here. Each stage tells how long you stood still before it, and the whole solve how much of it was standing still.
+In a slow solve you usually spend more time looking for pieces than turning. Try turning more slowly than you can, and look for the next pair while your hands finish this one.
+You don't have to watch the pair you're putting in, because you already know where it's going. Watch the pieces on top.
+A metronome helps. Start with one turn a second and don't stop between pairs. Speed it up when that feels easy.
+If you film a solve and open it here, you can see how long you paused before each step.
 
 = skips | Steering the last layer | advanced
-Once you know OLL and PLL, you can choose how your last pair goes in, so that the last layer is easier.
-If the edges on top are up already, Winter Variation puts the pair in and turns the corners up with it: the OLL is skipped.
+There's usually more than one way to put in the last pair. If you know OLL and PLL already, you can learn to pick the way that gives you an easier last layer.
+When the edges on top are already yellow, Winter Variation puts the pair in and turns the corners yellow at the same time. You then go straight to PLL.
 > wv
 > sv
-If the edges are up after your last pair, COLL also places the corners. What is left is one of four edge cases, or nothing at all once in twelve times.
+COLL is for when the edges are yellow after the last pair. It solves the corners completely and leaves you with one of the four edge cases. One time in twelve, the cube is already solved.
 > coll
-The longest way: turn the edges up with the last pair, then solve everything else in one algorithm. There are 472 cases.
+ZBLL solves the whole last layer in one algorithm, but only if the edges are yellow. ZBLS takes care of that while it puts in the last pair. ZBLL has 472 cases, so very few people learn all of it.
 > zbls
 > zbll
 
 = roux | Another way: Roux | advanced
-Roux needs fewer turns than CFOP and hardly any turns of the whole cube. It builds two blocks instead of a cross.
-First a block of 1 by 2 by 3 at the bottom left, then the same at the right. The top and the middle slice stay free, so you may use U, R, r and M for the second one.
-Then one algorithm puts the four top corners right, whatever the middle slice does.
+Roux solves start with two blocks where CFOP has a cross. They take fewer turns, and you hardly ever have to turn the whole cube round.
+The first block is one wide, two high and three long, at the bottom left. The second is the same on the right. You can still turn the top and the middle slice while you build it, so U, R, r and M are all you need.
+Next, one algorithm solves the four top corners. The middle slice can end up anywhere.
 > cmll
-The last six edges are done with M and U alone: first turn them the right way round, then place the left and right ones, then the four in the middle.
+That leaves six edges, which you solve using only M and U. Turn them the right way round first, then place the left and right ones, then the four in the middle.
 @ M2 U2 M2 U2 | U2 M2 U2 M2 | Two pairs of edges change places
 
 = commutators | Why algorithms work | expert
-Most algorithms come from one idea. Take a short piece of turning A, then B, then undo A, then undo B. If A and B only share one piece, everything else comes back, and just three pieces move round.
-@ | R U' R' D R U R' D' | Three corners go round, all else stays
-Here A is R U' R', which takes one corner out of the bottom layer, and B is D, which turns that layer. Undoing both leaves three corners changed.
-You can also put a turn before and undo it after: that moves other pieces round in the same way. Solvers who do it blindfolded build whole solves out of these.
+Pick two short sequences, A and B. Do A, then B, then undo A, then undo B. If the two have only one piece in common, almost everything goes back to where it was and three pieces change places.
+@ | R U' R' D R U R' D' | Only three corners have moved
+In this example A is R U' R', which takes one corner out of the bottom layer. B is D, which turns the bottom layer. This is called a commutator, and a lot of algorithms are built from them.
+You can also do a turn first and undo it at the end. That moves other pieces in the same way. People who solve blindfolded do most of the cube like this.
 
 = patterns | Patterns for fun | beginner
-Each of these starts from a solved cube. To get back, undo it, or repeat it until the cube is solved again.
-@ | M2 E2 S2 | Chequered on all six sides
+These all start from a solved cube. To get back to it, do the moves backwards in reverse order, or keep repeating the pattern until the cube is solved again.
+@ | M2 E2 S2 | Chequerboard
 @ | U D' R L' F B' U D' | Six dots
 @ | F L F U' R U F2 L2 U' L' B D' B' L2 U | A cube in a cube
-@ | U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2 | The superflip: each edge turned over in its place
-The superflip is special: no cube is farther from solved. Twenty turns is the most any cube ever needs, and this one needs all twenty.
+@ | U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2 | The superflip, with every edge flipped in place
+The superflip takes 20 turns to solve, and there's no quicker way. No cube needs more than 20.

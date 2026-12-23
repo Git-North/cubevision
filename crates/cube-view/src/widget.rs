@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use cube_core::Cube;
 use egui::{Color32, Pos2, Response, Sense, Shape, Stroke, Ui, Vec2};
 
+use crate::circles::{circle, circles_of, places};
 use crate::geometry::{IDENTITY, Mat3, Quad, mul, quads, view};
 use crate::gpu::{self, CubeCallback};
 use crate::mesh;
@@ -155,6 +156,51 @@ impl CubeView {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
         let eye = if behind { view(self.yaw + 180.0, -self.pitch) } else { view(self.yaw, self.pitch) };
         self.draw(ui, rect, &mul(&eye, held));
+        response
+    }
+
+    /// What: the same cube at the same moment as nine circles and 54 points (see `circles`), in a square of `side` points. The
+    /// circle turning is lit up, and those of the sticker under the mouse. `letters`: the faces named on their middle points,
+    /// for a cube held white on top and green in front. Why after `show`: as for `show_too`. [Claude Opus 5.6, 2026-12-23]
+    pub fn show_circles(&self, ui: &mut Ui, side: f32, letters: bool) -> Response {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        let half = side / 2.0;
+        let on = |[x, y]: [f32; 2]| rect.center() + Vec2::new(x, y) * half;
+        let points = places(self.turning);
+        let size = (half * 0.055).max(2.5);
+        let under = response.hover_pos().and_then(|mouse| {
+            let near = |i: &usize| on(points[*i]).distance(mouse);
+            (0..54).min_by(|a, b| near(a).total_cmp(&near(b))).filter(|i| near(i) < size * 1.8)
+        });
+        let mut lit: Vec<(usize, f32)> = under.map(|i| circles_of(i).to_vec()).unwrap_or_default();
+        if let Some((face, _)) = self.turning {
+            // Faces come as top, right, front and then the opposite ones; axes as right, top, front
+            lit.push(([1, 0, 2][face % 3], if face < 3 { 1.0 } else { -1.0 }));
+        }
+        let painter = ui.painter_at(rect);
+        let line = |axis: usize, along: f32, stroke: Stroke| {
+            let round = circle(axis, along);
+            painter.circle_stroke(on(round.centre), round.radius * half, stroke);
+        };
+        for (axis, along) in (0..3).flat_map(|axis| [-1.0, 0.0, 1.0].map(|along| (axis, along))) {
+            line(axis, along, Stroke::new((side / 220.0).max(1.0), Color32::from_gray(112)));
+        }
+        lit.iter().for_each(|&(axis, along)| line(axis, along, Stroke::new((side / 90.0).max(2.0), Color32::from_gray(225))));
+        for (i, colour) in self.cube.colors().into_iter().enumerate() {
+            let [r, g, b] = crate::geometry::colour(colour);
+            let middle = letters && i % 9 == 4;
+            let (at, size) = (on(points[i]), if middle { size * 1.35 } else { size });
+            painter.circle(at, size, Color32::from_rgb(r, g, b), Stroke::new((side / 200.0).max(1.0), Color32::BLACK));
+            if middle {
+                // On the middle point, the one that stays: beside the points a letter was in the way of others
+                let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) > 95_000;
+                let ink = if light { Color32::BLACK } else { Color32::WHITE };
+                painter.text(at, egui::Align2::CENTER_CENTER, &"URFDLB"[i / 9..=i / 9], egui::FontId::proportional(size * 1.45), ink);
+            }
+        }
         response
     }
 

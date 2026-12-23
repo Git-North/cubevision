@@ -89,7 +89,7 @@ fn window_lacks(var: impl Fn(&str) -> Option<OsString>, opens: impl Fn(&str) -> 
         &X11
     } else {
         return Some(
-            "there is no desktop to open it on (WAYLAND_DISPLAY and DISPLAY are not set). \
+            "there is no desktop to open it on, as WAYLAND_DISPLAY and DISPLAY aren't set. \
              `cubevision --help` names the commands that need no window"
                 .to_owned(),
         );

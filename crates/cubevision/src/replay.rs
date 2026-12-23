@@ -247,9 +247,9 @@ pub fn pauses(times: &[f64]) -> Vec<(f64, f64)> {
 /// work on. [Claude Opus 5.6, 2026-12-23]
 pub fn stillness(solve: &Reconstruction) -> String {
     if solve.pause <= 0.0 || solve.time <= 0.0 {
-        return format!("No pause of {:.1} s or more", PAUSE / 1000.0);
+        return format!("No pauses of {:.1} s or more", PAUSE / 1000.0);
     }
-    format!("Still for {:.2} s of it ({:.0} %)", solve.pause / 1000.0, 100.0 * solve.pause / solve.time)
+    format!("Paused for {:.2} s ({:.0} %)", solve.pause / 1000.0, 100.0 * solve.pause / solve.time)
 }
 
 /// What: each stage as a line: its moves, its name, its time in ms. A stage finished along with an earlier one is named

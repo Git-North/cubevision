@@ -4,13 +4,14 @@
 
 use std::path::PathBuf;
 
-use cube_core::{Cube, tokenize};
+use cube_core::Cube;
 use cube_teach::{Case, Goal, Lesson, Level, Part, Set, TOP_TURNS, before, length, lessons, set, sets};
-use cube_view::{ANY, CubeView, still, top};
+use cube_view::{ANY, still, top};
 use eframe::egui;
 
+use crate::demo::Demo;
 use crate::progress::{Known, Progress};
-use crate::theme::{self, Chip};
+use crate::theme;
 use crate::window::{Next, Screen};
 
 /// The colour of this screen
@@ -115,82 +116,12 @@ fn known_colour(known: Known) -> egui::Color32 {
 fn chance(set: &Set, case: &Case) -> Option<String> {
     let (times, all) = set.chance(case)?;
     Some(match set.goal {
-        Goal::TwoLayers => format!("{times} of the {all} ways a pair can lie"),
+        Goal::TwoLayers => format!("{times} of the {all} positions a pair can be in"),
         _ => {
             let once = all as f32 / times as f32;
             if once.fract() < 0.05 { format!("Comes up once in {once:.0}") } else { format!("Comes up once in {once:.1}") }
         }
     })
-}
-
-/// A cube that shows some moves, again and again as asked
-struct Demo {
-    view: CubeView,
-    start: Cube,
-    moves: Vec<String>,
-    /// Moves handed to the view
-    made: usize,
-}
-
-impl Demo {
-    fn new(start: Cube, moves: &str) -> Self {
-        let mut view = CubeView::new(start.clone());
-        view.quarter_seconds = 0.35;
-        // A lesson shows a few at once: the painter needs no place on the graphics card for each
-        Demo { view, start, moves: tokenize(moves).into_iter().map(str::to_owned).collect(), made: 0 }
-    }
-
-    /// From an example of a lesson: yellow on top
-    fn of(setup: &str, moves: &str) -> Self {
-        Demo::new(yellow_up(&Cube::solved().apply(setup)), moves)
-    }
-
-    fn restart(&mut self) {
-        self.view.set(self.start.clone());
-        self.made = 0;
-    }
-
-    fn play(&mut self) {
-        if self.made == self.moves.len() {
-            self.restart();
-        }
-        self.moves[self.made..].iter().for_each(|token| self.view.play(token));
-        self.made = self.moves.len();
-    }
-
-    fn step(&mut self) {
-        if self.made < self.moves.len() {
-            self.view.play(&self.moves[self.made]);
-            self.made += 1;
-        }
-    }
-
-    /// The cube, its moves, and the buttons that play them
-    fn show(&mut self, ui: &mut egui::Ui, side: f32) {
-        ui.vertical_centered(|ui| self.view.show(ui, side));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-            for (i, token) in self.moves.iter().enumerate() {
-                let kind = match i + 1 {
-                    n if n == self.made => Chip::Now,
-                    n if n < self.made => Chip::Done,
-                    _ => Chip::Ahead,
-                };
-                theme::chip(ui, token, kind);
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.button(if self.made == self.moves.len() { "Again" } else { "Play" }).clicked() {
-                self.play();
-            }
-            if ui.add_enabled(self.made < self.moves.len(), egui::Button::new("One turn")).clicked() {
-                self.step();
-            }
-            if ui.add_enabled(self.made > 0, egui::Button::new("Start")).on_hover_text("Back to the start").clicked() {
-                self.restart();
-            }
-        });
-    }
 }
 
 /// Where the screen is
@@ -223,6 +154,8 @@ pub struct LearnScreen {
     /// Only the cases being learnt, or not known yet
     only: Option<Known>,
     practice: Option<Practice>,
+    /// Whether a case is also shown as points on circles
+    circles: bool,
     random: u64,
 }
 
@@ -244,6 +177,7 @@ impl LearnScreen {
             only: None,
             practice: None,
             random: since | 1,
+            circles: false,
         };
         screen.go(Place::Lesson(0));
         screen
@@ -284,7 +218,7 @@ impl LearnScreen {
         if let Some(file) = &self.file
             && let Err(e) = self.progress.save(file)
         {
-            self.told = Some(format!("What you learnt just now was not saved: {e:#}"));
+            self.told = Some(format!("Your progress couldn't be saved: {e:#}"));
         }
     }
 
@@ -387,7 +321,7 @@ impl LearnScreen {
                             demo.show(ui, 170.0);
                         });
                     }
-                    Part::Map { .. } => {}
+                    Part::Map { .. } | Part::Circles { .. } => {}
                     Part::Set(id) => {
                         if let (Some(there), Some(i)) = (set(id), sets().iter().position(|set| set.id == *id))
                             && ui.button(format!("See the {} cases of {}", there.cases.len(), there.name)).clicked()
@@ -411,7 +345,7 @@ impl LearnScreen {
         });
         ui.add(egui::Label::new(theme::muted(&set.about)).wrap());
         ui.horizontal_wrapped(|ui| {
-            if theme::primary(ui, true, "Practise", LEARN).on_hover_text("Cases one after the other, against the clock").clicked() {
+            if theme::primary(ui, true, "Practise", LEARN).on_hover_text("Solve random cases against the clock").clicked() {
                 self.draw_case(set);
             }
             for (only, name) in [(None, "All"), (Some(Known::Learning), "Learning"), (Some(Known::No), "Not yet")] {
@@ -487,18 +421,26 @@ impl LearnScreen {
     fn detail(&mut self, ui: &mut egui::Ui, set: &'static Set) {
         let Some((i, way, _)) = self.case.as_ref().map(|(i, way, demo)| (*i, *way, demo.made)) else {
             ui.add_space(ui.available_height() * 0.35);
-            ui.vertical_centered(|ui| ui.label(theme::muted("Choose a case to see how it is solved.")));
+            ui.vertical_centered(|ui| ui.label(theme::muted("Choose a case to see how to solve it.")));
             return;
         };
         let case = &set.cases[i];
         let (mut other, mut save) = (None, false);
         egui::ScrollArea::vertical().id_salt("case").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(theme::title(&case.name));
-            if let Some(chance) = chance(set, case) {
-                ui.label(theme::faint(chance));
-            }
+            // On one line: under the cube the switch pushed the ways to solve a case out of the smallest window
+            ui.horizontal(|ui| {
+                if let Some(chance) = chance(set, case) {
+                    ui.label(theme::faint(chance));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.toggle_value(&mut self.circles, "Circles")
+                        .on_hover_text("Also show the stickers as dots on nine circles. The cube's map explains them");
+                });
+            });
             if let Some((_, _, demo)) = &mut self.case {
-                let side = ui.available_width().min(230.0);
+                demo.circles = self.circles.then_some(false);
+                let side = ui.available_width().min(210.0);
                 demo.show(ui, side);
             }
             let record = self.progress.of(set, case);
@@ -514,12 +456,12 @@ impl LearnScreen {
                 ui.label(theme::faint(format!("In practice: {mean:.2} s on average, {best:.2} s at best")));
             }
             ui.add_space(4.0);
-            ui.label(theme::muted(if case.algs.len() > 1 { "Ways to solve it" } else { "The way to solve it" }));
+            ui.label(theme::muted(if case.algs.len() > 1 { "Ways to solve it" } else { "How to solve it" }));
             for (n, alg) in case.algs.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let text = egui::RichText::new(alg).monospace().size(13.5);
                     let button = egui::Button::selectable(n == way, text).wrap().min_size(egui::vec2(ui.available_width() - 78.0, 30.0));
-                    let hover = if n == 0 { "The one most solvers use. Click to see it" } else { "Click to see it, from where it starts" };
+                    let hover = if n == 0 { "The one most people use. Click to see it" } else { "Click to see it" };
                     if ui.add_sized([ui.available_width() - 78.0, 30.0], button).on_hover_text(hover).clicked() {
                         other = Some(n);
                     }
@@ -556,8 +498,10 @@ impl LearnScreen {
         let Some(practice) = &mut self.practice else { return };
         let case = &set.cases[practice.case];
         ui.add(
-            egui::Label::new(theme::muted("From a solved cube, yellow on top and green in front, do these turns. Then solve the case."))
-                .wrap(),
+            egui::Label::new(theme::muted(
+                "Hold a solved cube with yellow on top and green in front and do these moves. Then start the clock and solve it.",
+            ))
+            .wrap(),
         );
         ui.add(egui::Label::new(egui::RichText::new(&practice.setup).monospace().size(20.0)).wrap());
         ui.add_space(6.0);
@@ -631,7 +575,7 @@ impl Screen for LearnScreen {
         let width = ctx.screen_rect().width();
         if let Some(told) = self.told.clone() {
             egui::TopBottomPanel::top("told").frame(frame(14, 16)).show_separator_line(false).show(ctx, |ui| {
-                theme::banner(ui, theme::WARNING, "What you learnt", |ui| {
+                theme::banner(ui, theme::WARNING, "Your progress", |ui| {
                     ui.add(egui::Label::new(told).wrap());
                     if ui.button("Understood").clicked() {
                         self.told = None;

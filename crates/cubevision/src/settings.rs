@@ -64,8 +64,10 @@ impl Engine {
     pub fn advice(os: &str) -> &'static str {
         match os {
             "windows" => "Intel graphics are fastest with OpenVINO, other graphics cards with DirectML.",
-            "macos" => "On an M2 Max the processor was faster than Core ML. Each mode shows its time per frame, to compare on yours.",
-            _ => "NVIDIA graphics run with CUDA, Intel's with OpenVINO, AMD's with MIGraphX: each needs an ONNX Runtime built for it.",
+            "macos" => {
+                "On an M2 Max the processor was faster than Core ML. To compare on your Mac, look at the time per frame that each mode shows."
+            }
+            _ => "Use CUDA for NVIDIA graphics, OpenVINO for Intel and MIGraphX for AMD. Each one needs its own build of ONNX Runtime.",
         }
     }
 

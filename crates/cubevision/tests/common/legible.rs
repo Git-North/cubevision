@@ -24,10 +24,26 @@ fn painted_on(under: Color32, over: Color32) -> Color32 {
     Color32::from_rgb(left(red).saturating_add(over.r()), left(green).saturating_add(over.g()), left(blue).saturating_add(over.b()))
 }
 
-fn walk(shape: &egui::Shape, clip: egui::Rect, fills: &mut Vec<(egui::Rect, Color32)>, hard: &mut Vec<String>) {
+/// Something filled that a text may stand on
+enum Behind {
+    Rect(egui::Rect),
+    Circle(egui::Pos2, f32),
+}
+
+impl Behind {
+    fn contains(&self, at: egui::Pos2) -> bool {
+        match self {
+            Behind::Rect(rect) => rect.contains(at),
+            Behind::Circle(centre, radius) => centre.distance(at) < *radius,
+        }
+    }
+}
+
+fn walk(shape: &egui::Shape, clip: egui::Rect, fills: &mut Vec<(Behind, Color32)>, hard: &mut Vec<String>) {
     match shape {
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, fills, hard)),
-        egui::Shape::Rect(rect) => fills.push((rect.rect.intersect(clip), rect.fill)),
+        egui::Shape::Rect(rect) => fills.push((Behind::Rect(rect.rect.intersect(clip)), rect.fill)),
+        egui::Shape::Circle(round) => fills.push((Behind::Circle(round.center, round.radius), round.fill)),
         egui::Shape::Text(text) => {
             let at = text.visual_bounding_rect().center();
             // Out of sight, or a control that cannot be used now, which is faded on purpose: WCAG leaves those out
@@ -35,7 +51,7 @@ fn walk(shape: &egui::Shape, clip: egui::Rect, fills: &mut Vec<(egui::Rect, Colo
                 return;
             }
             let behind =
-                fills.iter().filter(|(rect, _)| rect.contains(at)).fold(Color32::BLACK, |under, (_, fill)| painted_on(under, *fill));
+                fills.iter().filter(|(behind, _)| behind.contains(at)).fold(Color32::BLACK, |under, (_, fill)| painted_on(under, *fill));
             for section in &text.galley.job.sections {
                 let own = if section.format.color == Color32::PLACEHOLDER { text.fallback_color } else { section.format.color };
                 let colour = text.override_text_color.unwrap_or(own);

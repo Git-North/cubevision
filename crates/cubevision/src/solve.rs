@@ -161,9 +161,9 @@ pub fn solve(
     // A scramble that is not the video's: the readings fit no cube that follows from it
     let mismatch = crate::json::mismatch(&result);
     let warning = if mismatch {
-        Some("the scramble does not seem to be this video's: the moves found explain too little of what was read, and are not given")
+        Some("the scramble doesn't seem to match the video, so no moves are given")
     } else if !result.solved {
-        Some("the moves found do not end on a solved cube: some turns could not be followed (see gaps)")
+        Some("the moves found don't end on a solved cube, so some turns are missing (see gaps)")
     } else {
         None
     };
