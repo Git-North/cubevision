@@ -339,6 +339,11 @@ impl LearnScreen {
                     go = Some(Place::Set(i));
                 }
             }
+            // The licence of the algorithms asks to go wherever they do. [Claude Opus 5.6, 2026-12-23]
+            ui.add_space(12.0);
+            egui::CollapsingHeader::new(theme::faint("Where the algorithms come from")).show(ui, |ui| {
+                ui.add(egui::Label::new(theme::faint(cube_teach::NOTICE)).wrap());
+            });
         });
         if let Some(place) = go {
             self.go(place);
@@ -522,8 +527,9 @@ impl LearnScreen {
 
     /// Practice: the case to set up, the clock, then how it is solved
     fn practise(&mut self, ui: &mut egui::Ui, set: &'static Set, now: f64) {
-        let (space, known, again) =
-            ui.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::K), i.key_pressed(egui::Key::N)));
+        // The same words as beside a case, for the same marks: "Not yet" here meant "Learning" there. [Claude Opus 5.6, 2026-12-23]
+        let (space, known, learning) =
+            ui.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::K), i.key_pressed(egui::Key::L)));
         let back = ui.horizontal(|ui| {
             ui.label(theme::strong(format!("Practice: {}", set.name), 22.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Back to the cases").clicked()).inner
@@ -570,10 +576,10 @@ impl LearnScreen {
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(((ui.available_width() - 330.0) / 2.0).max(0.0));
-                    if ui.button("I know it (K)").clicked() || known {
+                    if ui.button(format!("{} (K)", Known::Yes.label())).clicked() || known {
                         self.progress.mark(set, case, Known::Yes);
                         next = true;
-                    } else if ui.button("Not yet (N)").clicked() || again {
+                    } else if ui.button(format!("{} (L)", Known::Learning.label())).clicked() || learning {
                         self.progress.mark(set, case, Known::Learning);
                         next = true;
                     } else if theme::primary(ui, true, "Next (Space)", LEARN).clicked() || space {

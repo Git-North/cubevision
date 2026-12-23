@@ -3,7 +3,7 @@
 
 use cubevision::learn_window::{LearnScreen, drawn, in_hand, set_up, yellow_up};
 use cubevision::map_window::MapScreen;
-use cubevision::progress::Progress;
+use cubevision::progress::{Known, Progress};
 use cubevision::window::{Next, Screen};
 use eframe::egui;
 
@@ -122,6 +122,13 @@ fn a_round_of_practice_is_timed_and_kept() {
     assert_eq!(timed(&Progress::load(&file).progress), 1);
     rig.key(egui::Key::K);
     assert!(rig.says("Start the clock (Space)"), "the next one");
+    // Still being learnt: marked as beside the case, under the same word
+    rig.key(egui::Key::Space);
+    rig.key(egui::Key::Space);
+    assert!(rig.says("Learning (L)") && !rig.says("Not yet (N)"), "{:?}", rig.all());
+    let learning = |progress: &Progress| pll.cases.iter().filter(|case| progress.of(pll, case).known == Known::Learning).count();
+    rig.key(egui::Key::L);
+    assert_eq!((Progress::load(&file).progress.known(pll), learning(&Progress::load(&file).progress)), (1, 1));
     assert_eq!(Progress::load(&file).progress.known(pll), 1);
     assert_eq!(rig.key(egui::Key::Escape), Next::Stay);
     assert!(rig.says("Choose a case"));
@@ -180,6 +187,21 @@ fn a_damaged_file_is_told_on_the_screen_and_left_whole() {
     assert_eq!(std::fs::read_to_string(dir.join("learning-damaged-1.json")).unwrap(), "{\"cases\": {\"pll/t\": ");
     assert!(!file.exists(), "nothing learnt since: nothing written");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Breaks if the README tells a set's chances that are not told, or the algorithms' licence cannot be read in the program.
+/// [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn what_the_readme_says_of_the_sets_is_true() {
+    let without: Vec<&str> = cube_teach::sets()
+        .iter()
+        .filter(|set| set.cases.iter().any(|case| set.chance(case).is_none()))
+        .map(|set| set.id.as_str())
+        .collect();
+    assert_eq!(without, ["wv", "sv", "zbls"]);
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains("not for WV, SV and ZBLS"));
+    assert!(cube_teach::NOTICE.contains("Moshe Rosenberg") && cube_teach::NOTICE.contains("MIT License"));
 }
 
 /// Breaks if a chapter of the map does not open or fit, a map cannot be drawn from steps typed in, or a wrong step is not
