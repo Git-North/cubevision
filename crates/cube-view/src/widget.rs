@@ -162,7 +162,9 @@ impl CubeView {
     fn draw(&self, ui: &Ui, rect: egui::Rect, placed: &Mat3) {
         let side = rect.width();
         let pieces = quads(&self.cube.colors(), self.turning, placed);
-        if self.gpu && gpu::ready(ui.ctx()) {
+        // What: a cube partly scrolled out of sight goes to the painter. Why: the graphics card's drawing area is cut to the
+        // window, and the whole cube was then squeezed into what is left of it. [Claude Opus 5.6, 2026-12-23]
+        if self.gpu && gpu::ready(ui.ctx()) && ui.clip_rect().contains_rect(rect) {
             let mut vertices = Vec::new();
             let indices = mesh::build(&pieces, side * ui.ctx().pixels_per_point(), &mut vertices);
             let callback = CubeCallback { slot: gpu::next_slot(ui.ctx()), vertices, indices };
@@ -389,6 +391,27 @@ mod tests {
         // The setting turns it off again
         view.gpu = false;
         assert_eq!(callbacks(&frame(&mut view, &ctx)), 0);
+    }
+
+    /// Breaks if a cube that a page's edge cuts is drawn by the graphics card: it came out squashed, seen in a real window.
+    /// [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_cube_partly_out_of_sight_is_drawn_whole_by_the_painter() {
+        let ctx = egui::Context::default();
+        gpu::mark_ready(&ctx);
+        let mut cube = CubeView::new(Cube::solved());
+        let mut drawn = |room: f32| {
+            let shapes = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| drop(cube.show(ui, 200.0)));
+                });
+            });
+            (callbacks(&shapes.shapes), shapes.shapes.iter().filter(|shape| matches!(shape.shape, Shape::Path(_))).count())
+        };
+        let (card, painter) = drawn(300.0);
+        assert_eq!((card, painter), (1, 0), "in sight");
+        let (card, painter) = drawn(120.0);
+        assert!(card == 0 && painter > 20, "cut: {card} by the card, {painter} pieces by the painter");
     }
 
     #[test]

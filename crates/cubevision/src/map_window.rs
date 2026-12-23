@@ -74,8 +74,8 @@ impl Drawn {
             let nearest = (0..many).min_by(|&a, &b| at(a).distance(mouse).total_cmp(&at(b).distance(mouse)));
             nearest.filter(|&i| at(i).distance(mouse) < size + 8.0)
         };
-        for i in 0..many {
-            painter.circle_filled(at(i), size, ring_colour(self.map.points[i].steps, far));
+        for (i, point) in self.map.points.iter().enumerate() {
+            painter.circle_filled(at(i), size, ring_colour(point.steps, far));
         }
         painter.circle_stroke(at(0), size + 3.0, egui::Stroke::new(2.0_f32, theme::GOOD));
         painter.circle_stroke(at(self.chosen), size + 3.0, egui::Stroke::new(2.5_f32, theme::WARNING));
