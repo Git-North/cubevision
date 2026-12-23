@@ -1,7 +1,7 @@
 //! The learning and the map screens, drawn without a window: every page of each, at the smallest size, and a round of
 //! practice by its keys. [Claude Opus 5.6, 2026-12-23]
 
-use cubevision::learn_window::{LearnScreen, drawn, in_hand, set_up, yellow_up};
+use cubevision::learn_window::{LearnScreen, drawn, in_hand, set_up, ways_to_set_up, yellow_up};
 use cubevision::map_window::MapScreen;
 use cubevision::progress::{Known, Progress};
 use cubevision::window::{Next, Screen};
@@ -317,4 +317,39 @@ fn no_title_is_cut_short() {
     }
     assert_eq!(Rig::new(LearnScreen::at("pll", None)).cut, [""; 0]);
     assert_eq!(Rig::new(MapScreen::default()).cut, [""; 0]);
+}
+
+/// Breaks if practice sets a case up with the very turns that solve it, though another way would not tell, or uses the one
+/// learnt though there is another. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn a_set_up_does_not_tell_the_answer() {
+    // Without the turns of the top at its ends
+    let bare = |alg: &str| {
+        let mut turns: std::collections::VecDeque<_> = alg.split_whitespace().map(str::to_owned).collect();
+        while turns.front().is_some_and(|turn| turn.starts_with('U')) {
+            turns.pop_front();
+        }
+        while turns.back().is_some_and(|turn| turn.starts_with('U')) {
+            turns.pop_back();
+        }
+        turns
+    };
+    let (mut left_out, mut telling) = (0, 0);
+    for set in cube_teach::sets() {
+        for case in &set.cases {
+            let ways = ways_to_set_up(case);
+            let tells = |way: usize| bare(&set_up(&case.algs[way], "")) == bare(&cube_teach::plain(&case.algs[0]));
+            assert!(!ways.is_empty() && ways.iter().all(|&way| way < case.algs.len()), "{} {}", set.id, case.id);
+            if ways.iter().any(|&way| tells(way)) {
+                assert!((0..case.algs.len()).all(tells), "{} {}: another way would not tell", set.id, case.id);
+                telling += 1;
+            }
+            let others = (1..case.algs.len()).filter(|&way| !tells(way)).count();
+            assert!(others == 0 || !ways.contains(&0), "{} {}: by the way learnt", set.id, case.id);
+            left_out += usize::from((1..case.algs.len()).any(tells));
+        }
+    }
+    println!("{left_out} cases had a way that tells, {telling} still have");
+    let jb = &cube_teach::set("pll").unwrap().cases.iter().find(|case| case.name.starts_with("Jb")).unwrap();
+    assert!(ways_to_set_up(jb).len() < jb.algs.len() - 1, "one of its ways undone is the way learnt");
 }

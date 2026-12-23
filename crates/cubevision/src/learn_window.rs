@@ -62,6 +62,27 @@ pub fn set_up(alg: &str, turn: &str) -> String {
     format!("{} {turn}", cube_teach::set_up(alg)).trim().to_owned()
 }
 
+/// What: the ways of a case that practice may set it up by, the one learnt only where there is no other. Why not all the others:
+/// undone, some of them are the very turns of the one learnt, so the set-up on the screen was the answer. All of them where
+/// each would tell. [Claude Opus 5.6, 2026-12-23]
+pub fn ways_to_set_up(case: &Case) -> Vec<usize> {
+    // The turns of the top at either end only bring the case round
+    let turns = |alg: &str| {
+        let moves: Vec<_> = alg.split_whitespace().map(str::to_owned).collect();
+        let top = |turn: &String| turn.starts_with('U');
+        let first = moves.iter().position(|turn| !top(turn)).unwrap_or(0);
+        let last = moves.iter().rposition(|turn| !top(turn)).map_or(0, |last| last + 1);
+        moves[first.min(last)..last].to_vec()
+    };
+    let answer = turns(&cube_teach::plain(&case.algs[0]));
+    let quiet: Vec<usize> = (0..case.algs.len()).filter(|&way| turns(&set_up(&case.algs[way], "")) != answer).collect();
+    match quiet[..] {
+        [] => (0..case.algs.len()).collect(),
+        [0, _, ..] => quiet[1..].to_vec(),
+        _ => quiet,
+    }
+}
+
 /// The cube in the hand after these turns, begun yellow on top and green in front: what practice shows
 pub fn in_hand(setup: &str) -> Cube {
     yellow_up(&Cube::solved().apply(setup))
@@ -302,10 +323,10 @@ impl LearnScreen {
             });
             found.unwrap_or_else(|| weights.iter().rposition(|&weight| weight > 0.0).unwrap_or(0))
         };
-        let algs = &set.cases[case].algs;
-        let way = if algs.len() > 1 { 1 + (self.next_random() * (algs.len() - 1) as f32) as usize } else { 0 };
+        let ways = ways_to_set_up(&set.cases[case]);
+        let way = ways[((self.next_random() * ways.len() as f32) as usize).min(ways.len() - 1)];
         let turn = TOP_TURNS[(self.next_random() * 4.0) as usize % 4];
-        let setup = set_up(&algs[way.min(algs.len() - 1)], turn);
+        let setup = set_up(&set.cases[case].algs[way], turn);
         self.practice = Some(Practice { case, setup, started: None, done: None });
         self.case = None;
     }
