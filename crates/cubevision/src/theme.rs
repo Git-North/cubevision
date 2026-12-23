@@ -79,6 +79,9 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.button_padding = vec2(14.0, 7.0);
         style.spacing.interact_size.y = 32.0;
         style.spacing.combo_width = 220.0;
+        // A strip of its own for the bar of a page that scrolls. Why: it lies over the page otherwise, and covered the ends of
+        // lines and the edge of buttons there. [Claude Opus 5.6, 2026-12-23]
+        style.spacing.scroll.floating_allocated_width = style.spacing.scroll.bar_width;
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
         v.panel_fill = PLASTIC;

@@ -429,18 +429,26 @@ impl LearnScreen {
         egui::ScrollArea::vertical().id_salt("case").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(theme::title(&case.name));
             // On one line: under the cube the switch pushed the ways to solve a case out of the smallest window
-            ui.horizontal(|ui| {
-                if let Some(chance) = chance(set, case) {
-                    ui.label(theme::faint(chance));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // The switch first, the words in what is left: a long line ran into it in the smallest window. [Claude Opus 5.6, 2026-12-23]
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
                     ui.toggle_value(&mut self.circles, "Circles")
                         .on_hover_text("Also show the stickers as dots on nine circles. The cube's map explains them");
-                });
-            });
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(chance) = chance(set, case) {
+                            ui.add(egui::Label::new(theme::faint(chance)).wrap());
+                        }
+                    });
+                },
+            );
             if let Some((_, _, demo)) = &mut self.case {
                 demo.circles = self.circles.then_some(false);
-                let side = ui.available_width().min(210.0);
+                // Next to each other, however small: the circles under the cube pushed the buttons that turn it out of the
+                // smallest window, where a turn is what they are there to show. [Claude Opus 5.6, 2026-12-23]
+                let wide = ui.available_width();
+                let side = if self.circles { (wide - ui.spacing().item_spacing.x) / 2.0 } else { wide }.min(210.0);
                 demo.show(ui, side);
             }
             let record = self.progress.of(set, case);

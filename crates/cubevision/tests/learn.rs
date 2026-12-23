@@ -108,6 +108,14 @@ impl<S: Screen> Rig<S> {
         for (words, at, _) in self.drawn.iter().filter(|(words, _, _)| !words.is_empty()) {
             assert!(at.right() <= 900.5 && at.left() >= -0.5, "{page}: {words:?} is past the edge: {at:?}");
         }
+        // And none runs into another. [Claude Opus 5.6, 2026-12-23]
+        let seen: Vec<_> = self.drawn.iter().map(|(words, at, clip)| (words, at.intersect(*clip).shrink(1.0))).collect();
+        let seen: Vec<_> = seen.into_iter().filter(|(words, at)| !words.trim().is_empty() && at.is_positive()).collect();
+        for (i, (one, at)) in seen.iter().enumerate() {
+            for (other, there) in &seen[i + 1..] {
+                assert!(!at.intersects(*there), "{page}: {one:?} at {at:?} and {other:?} at {there:?} lie on each other");
+            }
+        }
     }
 }
 
@@ -134,6 +142,24 @@ fn every_lesson_and_set_opens_and_fits() {
         assert!(rig.says(&set.cases[0].name) && rig.says("Learning") && rig.says("Copy"), "{}: {:?}", set.id, rig.all());
         rig.fits(&set.id);
     }
+}
+
+/// Breaks if the circles beside a case push the buttons that turn it out of the smallest window, or do not lie next to the
+/// cube. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn a_case_can_be_turned_with_its_circles_in_sight() {
+    let mut rig = Rig::new(LearnScreen::at("pll", None));
+    rig.screen.open_case(4);
+    rig.frame(Vec::new());
+    let play = |rig: &Rig<LearnScreen>| rig.drawn.iter().find(|(text, _, _)| text == "Play").unwrap().1;
+    let without = play(&rig).top();
+    rig.click("Circles");
+    rig.fits("circles");
+    assert!(play(&rig).top() <= without, "{} was {without}", play(&rig).top());
+    rig.click("One turn");
+    rig.fits("one turn");
+    let scroll = rig.ctx.style().spacing.scroll;
+    assert!(scroll.allocated_width() >= scroll.bar_width, "the bar lies over the page");
 }
 
 /// Breaks if practice does not time a case, does not keep the time, or leaves the screen on Escape instead of the practice.

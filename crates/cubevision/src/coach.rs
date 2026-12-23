@@ -22,11 +22,18 @@ pub struct Met {
 }
 
 impl Met {
-    /// The step in words: the case, and what it took next to the way most use
+    /// The step in words: the case, and what it took next to the way most use. Its step's name only where the case's does not
+    /// begin with it ("OLL: OLL 24"). [Claude Opus 5.6, 2026-12-23]
     pub fn words(&self) -> String {
         let usual = face_turns(&self.case.algs[0]);
         let turns = |n: usize| if n == 1 { "1 turn".to_owned() } else { format!("{n} turns") };
-        format!("{}: {}. You used {} and the usual algorithm has {}.", self.step, self.case.name, turns(self.taken as usize), turns(usual))
+        let name = &self.case.name;
+        let name = if name.starts_with(self.step) { name.clone() } else { format!("{}: {name}", self.step) };
+        let taken = self.taken as usize;
+        if taken == usual {
+            return format!("{name}. You used {}, as many as the usual algorithm.", turns(taken));
+        }
+        format!("{name}. You used {} and the usual algorithm has {}.", turns(taken), turns(usual))
     }
 }
 
@@ -130,5 +137,8 @@ mod tests {
         for met in &lesson.met {
             assert!(met.words().contains(&met.case.name) && met.taken > 0, "{}", met.words());
         }
+        let words: Vec<String> = lesson.met.iter().map(Met::words).collect();
+        assert_eq!(words[1], "OLL 24 (T). You used 8 turns, as many as the usual algorithm.");
+        assert!(words[2].starts_with("PLL: Ub Permutation. You used 12 turns and the usual"), "{}", words[2]);
     }
 }
