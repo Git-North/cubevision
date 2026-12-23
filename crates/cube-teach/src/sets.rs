@@ -174,6 +174,10 @@ pub fn parse(text: &str) -> Result<Vec<Set>, String> {
     Ok(sets)
 }
 
+/// What the algorithms' source asks to be shown with them: its licence. Why in the program too: whoever packs it, the
+/// notice goes with the algorithms it holds. [Claude Opus 5.6, 2026-12-23]
+pub const NOTICE: &str = include_str!("../data/LICENSE-algsets.txt");
+
 /// The sets that come with the program
 pub fn sets() -> &'static [Set] {
     static SETS: OnceLock<Vec<Set>> = OnceLock::new();

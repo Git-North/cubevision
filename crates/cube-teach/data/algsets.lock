@@ -1,0 +1,11 @@
+# What algorithms.txt was made from: the version of @moishy/algsets on jsr.io, and the SHA-256 of each file of it
+version 1.1.0
+146847d0d774849625c521ffce876be924215421716409ad0d93fdf01d287047 src/coll-epll/index.ts
+7dbf9c0dc6f5ed720a0c46aeddacbbff61b142f9bc949f272a704247c49ae7ee src/eoll/index.ts
+2eee6f88ac349b11dc60a8c9f00ec29e8fe16879e3f282cbebf19ca1e5290744 src/f2l/index.ts
+0df8583e4aabf4add81deb2f3a315fb86f3cc770532e36186ab227fcce5e1f5f src/oll/index.ts
+13759d312a6551567b981f95c2df4de90de17b11e4605a1380cb66354b001431 src/pll/index.ts
+0cf22ea625eddfc729ac23b8b28c8d25b79469eb8d0124b8d8966da509be31e6 src/sv/index.ts
+ebba50fa4d2ec0f1f8d3e697265a0cabc6582816555db7bed1406f52a626bd10 src/wv/index.ts
+50dad9d6083dab5aa0e3a42746e2b9c58b387ccfa6d8aea7ad820ed1341591da src/zbll/index.ts
+cec5bb6c2fdc9bfe3d99aa8a37874a28cc8ec7d6f471c67f8402745694eeab37 src/zbls/index.ts

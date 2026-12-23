@@ -90,12 +90,17 @@ rustPlatform.buildRustPackage {
       ++ lib.optional stdenv.hostPlatform.isLinux "--prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath windowLibs}"
       ++ [ "--run 'export CUBE_MODELS=\"\${CUBE_MODELS:-${dataHome}/cubevision/models}\"'" ];
     in
-    "wrapProgram $out/bin/cubevision ${lib.concatStringsSep " " wrapArgs}";
+    # The notices of what the program holds of others: the algorithms (MIT) and the typeface (OFL). [Claude Opus 5.6, 2026-12-23]
+    ''
+      install -Dm644 -t $out/share/licenses/cubevision \
+        LICENSE crates/cube-teach/data/LICENSE-algsets.txt crates/cubevision/assets/fonts/OFL.txt
+      wrapProgram $out/bin/cubevision ${lib.concatStringsSep " " wrapArgs}
+    '';
 
   meta = {
     description = "Reads a Rubik's Cube from a camera or a video: the moves turned, live or as a reconstruction";
     homepage = "https://github.com/Git-North/cubevision";
-    license = lib.licenses.asl20;
+    license = with lib.licenses; [ asl20 mit ofl ];
     mainProgram = "cubevision";
     platforms = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
   };

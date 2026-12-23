@@ -37,6 +37,14 @@ the CI runs them. `x86_64-darwin` is left out: nixpkgs-unstable no longer suppor
 Without `CUBE_MODELS` the app uses the same folder (`fetch::folder`): `models` beside the program only when
 it is there or the program came with its own `runtime` folder, as the Windows zip does.
 
+## Licences
+
+The program holds two works of others: the algorithms of `crates/cube-teach/data/algorithms.txt`, most of them from
+`@moishy/algsets` (MIT), and the typeface Rubik (OFL). Both notices go with every package: the algorithms' is compiled in
+and shown on the learning screen, the Windows zip has both in `licenses/`, the Nix package in `share/licenses/cubevision`.
+The Homebrew formula should install the same two files beside `LICENSE` (`pkgshare` or `prefix.install`): not done yet, it
+is in the tap.
+
 ## Scoop and the release workflow
 
 The manifest (`cubevision-scoop.json`, kept in the session notes folder and added to the bucket by the tap's session)

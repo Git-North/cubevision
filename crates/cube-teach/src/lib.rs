@@ -7,4 +7,4 @@ pub mod sets;
 
 pub use goal::{Goal, Slot, TOP_TURNS, held, last_layer_up, two_layers_but, upright};
 pub use lessons::{Lesson, Part, lessons};
-pub use sets::{Case, Level, Set, before, length, set, sets, tidy};
+pub use sets::{NOTICE, Case, Level, Set, before, length, set, sets, tidy};
