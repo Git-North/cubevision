@@ -1,9 +1,10 @@
 //! Mixed cubes drawn, turned about before a camera that is not there, and worked out by the real models and `Watch`.
 //!
-//!   CUBE_MODELS=<models' folder> cargo run --release -p cubevision --example mixed_cube -- [cubes] [seed] [picture.rgba]
+//!   CUBE_MODELS=<models' folder> cargo run --release -p cubevision --example mixed_cube -- [cubes] [seed] [picture.rgba] [hand]
 //!
 //! Why: it tries the whole way from a picture to a cube, each side in a light of its own, without a camera. The pictures
-//! are drawn, with no hand and no blur: a real cube is harder. [Claude Opus 5.6, 2026-12-24]
+//! are drawn, without blur: a real cube is harder. With `hand` as the last word a hand passes over the cube, the cube is gone
+//! for half a second now and then, and one layer is turned on the way. [Claude Opus 5.6, 2026-12-24]
 
 use cube_decode::state::{apply_move, solved_state};
 use cube_decode::watch::Watch;
@@ -58,8 +59,19 @@ fn picture(colours: &[u8; 54], placed: &[[f32; 3]; 3], light: &[[f32; 3]; 6], se
     out
 }
 
+/// A hand: a round patch the colour of skin, somewhere on the cube
+fn cover(picture: &mut [u8], [x, y]: [f32; 2], radius: f32) {
+    for (i, pixel) in picture.chunks_exact_mut(4).enumerate() {
+        let (dx, dy) = ((i % SIDE) as f32 - x, (i / SIDE) as f32 - y);
+        if dx * dx + dy * dy < radius * radius {
+            pixel[..3].copy_from_slice(&[214, 160, 130]);
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let hand = args.last().is_some_and(|word| word == "hand");
     let cubes: usize = args.first().map_or(Ok(4), |n| n.parse())?;
     let mut seed: u64 = args.get(1).map_or(Ok(1), |n| n.parse())?;
     seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -67,20 +79,30 @@ fn main() -> anyhow::Result<()> {
     let Models { detector, mut reader, .. } = Models::load(std::path::Path::new(&folder), None)?;
     let mut follower = CubeFollower::new(detector, 3);
     for cube in 0..cubes {
-        let state = (0..25).fold(solved_state(), |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
+        let mut state = (0..25).fold(solved_state(), |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
         let light: [[f32; 3]; 6] = std::array::from_fn(|_| {
             let bright = 0.55 + 0.6 * dice(&mut seed) as f32;
             let warm = 0.2 * dice(&mut seed) as f32;
             [bright * (1.0 + warm), bright, bright * (1.0 - warm)]
         });
         let mut watch = Watch::new(solved_state());
-        follower.boxes.reset();
+        follower.boxes = cube_infer::follow::BoxTracker::new(cubevision::live::REMEMBER, 0.6);
         let (mut answer, mut early) = (None, 0);
-        for i in 0..240 {
+        for i in 0..360 {
             // Round once with the top in sight, then once with the bottom, in eight seconds
             let turn = i as f32 / 120.0;
             let pitch = if turn < 1.0 { 32.0 } else { -32.0 };
-            let shown = picture(&state, &view(20.0 + 360.0 * turn, pitch), &light, &mut seed);
+            if hand && i == 50 {
+                state = apply_move(&state, (dice(&mut seed) * 18.0) as usize % 18);
+            }
+            let mut shown = picture(&state, &view(20.0 + 360.0 * turn, pitch), &light, &mut seed);
+            if hand {
+                let along = (i as f32 * 0.11).sin();
+                cover(&mut shown, [240.0 + 110.0 * along, 270.0 + 40.0 * (i as f32 * 0.07).cos()], 38.0);
+                if i % 70 > 55 {
+                    shown.chunks_exact_mut(4).for_each(|pixel| pixel[..3].copy_from_slice(&[95, 88, 80]));
+                }
+            }
             if let (0, 0, Some(path)) = (cube, i, args.get(2)) {
                 std::fs::write(path, &shown)?;
             }

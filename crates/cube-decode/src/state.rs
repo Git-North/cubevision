@@ -26,6 +26,11 @@ fn sources() -> &'static [[u8; 54]; 18] {
     SOURCES.get_or_init(|| MOVES.map(|m| *Cube::solved().apply(m).stickers()))
 }
 
+/// Where every sticker comes from in one of the 18 MOVES
+pub(crate) fn source(mv: usize) -> &'static [u8; 54] {
+    &sources()[mv]
+}
+
 /// The state after one of the 18 MOVES
 pub fn apply_move(state: &State, mv: usize) -> State {
     let src = &sources()[mv];

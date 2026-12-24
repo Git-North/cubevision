@@ -98,6 +98,21 @@ fn a_move_taken_back_stays_away() {
     assert_eq!((film.watch.written(), film.watch.pending().len(), film.watch.known()), (vec![3], 0, true));
 }
 
+/// Breaks if a cube worked out wrongly by as little as can be (three stickers: three edges round) is believed for good.
+/// [Claude Opus 5.6, 2026-12-24]
+#[test]
+fn a_cube_three_stickers_off_is_found_out() {
+    // R U' R U R U R U' R' U' R2: three edges of the top go round, nothing else
+    let nearly = turned(&solved_state(), &[3, 2, 3, 0, 3, 0, 3, 2, 5, 2, 4]);
+    assert_eq!((0..54).filter(|&i| nearly[i] != solved_state()[i]).count(), 3);
+    let mut film = Film::new();
+    film.watch.reset(nearly);
+    for _ in 0..3 {
+        film.all_round(&solved_state());
+    }
+    assert_eq!((film.watch.known(), *film.watch.state()), (true, solved_state()));
+}
+
 /// Turns made after the whole cube was seen, with two or three sides in sight: how many wiped the turns written, of how
 /// many. `noisy`: a sticker in twelve is misread
 fn wiped(sides: &[usize], per_second: f64, noisy: bool) -> (usize, usize) {

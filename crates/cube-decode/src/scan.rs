@@ -8,7 +8,7 @@
 use cube_core::Cube;
 
 use crate::reading::{FaceReading, State};
-use crate::state::ROT;
+use crate::state::{ROT, source};
 
 /// The colour number of a sticker not seen yet (cube-view's `ANY`)
 pub const UNSEEN: u8 = 6;
@@ -16,18 +16,33 @@ pub const UNSEEN: u8 = 6;
 const MOST: f64 = 8.0;
 /// Readings the word on a side's rotation counts for at most. Why fewer: the reader slips by a quarter turn for many
 /// frames on end, and the stickers must be able to outweigh that
-const MOST_TURN: f64 = 2.0;
+const MOST_TURN: f64 = 3.0;
 /// Readings a side needs before it counts as seen
 const ENOUGH: f64 = 3.0;
 /// The colour each is most easily taken for in a warm, dim or glaring light: white and yellow, red and orange, green and blue
 /// (U R F D L B)
 const LIKE: [usize; 6] = [3, 4, 5, 0, 1, 2];
-/// Stickers of a side that differ from what was read before for it to be another picture, and readings in a row it takes:
-/// a layer was turned, and every side read before may be out of date
+/// Stickers of a side that differ from what was read before for it to be another picture
 const OTHER: f64 = 2.0;
+/// Readings in a row of another picture before a turn is looked for that explains it
 const OTHER_FOR: u32 = 4;
-/// Ways to turn the six sides that are tried at most. Why a limit: with poor readings many are as good, no answer would be
-/// sure, and the frames wait
+/// Stickers a turn may leave unexplained on all the sides in sight, and how many it must explain
+const LEFT_OVER: f64 = 1.0;
+const EXPLAINS: f64 = 3.0;
+/// Readings in a row of another picture that no turn explains before it takes the place of the side's old one. Why so many: a
+/// finger, a glare or a misreading is often over sooner
+const REPLACE: u32 = 12;
+/// What the sides out of sight are still worth each time that happens. Why not nothing, as before: one side misread at first
+/// made all the others be forgotten, over and over. Why less: it may be another cube, and then they go in two steps
+const FADE: f64 = 0.5;
+/// How much better a reading must fit in another rotation than the one told to be laid that way (log-likelihood): about two
+/// stickers' worth
+const CLEARLY: f64 = 5.0;
+/// How much likelier the reader's best word on a side's rotation must be than its next for the side's stickers to be carried
+/// along by a turn (log-likelihood): which of them lie in the turned layer depends on it
+const TOLD: f64 = 1.0;
+/// Ways to turn the six sides that are searched in full at most. Why a limit: with poor readings many are as good, no answer
+/// would be sure, and the frames wait
 const TRIES: usize = 24;
 /// How much better than any other cube the answer must be (log-likelihood). Why this much: at 12, two stickers misread the
 /// same way for a whole view gave a wrong cube 5 times in 600 simulated ones (`tests/scan.rs`), at 20 and more never
@@ -49,8 +64,19 @@ struct Side {
     readings: f64,
     /// Log-probability that the cells lie turned by each rotation (`ROT`)
     turn: [f64; 4],
-    /// Readings in a row that show something else
-    other: u32,
+}
+
+/// One side as a frame shows it, in logarithms
+type Cells = [Option<[f64; 6]>; 9];
+
+/// The likeliest of four rotations, the first of equals
+fn highest(turn: &[f64; 4]) -> usize {
+    (1..4).fold(0, |best, r| if turn[r] > turn[best] { r } else { best })
+}
+
+/// The cell that shows a sticker of a side turned by `r`
+fn at(r: usize, sticker: usize) -> usize {
+    (0..9).find(|&i| ROT[r][i] == sticker).unwrap_or(sticker)
 }
 
 /// The likeliest of six colours
@@ -62,7 +88,7 @@ impl Side {
     /// How the reading lies on what was read before: the rotation that fits best, and the stickers that differ then
     /// (half a one where the two colours are alike). Why half: one
     /// side of the cube is often lit unlike the others, and turned about, it reads otherwise though no layer was turned
-    fn compare(&self, reading: &[Option<[f64; 6]>; 9]) -> (usize, f64) {
+    fn compare(&self, reading: &Cells, turn: Option<&[f64; 4]>) -> (usize, f64) {
         let differ = |q: usize| {
             let pairs = (0..9).filter(|&i| i != 4 && self.cells[i] > 0.0).filter_map(|i| Some((i, reading[ROT[q][i]].as_ref()?)));
             pairs
@@ -77,12 +103,17 @@ impl Side {
             let pairs = (0..9).filter(|&i| i != 4 && self.cells[i] > 0.0).filter_map(|i| Some((i, reading[ROT[q][i]].as_ref()?)));
             pairs.map(|(i, p)| (0..6).map(|c| p[c].exp() * self.logs[i][c] / self.cells[i]).sum::<f64>()).sum()
         };
-        // The first of equals: a side of one colour stays as it came
-        let best = (1..4).fold(0, |best, q| if fit(q) > fit(best) + 1e-9 { q } else { best });
+        // As the reader told both, unless another rotation is clearly better. Why: on a side of one colour every rotation fits,
+        // and the best was the one that laid a sticker misread now over those misread before: they added up on one sticker
+        let as_told = match turn {
+            Some(turn) if self.told() => (4 + self.turned() - highest(turn)) % 4,
+            _ => 0,
+        };
+        let best = (0..4).fold(as_told, |best, q| if fit(q) > fit(best) + if best == as_told { CLEARLY } else { 0.0 } { q } else { best });
         (best, differ(best))
     }
 
-    fn add(&mut self, reading: &[Option<[f64; 6]>; 9], turn: Option<[f64; 4]>, q: usize) {
+    fn add(&mut self, reading: &Cells, turn: Option<[f64; 4]>, q: usize) {
         for i in 0..9 {
             let Some(p) = &reading[ROT[q][i]] else { continue };
             // Old readings fade, so that the sum never passes MOST readings
@@ -102,9 +133,26 @@ impl Side {
         self.readings >= ENOUGH
     }
 
+    /// Everything known of the side counts less
+    fn fade(&mut self) {
+        self.logs.iter_mut().flatten().chain(&mut self.cells).chain(&mut self.turn).for_each(|sum| *sum *= FADE);
+        self.readings *= FADE;
+    }
+
+    /// The stickers as read on average, to compare with another side's
+    fn mean(&self) -> Cells {
+        std::array::from_fn(|i| (self.cells[i] > 0.0).then(|| self.logs[i].map(|sum| sum / self.cells[i])))
+    }
+
+    /// Whether the reader told which way round the side lies
+    fn told(&self) -> bool {
+        let best = self.turned();
+        (0..4).all(|r| r == best || self.turn[best] - self.turn[r] >= TOLD)
+    }
+
     /// The rotation the reader's word speaks for
     fn turned(&self) -> usize {
-        (1..4).fold(0, |best, r| if self.turn[r] > self.turn[best] { r } else { best })
+        highest(&self.turn)
     }
 }
 
@@ -118,10 +166,13 @@ pub struct Found {
     pub agreement: f64,
 }
 
-/// What: the sides seen so far of a cube held still in itself: turned about as a whole, no layer turned
+/// What: the sides seen so far of a cube turned about as a whole. A layer turned meanwhile takes its stickers along, those out
+/// of sight too. [Claude Opus 5.6, 2026-12-24]
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
     sides: [Side; 6],
+    /// Another picture of a side, read since, and how many times in a row: a turn, or something in the way
+    others: [(Side, u32); 6],
 }
 
 impl Scan {
@@ -129,29 +180,97 @@ impl Scan {
         *self = Scan::default();
     }
 
-    /// One frame's readings. False when they show that a layer was turned: the sides read before are forgotten
-    pub fn update(&mut self, faces: &[FaceReading]) -> bool {
-        let mut same = true;
+    /// One frame's readings
+    pub fn update(&mut self, faces: &[FaceReading]) {
+        let mut asked = false;
         for face in faces.iter().cloned().map(FaceReading::sanitized) {
             let ln = |p: f32| f64::from(p).max(1e-6).ln();
-            let cells = face.stickers.map(|cell| cell.map(|p| p.map(ln)));
+            let cells: Cells = face.stickers.map(|cell| cell.map(|p| p.map(ln)));
             let turn = face.rotation.map(|r| r.map(ln));
-            let Some(side) = self.sides.get_mut(face.center as usize) else { continue };
-            let (mut q, differ) = side.compare(&cells);
-            if side.readings > 0.0 && differ >= OTHER {
-                side.other += 1;
-                if side.other < OTHER_FOR {
-                    continue;
-                }
-                same = false;
-                self.clear();
-                q = 0;
+            let f = face.center as usize;
+            let (Some(side), Some((other, times))) = (self.sides.get_mut(f), self.others.get_mut(f)) else { continue };
+            let (q, differ) = side.compare(&cells, turn.as_ref());
+            if side.readings == 0.0 || differ < OTHER {
+                side.add(&cells, turn, q);
+                (*other, *times) = Default::default();
+                continue;
             }
-            let side = &mut self.sides[face.center as usize];
-            side.other = 0;
-            side.add(&cells, turn, q);
+            let (q, _) = other.compare(&cells, turn.as_ref());
+            other.add(&cells, turn, q);
+            *times += 1;
+            if !side.seen() {
+                // Two or three readings that differ among themselves are no picture yet: the latest go on
+                *side = std::mem::take(other);
+                *times = 0;
+                continue;
+            }
+            asked |= *times >= OTHER_FOR;
         }
-        same
+        if !asked {
+            return;
+        }
+        if let Some(turned) = self.explained(faces) {
+            *self = turned;
+            return;
+        }
+        let late: Vec<usize> = (0..6).filter(|&f| self.others[f].1 >= REPLACE).collect();
+        if late.is_empty() {
+            return;
+        }
+        let in_sight = |f: usize| faces.iter().any(|face| face.center as usize == f);
+        for f in 0..6 {
+            if late.contains(&f) {
+                self.sides[f] = std::mem::take(&mut self.others[f]).0;
+            } else if !in_sight(f) {
+                self.sides[f].fade();
+            }
+        }
+    }
+
+    /// What: the scan after the one turn that explains what the sides in sight show now; None: no turn does, or two do. Why
+    /// every side in sight is asked: a turn changes a line of three on two of them or more, and a side misread by itself was
+    /// at times taken for a turn nobody made. [Claude Opus 5.6, 2026-12-24]
+    fn explained(&self, faces: &[FaceReading]) -> Option<Scan> {
+        let now: Vec<(usize, Cells, [f64; 4])> = faces
+            .iter()
+            .map(|face| face.center as usize)
+            .filter(|&f| self.sides[f].seen())
+            .map(|f| (f, if self.others[f].1 > 0 { &self.others[f].0 } else { &self.sides[f] }))
+            .map(|(f, side)| (f, side.mean(), side.turn))
+            .collect();
+        let differ = |scan: &Scan| now.iter().map(|(f, cells, turn)| scan.sides[*f].compare(cells, Some(turn)).1).sum::<f64>();
+        let mut turns: Vec<(f64, Scan)> = (0..18).map(|mv| self.turned(mv)).map(|after| (differ(&after), after)).collect();
+        turns.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let ((best, next), before) = ((turns[0].0, turns[1].0), differ(self));
+        let sure = now.len() > 1 && best <= LEFT_OVER && next - best >= 1.0 && before - best >= EXPLAINS;
+        sure.then(|| turns.swap_remove(0).1)
+    }
+
+    /// The scan after one of the 18 moves: every sticker read goes where the turn takes it. A side whose rotation was never
+    /// told is forgotten, as nobody knows which of its stickers went along
+    pub fn turned(&self, mv: usize) -> Scan {
+        let mut out = Scan::default();
+        // Each side's cells as the cube has them
+        let placed: Vec<Option<(Side, [usize; 9])>> = self
+            .sides
+            .iter()
+            .map(|side| (side.seen() && side.told()).then(|| (side.clone(), std::array::from_fn(|s| at(side.turned(), s)))))
+            .collect();
+        for (f, side) in out.sides.iter_mut().enumerate() {
+            let Some((own, _)) = &placed[f] else { continue };
+            side.readings = own.readings;
+            // The cells lie as the cube has them now, as surely as the reader told
+            let turned = own.turned();
+            side.turn = std::array::from_fn(|k| own.turn[(k + turned) % 4]);
+            for s in 0..9 {
+                let from = source(mv)[f * 9 + s] as usize;
+                if let Some((side_from, cell)) = &placed[from / 9] {
+                    let cell = cell[from % 9];
+                    (side.logs[s], side.cells[s]) = (side_from.logs[cell], side_from.cells[cell]);
+                }
+            }
+        }
+        out
     }
 
     /// Sides seen well enough
@@ -222,17 +341,36 @@ impl Scan {
         ways.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut best: Option<(f64, State)> = None;
         let mut second = f64::NEG_INFINITY;
-        for (n, (most, turns)) in ways.iter().enumerate() {
+        let mut tries = 0;
+        for (most, turns) in &ways {
             // Nothing left can come nearer than the second, or near enough to matter
             if *most <= second.max(best.as_ref().map_or(f64::NEG_INFINITY, |b| b.0 - 2.0 * SURE)) {
                 break;
             }
-            if n >= TRIES {
-                return None;
-            }
             let own: f64 = (0..6).map(|f| self.sides[f].turn[turns[f]]).sum();
             let corner: Vec<&Gains<3>> = CORNERS.iter().zip(&corners).map(|(slot, g)| &g[way_of(slot, turns)]).collect();
             let edge: Vec<&Gains<2>> = EDGES.iter().zip(&edges).map(|(slot, g)| &g[way_of(slot, turns)]).collect();
+            // The same cube again: a side of one colour looks alike in all its rotations, and a cube nearly solved has hundreds
+            // of such ways. Any other cube found this way has two places or more without their best piece
+            let likely = state_from(&corner.iter().map(|g| g.top).collect(), &edge.iter().map(|g| g.top).collect());
+            if best.as_ref().is_some_and(|(_, known)| *known == likely) {
+                let mut gaps: Vec<f64> = corner.iter().map(|g| g.gap).chain(edge.iter().map(|g| g.gap)).collect();
+                gaps.sort_by(f64::total_cmp);
+                second = second.max(most - gaps[0] - gaps[1]);
+                continue;
+            }
+            // The best piece in every place is mostly no possible cube: what it must lose at least to become one is often enough
+            // to pass this way over
+            let bound = most - short_of_possible(&corner) - short_of_possible(&edge);
+            if bound <= second.max(best.as_ref().map_or(f64::NEG_INFINITY, |b| b.0 - 2.0 * SURE)) {
+                continue;
+            }
+            tries += 1;
+            if tries > TRIES {
+                // Not all tried: those left may be as good as their bound, and the margin must allow for that
+                second = second.max(*most);
+                break;
+            }
             let (corner, edge) = (assign(&corner), assign(&edge));
             for (parity, some) in corner.iter().enumerate() {
                 for (a, places) in some {
@@ -261,6 +399,9 @@ struct Gains<const K: usize> {
     /// [piece][orientation]
     of: Vec<[f64; K]>,
     most: f64,
+    /// The piece and orientation that explain it best, and by how much
+    top: (usize, usize),
+    gap: f64,
 }
 
 /// Which of the 4^K ways a place's own sides are turned in, given how all six are
@@ -278,10 +419,35 @@ fn gains<const K: usize>(slot: &[usize; K], pieces: &[[usize; K]], logs: &[[[[f6
                     std::array::from_fn(|o| (0..K).map(|k| logs[slot[k] / 9][turned(k)][slot[k] % 9][piece[(k + o) % K] / 9]).sum())
                 })
                 .collect();
-            let most = of.iter().flatten().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-            Gains { of, most }
+            let (mut most, mut next, mut top) = (f64::NEG_INFINITY, f64::NEG_INFINITY, (0, 0));
+            for (piece, gain) in of.iter().enumerate() {
+                for (o, &gain) in gain.iter().enumerate() {
+                    if gain > most {
+                        (next, most, top) = (most, gain, (piece, o));
+                    } else {
+                        next = next.max(gain);
+                    }
+                }
+            }
+            Gains { of, most, top, gap: most - next }
         })
         .collect()
+}
+
+/// What: the least that the best piece in every place has to give up to be a possible set of corners, or of edges: a piece
+/// chosen for several places can stay in one, and the orientations must add up to none. [Claude Opus 5.6, 2026-12-24]
+fn short_of_possible<const K: usize>(gains: &[&Gains<K>]) -> f64 {
+    let mut lost = 0.0;
+    for piece in 0..gains.len() {
+        let mut gaps: Vec<f64> = gains.iter().filter(|g| g.top.0 == piece).map(|g| g.gap).collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps.pop();
+        lost += gaps.iter().sum::<f64>();
+    }
+    if lost == 0.0 && gains.iter().map(|g| g.top.1).sum::<usize>() % K != 0 {
+        lost = gains.iter().map(|g| g.gap).fold(f64::INFINITY, f64::min);
+    }
+    lost
 }
 
 /// A piece and its orientation for each place

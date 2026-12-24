@@ -7,7 +7,7 @@
 
 use crate::delayed::{DelayedTracker, LAG};
 use crate::reading::{FaceReading, State};
-use crate::scan::{SURE, Scan};
+use crate::scan::{SURE, Scan, UNSEEN};
 
 /// Share of the stickers seen that must be as the cube followed has them for it to be believed, and under which it is not
 const BELIEVED: f64 = 0.95;
@@ -37,6 +37,8 @@ pub struct Watch {
     /// The turns written before the tracker's own: those kept when one was taken back
     kept: Vec<usize>,
     known: bool,
+    /// The cube as last believed
+    last: Option<State>,
     /// Turns there were when the cube was last doubted
     then: usize,
     /// Since when it has been explained well while in doubt, or badly while believed
@@ -57,6 +59,7 @@ impl Watch {
             start,
             kept: Vec::new(),
             known: false,
+            last: None,
             then: 0,
             since: None,
             off: None,
@@ -99,8 +102,12 @@ impl Watch {
         self.scan.seen()
     }
 
+    /// What to show while the cube is not known: the stickers seen, and the others as they were when it last was. Why not grey
+    /// then: a cube does not vanish because it is doubted. [Claude Opus 5.6, 2026-12-24]
     pub fn colours(&self) -> State {
-        self.scan.colours()
+        let seen = self.scan.colours();
+        let Some(last) = &self.last else { return seen };
+        std::array::from_fn(|i| if seen[i] == UNSEEN { last[i] } else { seen[i] })
     }
 
     /// The turns written are these, and the cube is `state` after them: one was taken back
@@ -117,18 +124,15 @@ impl Watch {
     /// One frame's readings at `t` seconds. True when the cube was worked out from its sides and is not the one followed:
     /// the turns are counted from there on
     pub fn update(&mut self, faces: &[FaceReading], t: f64) -> bool {
-        let settled = !self.tracker.update(faces).is_empty();
+        let settled = self.tracker.update(faces);
         if faces.is_empty() {
             return false;
         }
-        // A turn written changed the cube, but the sides out of sight still show it as it was, and those in sight may differ
-        // too little for the scan to notice: together they gave the cube before the turn, and the turns written were lost
-        if settled && self.known {
-            self.scan.clear();
-            (self.since, self.off) = (None, None);
-        }
         self.scan.update(faces);
         self.frames += 1;
+        if self.known && !settled.is_empty() {
+            self.carry(&settled);
+        }
         let now = (t, self.frames);
         let Some(fit) = self.scan.fit(self.tracker.state()) else { return false };
         self.judge(fit, now);
@@ -151,6 +155,22 @@ impl Watch {
         true
     }
 
+    /// What: the sides remembered are turned as the turns just written, if they were not yet. Why: the sides in sight may differ
+    /// too little for the scan to notice a turn, and those out of sight still show the cube before it: together they gave that
+    /// cube back, and the turns written were lost. [Claude Opus 5.6, 2026-12-24]
+    fn carry(&mut self, settled: &[usize]) {
+        let turned = settled.iter().fold(self.scan.clone(), |scan, &mv| scan.turned(mv));
+        let fit = |scan: &Scan| scan.fit(self.tracker.state()).unwrap_or(0.0);
+        let (before, after) = (fit(&self.scan), fit(&turned));
+        if after > before {
+            self.scan = turned;
+        }
+        if before.max(after) < BELIEVED {
+            self.scan.clear();
+        }
+        (self.since, self.off) = (None, None);
+    }
+
     /// Whether the cube followed is believed, from how well it explains the sides seen
     fn judge(&mut self, fit: f64, now: Moment) {
         let turns = self.turns();
@@ -162,6 +182,9 @@ impl Watch {
         let since = *self.since.get_or_insert(now);
         let lasted = if self.known { doubtful(since, now) } else { now.0 - since.0 >= BELIEVE_AFTER };
         if lasted {
+            if self.known {
+                self.last = Some(*self.tracker.state());
+            }
             self.known = !self.known;
             (self.then, self.since) = (turns, None);
         }

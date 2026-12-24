@@ -16,7 +16,7 @@ use cube_decode::spin::Spin;
 use cube_decode::state::{MOVES, apply_move, solved_state, state_of};
 use cube_decode::watch::Watch;
 use cube_infer::device::Device;
-use cube_infer::follow::CubeFollower;
+use cube_infer::follow::{BoxTracker, CubeFollower};
 use cube_infer::geometry::square_crop;
 use cube_infer::models::Models;
 use cube_infer::output::{Reader, TURNING, readings_from_output};
@@ -79,6 +79,11 @@ pub fn take_back(start: &State, written: &[usize]) -> Option<(Vec<usize>, State)
     let state = kept.iter().fold(*start, |state, &m| apply_move(&state, m));
     Some((kept, state))
 }
+
+/// Frames the cube's place in the picture is kept without seeing it: most of a second. Why longer than the videos' 8: a hand
+/// passes in front of a cube held to a camera, and what is misread there meanwhile no longer does harm (see
+/// `cube_decode::scan`). [Claude Opus 5.6, 2026-12-24]
+pub const REMEMBER: u32 = 24;
 
 /// Widest picture of the camera handed to the window
 const PREVIEW: usize = 640;
@@ -228,6 +233,7 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
     say("");
     // As the site's live mode: the detector looks at one frame in 3 while the reader reads the cube
     let mut follower = CubeFollower::new(detector, 3);
+    follower.boxes = BoxTracker::new(REMEMBER, 0.6);
     let mut watch = Watch::new(start);
     let mut agreement = Agreement::default();
     let mut spin = Spin::default();
@@ -594,9 +600,7 @@ impl Screen for LiveScreen {
                     // What to do while the cube is not known. Why not at once: a solved cube is known after a moment, and the
                     // words would only flash. [Claude Opus 5.6, 2026-12-24]
                     theme::banner(ui, theme::LIVE, &format!("Reading your cube: {sides} of 6 sides seen"), |ui| {
-                        ui.add(
-                            egui::Label::new("Turn the whole cube slowly so the camera sees every side. Don't turn a layer yet.").wrap(),
-                        );
+                        ui.add(egui::Label::new("Turn the whole cube slowly so the camera sees every side.").wrap());
                     });
                 }
                 ui.add_space(2.0);
