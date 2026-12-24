@@ -33,7 +33,13 @@ struct Noise {
     hidden: f64,
     /// Sides said to lie another way round than they do, for as long as they are in sight
     slip: f64,
+    /// Sides in such a light that one colour is read as the one like it on the whole side, most of the time, for as long as
+    /// they are in sight: red and orange, white and yellow, blue and green
+    light: f64,
 }
+
+/// The colour most like each: white-yellow, red-orange, green-blue (U R F D L B)
+const LIKE: [u8; 6] = [3, 4, 5, 0, 1, 2];
 
 /// The sides that look at the camera while the cube is turned about: a corner's three, ten frames each
 const VIEWS: [[usize; 3]; 4] = [[0, 1, 2], [3, 4, 5], [0, 4, 2], [3, 1, 5]];
@@ -43,6 +49,7 @@ fn show(scan: &mut Scan, state: &State, views: &[[usize; 3]], noise: Noise, dice
         let turned = if dice.next() < noise.slip { 1 + dice.below(3) } else { 0 };
         // The mistakes that last while the view does
         let lasting: Vec<Option<u8>> = (0..27).map(|_| (dice.next() < noise.wrong).then(|| dice.below(6) as u8)).collect();
+        let tinted: Vec<Option<u8>> = (0..3).map(|_| (dice.next() < noise.light).then(|| dice.below(6) as u8)).collect();
         for _ in 0..10 {
             let faces: Vec<FaceReading> = view
                 .iter()
@@ -54,6 +61,7 @@ fn show(scan: &mut Scan, state: &State, views: &[[usize; 3]], noise: Noise, dice
                             return None;
                         }
                         let true_one = lasting[n * 9 + i].unwrap_or(state[f * 9 + ROT[turned][i]]);
+                        let true_one = if tinted[n] == Some(true_one) && dice.next() < 0.8 { LIKE[true_one as usize] } else { true_one };
                         let told = if dice.next() < noise.flicker { dice.below(6) as u8 } else { true_one };
                         Some(std::array::from_fn(|c| if c as u8 == told { 0.88 } else { 0.024 }))
                     }),
@@ -89,7 +97,7 @@ fn tally(n: usize, rounds: usize, noise: Noise) -> ([usize; 3], f64) {
 /// Breaks if the tables of corners and edges are not the cube's, or a possible cube is taken for another.
 #[test]
 fn a_cube_seen_clearly_is_worked_out() {
-    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0 };
+    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
     assert_eq!(tally(60, 1, clear).0, [60, 0, 0]);
 }
 
@@ -97,14 +105,23 @@ fn a_cube_seen_clearly_is_worked_out() {
 /// wrong cube is given as sure: that one matters most, as the moves are then counted from a wrong start.
 #[test]
 fn mistakes_are_put_right_or_the_cube_is_left_open() {
-    let hand = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1 };
+    let hand = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.0 };
     let ([right, wrong, open], views) = tally(300, 6, hand);
     println!("in a hand: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
-    let bad = Noise { flicker: 0.12, wrong: 0.06, hidden: 0.2, slip: 0.25 };
+    let bad = Noise { flicker: 0.12, wrong: 0.06, hidden: 0.2, slip: 0.25, light: 0.0 };
     let ([poor, off, left], views) = tally(300, 6, bad);
     println!("poor light: {poor} right after {views:.1} views, {off} wrong, {left} left open");
     assert!(right >= 297 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
     assert!(poor >= 200 && off <= 3, "{poor} right, {off} wrong, {left} left open");
+}
+
+/// Breaks if a side lit differently, where a colour reads as the one like it, gives a wrong cube or none at all.
+#[test]
+fn a_side_in_another_light_is_put_right() {
+    let light = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.3 };
+    let ([right, wrong, open], views) = tally(300, 6, light);
+    println!("uneven light: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
+    assert!(right >= 285 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
 }
 
 /// Breaks if a cube is given before enough of it was seen, or the stickers shown meanwhile are not those read.
@@ -112,7 +129,7 @@ fn mistakes_are_put_right_or_the_cube_is_left_open() {
 fn a_cube_half_seen_is_not_guessed() {
     let mut dice = Dice(7);
     let state = mixed(&mut dice);
-    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0 };
+    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
     let mut scan = Scan::default();
     assert_eq!((scan.seen(), scan.colours(), scan.fit(&state)), (0, [UNSEEN; 54], None));
     show(&mut scan, &state, &VIEWS[..1], clear, &mut dice);
@@ -125,7 +142,7 @@ fn a_cube_half_seen_is_not_guessed() {
 /// Breaks if a layer turned between two views is not noticed: sides of two different cubes would be put together.
 #[test]
 fn a_turn_on_the_way_starts_the_scan_again() {
-    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0 };
+    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
     let mut dice = Dice(11);
     for turn in 0..18 {
         let state = mixed(&mut dice);

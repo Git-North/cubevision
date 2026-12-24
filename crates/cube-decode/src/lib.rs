@@ -16,5 +16,6 @@ pub mod scan;
 pub mod spin;
 pub mod state;
 pub mod truth;
+pub mod watch;
 
 pub use reading::{FaceReading, FrameReadings, Motion, Reading, State, TimedMove};

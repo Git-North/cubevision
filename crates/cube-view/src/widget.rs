@@ -35,6 +35,12 @@ pub struct CubeView {
     pub held: Mat3,
     /// Draw on the GPU (once `gpu::init` has run); false draws with egui's painter, as before
     pub gpu: bool,
+    /// What: `held` is how a camera sees the cube, so the eye looks from the camera's place; true when its picture is flipped
+    /// as a mirror, and the cube with it. None: `held` is as in the hands, seen from a little above. Why: the cube beside the
+    /// camera's picture must show the same sides the same way round. [Claude Opus 5.6, 2026-12-24]
+    pub camera: Option<bool>,
+    /// Colour numbers drawn in place of the cube's own (`ANY`: not known), for a cube not worked out yet. [Claude Opus 5.6, 2026-12-24]
+    pub read: Option<[u8; 54]>,
     /// The layers turning as last drawn, for a second view of the same moment
     turning: Option<Turning>,
 }
@@ -79,6 +85,8 @@ impl CubeView {
             quarter_seconds: 0.18,
             held: IDENTITY,
             gpu: true,
+            camera: None,
+            read: None,
             turning: None,
         }
     }
@@ -142,14 +150,25 @@ impl CubeView {
             self.reset_view();
         }
         if response.dragged() {
-            (self.yaw, self.pitch) = dragged(self.yaw, self.pitch, response.drag_delta());
+            let mut moved = response.drag_delta();
+            // Drawn flipped, it must still follow the mouse
+            if self.camera == Some(true) {
+                moved.x = -moved.x;
+            }
+            (self.yaw, self.pitch) = dragged(self.yaw, self.pitch, moved);
         }
         self.turning = self.advance(ui.input(|i| i.time));
         if self.busy() {
             ui.ctx().request_repaint();
         }
-        self.draw(ui, rect, &mul(&view(self.yaw, self.pitch), &self.held));
+        self.draw(ui, rect, &mul(&self.eye(false), &self.held), self.camera == Some(true));
         response
+    }
+
+    /// Where the eye is, from the camera's place or the usual one, moved by the mouse. [Claude Opus 5.6, 2026-12-24]
+    fn eye(&self, behind: bool) -> Mat3 {
+        let (yaw, pitch) = if self.camera.is_some() { (self.yaw - START_YAW, self.pitch - START_PITCH) } else { (self.yaw, self.pitch) };
+        if behind { view(yaw + 180.0, -pitch) } else { view(yaw, pitch) }
     }
 
     /// What: the same cube at the same moment, seen another way, in a square of `side` points: held as `held`, from the
@@ -157,8 +176,9 @@ impl CubeView {
     /// that one moves the turns on; this only draws. [Claude Opus 5.6, 2026-12-23]
     pub fn show_too(&self, ui: &mut Ui, side: f32, held: &Mat3, behind: bool) -> Response {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-        let eye = if behind { view(self.yaw + 180.0, -self.pitch) } else { view(self.yaw, self.pitch) };
-        self.draw(ui, rect, &mul(&eye, held));
+        // The one that stays still is no picture of the camera's
+        let eye = if behind { self.eye(true) } else { view(self.yaw, self.pitch) };
+        self.draw(ui, rect, &mul(&eye, held), behind && self.camera == Some(true));
         response
     }
 
@@ -190,7 +210,7 @@ impl CubeView {
             line(axis, along, Stroke::new((side / 220.0).max(1.0), Color32::from_gray(112)));
         }
         lit.iter().for_each(|&(axis, along)| line(axis, along, Stroke::new((side / 90.0).max(2.0), Color32::from_gray(225))));
-        for (i, colour) in self.cube.colors().into_iter().enumerate() {
+        for (i, colour) in self.colours().into_iter().enumerate() {
             let [r, g, b] = crate::geometry::colour(colour);
             let middle = letters && i % 9 == 4;
             let (at, size) = (on(points[i]), if middle { size * 1.35 } else { size });
@@ -205,10 +225,18 @@ impl CubeView {
         response
     }
 
-    /// The cube as it stands, turned by `placed`, in a square of the screen
-    fn draw(&self, ui: &Ui, rect: egui::Rect, placed: &Mat3) {
+    /// The colour numbers drawn
+    fn colours(&self) -> [u8; 54] {
+        self.read.unwrap_or_else(|| self.cube.colors())
+    }
+
+    /// The cube as it stands, turned by `placed`, in a square of the screen; `flipped`: left and right swapped, as in a mirror
+    fn draw(&self, ui: &Ui, rect: egui::Rect, placed: &Mat3, flipped: bool) {
         let side = rect.width();
-        let pieces = quads(&self.cube.colors(), self.turning, placed);
+        let mut pieces = quads(&self.colours(), self.turning, placed);
+        if flipped {
+            pieces.iter_mut().flat_map(|piece| &mut piece.points).for_each(|point| point[0] = -point[0]);
+        }
         // What: a cube partly scrolled out of sight goes to the painter. Why: the graphics card's drawing area is cut to the
         // window, and the whole cube was then squeezed into what is left of it. [Claude Opus 5.6, 2026-12-23]
         if self.gpu && gpu::ready(ui.ctx()) && ui.clip_rect().contains_rect(rect) {

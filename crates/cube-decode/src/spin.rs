@@ -1,13 +1,11 @@
 //! How the whole cube is held, frame after frame, while it is filmed: what the live mode needs to turn the cube on screen
 //! as the one in the hands. Why apart from `orientation`: that one looks at a whole solve, back and forth, and can undo a
-//! slip once it has seen what came after; here each frame is answered as it comes. [Claude Opus 5.6, 2026-12-23]
+//! slip once it has seen what came after; here each frame is answered as it comes. Why as the camera sees it: the cube on
+//! screen stands beside the camera's picture. It was shown as its cuber sees it before, learnt from a start with white on top
+//! and green in front, and with any other start it showed other sides than the picture. [Claude Opus 5.6, 2026-12-24]
 
-use crate::orientation::{IDENTITY, Mat3, angle_between, holds, mean_rotation, mul, nearest_rotation, snap, transpose};
+use crate::orientation::{Mat3, angle_between, holds, mul, nearest_rotation, transpose};
 
-/// Frames held still, white on top and green in front, that the camera's place is learnt from
-const START: usize = 8;
-/// They count as still within this angle of their mean, degrees
-const STILL: f64 = 12.0;
 /// How fast a hand turns the whole cube, degrees per ms (as `orientation`'s)
 const HAND_SPEED: f64 = 0.6;
 /// A jump past what a hand does by this much is not believed at once, degrees
@@ -17,50 +15,28 @@ const NEAR: f64 = 25.0;
 /// A slip that lasts longer was a real turn nobody saw, ms
 const SLIP: f64 = 700.0;
 
-/// What: the cube's hold as its cuber sees it, from the reader's orientations. Why the first frames: the camera may stand
-/// anywhere, and they tell where, as the live mode starts with white on top and green in front.
+/// What: the cube's hold as the camera sees it, from the reader's orientations. [Claude Opus 5.6, 2026-12-24]
 #[derive(Clone, Debug, Default)]
 pub struct Spin {
-    /// Takes the cuber's frame to the camera's, once learnt
-    camera: Option<Mat3>,
-    first: Vec<Mat3>,
-    /// The last orientation believed, in the camera's frame, and when
+    /// The last orientation believed, and when
     last: Option<(f64, Mat3)>,
     /// Since when the reader has been slipping
     slipping: Option<f64>,
 }
 
 impl Spin {
-    /// The cube is held white on top, green in front, again: the camera's place is learnt anew
+    /// Another cube, or the same one after a while: what was seen before says nothing
     pub fn reset(&mut self) {
         *self = Spin::default();
     }
 
-    /// One frame's orientation in the camera's frame, at `t` ms: how the cube is held then
+    /// One frame's orientation at `t` ms: how the cube is held then
     pub fn update(&mut self, orientation: &Mat3, t: f64) -> Option<Mat3> {
         let seen = nearest_rotation(orientation);
-        if seen.iter().any(|v| !v.is_finite()) {
-            return self.held();
+        if seen.iter().all(|v| v.is_finite()) {
+            self.last = Some((t, self.believe(seen, t)));
         }
-        if self.camera.is_none() {
-            self.learn(seen);
-        }
-        self.camera?;
-        let believed = self.believe(seen, t);
-        self.last = Some((t, believed));
         self.held()
-    }
-
-    /// The first frames' mean, once enough of them in a row agree
-    fn learn(&mut self, seen: Mat3) {
-        self.first.push(seen);
-        let mean = mean_rotation(&self.first);
-        if self.first.iter().any(|one| angle_between(one, &mean) > STILL) {
-            self.first = vec![seen];
-        } else if self.first.len() >= START {
-            self.camera = Some(mean);
-            self.first.clear();
-        }
     }
 
     /// The orientation seen, or the symmetry of it that a hand could have reached: looking straight at a face, the reader
@@ -85,17 +61,9 @@ impl Spin {
         seen
     }
 
-    /// How the cube is held now, as its cuber sees it (x right, y up, z towards them); None until the camera's place is known
+    /// How the cube is held now, as the camera sees it (x right, y up, z towards it); None until a cube was seen
     pub fn held(&self) -> Option<Mat3> {
-        let camera = self.camera?;
-        Some(self.last.map_or(IDENTITY, |(_, last)| mul(&transpose(&camera), &last)))
-    }
-
-    /// The nearest straight hold is how the cube is held now: for a camera moved, or a first hold that was not straight
-    pub fn straighten(&mut self) {
-        if let (Some(held), Some((_, last))) = (self.held(), self.last) {
-            self.camera = Some(mul(&last, &transpose(&holds()[snap(&held).0].matrix)));
-        }
+        self.last.map(|(_, last)| last)
     }
 }
 
@@ -104,80 +72,46 @@ mod tests {
     use super::*;
     use crate::orientation::rotation_of;
 
-    /// A turn of `degrees` about the vertical, as a y (clockwise from above)
-    fn yaw(degrees: f64) -> Mat3 {
-        let (s, c) = (-degrees.to_radians()).sin_cos();
-        [c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c]
-    }
-
-    /// A camera that stands somewhere, tilted
-    fn camera() -> Mat3 {
+    /// A cube held somehow, tilted, then turned `degrees` about the camera's vertical
+    fn held(degrees: f64) -> Mat3 {
         let (s, c) = 0.5f64.sin_cos();
-        mul(&[1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c], &yaw(35.0))
-    }
-
-    /// A spin that has seen the cube held still from 0 ms, a frame every 33 ms, and the time of the next frame
-    fn started() -> (Spin, f64) {
-        let mut spin = Spin::default();
-        for i in 0..START {
-            let told = spin.update(&camera(), i as f64 * 33.0);
-            assert_eq!(told.is_some(), i + 1 == START, "frame {i}");
-        }
-        (spin, START as f64 * 33.0)
+        let (sy, cy) = (-(degrees + 35.0).to_radians()).sin_cos();
+        mul(&[cy, 0.0, sy, 0.0, 1.0, 0.0, -sy, 0.0, cy], &[1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c])
     }
 
     fn near(a: &Mat3, b: &Mat3) -> bool {
         angle_between(a, b) < 0.5
     }
 
-    /// Breaks if where the camera stands changes what is shown, or a whole turn of the cube is not followed.
-    /// [Claude Opus 5.6, 2026-12-23]
+    /// Breaks if the cube on screen shows other sides than the camera's picture: from the first frame, however the cube is
+    /// held, and through a whole turn of it. [Claude Opus 5.6, 2026-12-24]
     #[test]
-    fn a_whole_turn_is_followed_wherever_the_camera_stands() {
-        let (mut spin, mut t) = started();
-        assert!(near(&spin.held().unwrap(), &IDENTITY));
-        for degrees in (0..=360).step_by(6) {
-            let held = spin.update(&mul(&camera(), &yaw(f64::from(degrees))), t).unwrap();
-            assert!(near(&held, &yaw(f64::from(degrees))), "{degrees}°");
-            t += 33.0;
+    fn the_cube_is_held_as_the_camera_sees_it() {
+        let mut spin = Spin::default();
+        assert_eq!(spin.held(), None);
+        for (frame, degrees) in (0..=360).step_by(6).enumerate() {
+            let told = spin.update(&held(f64::from(degrees)), frame as f64 * 33.0).unwrap();
+            assert!(near(&told, &held(f64::from(degrees))), "{degrees}°");
         }
-        assert!(near(&yaw(90.0), &rotation_of("y")), "the test's own turn is a y");
+        let before = spin.held();
+        assert_eq!(spin.update(&[f64::NAN; 9], 9000.0), before, "no number is no hold");
+        spin.reset();
+        assert_eq!(spin.held(), None);
     }
 
     /// Breaks if a slip of the reader makes the cube on screen jump, or a turn made out of sight is never believed.
-    /// [Claude Opus 5.6, 2026-12-23]
+    /// [Claude Opus 5.6, 2026-12-24]
     #[test]
     fn a_slip_is_undone_and_a_turn_out_of_sight_is_believed_in_the_end() {
-        let (mut spin, start) = started();
-        let slipped = mul(&camera(), &rotation_of("z"));
-        for i in 0..15 {
-            let held = spin.update(&slipped, start + f64::from(i) * 33.0).unwrap();
-            assert!(near(&held, &IDENTITY), "frame {i} jumped");
+        let (straight, slipped) = (held(0.0), mul(&held(0.0), &rotation_of("z")));
+        let mut spin = Spin::default();
+        spin.update(&straight, 0.0);
+        for i in 1..16 {
+            assert!(near(&spin.update(&slipped, f64::from(i) * 33.0).unwrap(), &straight), "frame {i} jumped");
         }
         // Back as it was, then turned for good between two frames
-        let t = start + 15.0 * 33.0;
-        assert!(near(&spin.update(&camera(), t).unwrap(), &IDENTITY));
-        let last = (1..40).map(|i| spin.update(&slipped, t + f64::from(i) * 33.0).unwrap()).last().unwrap();
-        assert!(near(&last, &rotation_of("z")), "still not believed");
-    }
-
-    /// Breaks if a cube that moves while the camera's place is learnt gives a crooked start, if a value that is no number is
-    /// taken, or if straightening does not go to the nearest hold. [Claude Opus 5.6, 2026-12-23]
-    #[test]
-    fn the_start_waits_for_a_still_cube_and_can_be_straightened() {
-        let mut spin = Spin::default();
-        for i in 0..30 {
-            assert_eq!(spin.update(&mul(&camera(), &yaw(f64::from(i) * 15.0)), f64::from(i) * 33.0), None, "frame {i}");
-        }
-        let (mut spin, t) = started();
-        assert!(near(&spin.update(&[f64::NAN; 9], t).unwrap(), &IDENTITY));
-        // Held 20° askew
-        spin.update(&mul(&camera(), &yaw(20.0)), t + 33.0);
-        spin.straighten();
-        assert!(near(&spin.held().unwrap(), &IDENTITY));
-        spin.update(&mul(&camera(), &yaw(110.0)), t + 200.0);
-        assert!(near(&spin.held().unwrap(), &yaw(90.0)), "from there on, turns count from the straightened hold");
-        spin.reset();
-        assert_eq!(spin.held(), None);
+        assert!(near(&spin.update(&straight, 16.0 * 33.0).unwrap(), &straight));
+        let last = (17..56).map(|i| spin.update(&slipped, f64::from(i) * 33.0).unwrap()).last().unwrap();
+        assert!(near(&last, &slipped), "still not believed");
     }
 }
