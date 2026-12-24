@@ -4,7 +4,8 @@
 //!
 //! Why: it tries the whole way from a picture to a cube, each side in a light of its own, without a camera. The pictures
 //! are drawn, without blur: a real cube is harder. With `hand` as the last word a hand passes over the cube, the cube is gone
-//! for half a second now and then, and one layer is turned on the way. [Claude Opus 5.6, 2026-12-24]
+//! for half a second now and then, and one layer is turned on the way. CUBE_DEVICE names the device to run on, to compare two.
+//! [Claude Opus 5.6, 2026-12-24]
 
 use cube_decode::state::{apply_move, solved_state};
 use cube_decode::watch::Watch;
@@ -76,7 +77,11 @@ fn main() -> anyhow::Result<()> {
     let mut seed: u64 = args.get(1).map_or(Ok(1), |n| n.parse())?;
     seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let folder = std::env::var_os("CUBE_MODELS").ok_or_else(|| anyhow::anyhow!("CUBE_MODELS names the models' folder"))?;
-    let Models { detector, mut reader, .. } = Models::load(std::path::Path::new(&folder), None)?;
+    let asked = std::env::var("CUBE_DEVICE").ok().map(|name| name.parse()).transpose()?;
+    let start = std::time::Instant::now();
+    let Models { detector, mut reader, device, .. } = Models::load(std::path::Path::new(&folder), asked)?;
+    println!("on {}, open after {:.2} s", device.name(), start.elapsed().as_secs_f64());
+    let (mut reading, mut pictures) = (std::time::Duration::ZERO, 0u32);
     let mut follower = CubeFollower::new(detector, 3);
     for cube in 0..cubes {
         let mut state = (0..25).fold(solved_state(), |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
@@ -107,8 +112,10 @@ fn main() -> anyhow::Result<()> {
                 std::fs::write(path, &shown)?;
             }
             let frame = Frame { data: &shown, width: SIDE, height: SIDE };
+            let start = std::time::Instant::now();
             let Some(boxed) = follower.crop(&frame)? else { continue };
             let out = reader.read(&[&square_crop(&frame, &boxed, reader.size())])?.remove(0);
+            (reading, pictures) = (reading + start.elapsed(), pictures + 1);
             let faces = readings_from_output(&out, reader.ordered(), false);
             follower.read(!faces.is_empty());
             let found = watch.update(&faces, f64::from(i) / 30.0);
@@ -126,5 +133,6 @@ fn main() -> anyhow::Result<()> {
             None => println!("open: {} sides seen, fit {:?}, known {}", watch.sides(), watch.state() == &state, watch.known()),
         }
     }
+    println!("{:.1} ms a picture, over {pictures} with a cube", reading.as_secs_f64() * 1000.0 / f64::from(pictures.max(1)));
     Ok(())
 }

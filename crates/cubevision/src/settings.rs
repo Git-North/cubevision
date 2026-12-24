@@ -45,7 +45,7 @@ impl Engine {
     }
 
     /// What: its name in the window, on `os`. Why the system: the processor alone is the slow choice next to a PC's
-    /// graphics card, and the fastest one measured on a Mac (see Core ML's row in `providers.rs`). [Claude Opus 5.6, 2026-12-22]
+    /// graphics card, and quick enough for live mode on a Mac (see Core ML's row in `providers.rs`). [Claude Opus 5.6, 2026-12-24]
     pub fn label(self, os: &str) -> &'static str {
         match self {
             Engine::Cpu if os == "macos" => "Processor",
@@ -65,7 +65,7 @@ impl Engine {
         match os {
             "windows" => "Intel graphics are fastest with OpenVINO, other graphics cards with DirectML.",
             "macos" => {
-                "On an M2 Max the processor was faster than Core ML. To compare on your Mac, look at the time per frame that each mode shows."
+                "On an M2 Max, Core ML was more than twice as fast as the processor. To compare on your Mac, look at the time per frame that each mode shows."
             }
             _ => "Use CUDA for NVIDIA graphics, OpenVINO for Intel and MIGraphX for AMD. Each one needs its own build of ONNX Runtime.",
         }

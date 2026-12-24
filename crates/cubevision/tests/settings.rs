@@ -93,8 +93,8 @@ fn engines_keep_their_names() {
     assert_eq!(Engine::of("npu"), None);
 }
 
-/// Breaks if a system is told of an engine it cannot have, or a Mac that its processor is the slow choice (it measured
-/// faster than Core ML). [Claude Opus 5.6, 2026-12-22]
+/// Breaks if a system is told of an engine it cannot have, or a Mac that its processor is slow (18 ms a frame measured, a
+/// camera gives one every 33). [Claude Opus 5.6, 2026-12-24]
 #[test]
 fn the_engines_words_follow_the_system() {
     assert!(Engine::advice("windows").contains("DirectML"));

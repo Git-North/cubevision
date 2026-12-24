@@ -74,9 +74,8 @@ pub fn ms_per_frame(seconds: f64, frames: usize) -> Option<f64> {
 }
 
 /// What: the line the replay shows about the models: the device they ran on and, when known, the time per frame.
-/// Why: so a user sees which provider they got and can compare it with another (Core ML is a choice on the Mac, as
-/// it measured slower than the processor); the time is the whole reading of a frame, the video's decoding
-/// included, not the models alone. [Claude Sonnet 5.5, 2026-12-22]
+/// Why: so a user sees which provider they got and can compare it with another; the time is the whole
+/// reading of a frame, the video's decoding included, not the models alone. [Claude Opus 5.6, 2026-12-24]
 pub fn models_line(device: &str, ms_per_frame: Option<f64>) -> String {
     match ms_per_frame {
         Some(ms) => format!("Models on {device}: {ms:.0} ms a frame read (video decoding included)"),

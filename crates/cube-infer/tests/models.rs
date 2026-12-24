@@ -176,6 +176,33 @@ fn coreml_is_close_to_python() {
     }
 }
 
+/// Breaks if Core ML reads a picture otherwise than the processor, one at a time or in a batch (the largest gap measured
+/// was 0.000003), or if its answers change once its compiled models are used again. [Claude Opus 5.6, 2026-12-24]
+#[test]
+#[ignore = "needs CUBE_MODELS, a Mac, and an ONNX Runtime with Core ML (Homebrew's)"]
+fn coreml_reads_as_the_processor() {
+    let crops: Vec<Vec<u8>> = (0..9).map(|seed| picture(224, seed)).collect();
+    let views: Vec<&[u8]> = crops.iter().map(Vec::as_slice).collect();
+    let answers = |device: Device| -> Vec<f32> {
+        let mut models = Models::load(&models_dir(), Some(device)).unwrap();
+        let mut read = models.reader.read(&views).unwrap();
+        read.extend(views.iter().map(|crop| models.reader.read(&[crop]).unwrap().remove(0)));
+        let squares = fixed_input(320).repeat(BATCH);
+        let boxes = [models.detector.run(&squares, BATCH).unwrap(), models.detector.run(&squares[..squares.len() / BATCH], 1).unwrap()];
+        let read = read.iter().flat_map(|out| [&out.stickers[..], &out.present[..], &[out.turning]].concat());
+        read.chain(boxes.concat().iter().flat_map(|(boxed, score)| [&boxed[..], &[*score]].concat())).collect()
+    };
+    let want = answers(Device::Cpu);
+    for device in [Device::CoreMlGpu, Device::CoreMlGpu, Device::CoreMl] {
+        let gap = worst(&answers(device), &want);
+        println!("{}: largest gap {gap}", device.name());
+        assert!(gap <= 1e-3, "{}: {gap}", device.name());
+    }
+    // A size its session was not opened for is refused, not read askew
+    let mut models = Models::load(&models_dir(), Some(Device::CoreMlGpu)).unwrap();
+    assert!(models.reader.run(&fixed_input(224).repeat(3), 3).is_err());
+}
+
 /// A crop with something in it: a gradient and a few coloured squares
 fn picture(size: usize, seed: usize) -> Vec<u8> {
     let mut data = Vec::with_capacity(size * size * 4);

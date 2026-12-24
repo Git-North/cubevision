@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, anyhow, bail};
 use ort::environment::Environment;
 use ort::session::Session;
+use ort::session::builder::{AutoDevicePolicy, SessionBuilder};
 use ort::value::TensorRef;
 use rayon::prelude::*;
 use serde_json::Value;
@@ -17,6 +18,8 @@ use serde_json::Value;
 use crate::device::{Device, Precision};
 use crate::follow::{Detection, Detector, Look};
 use crate::geometry::{Letterbox, check, letterbox, tensor, unletterbox};
+use crate::graph::without_hard_swish;
+use crate::kept::Kept;
 use crate::output::{Reader, ReaderOutput};
 use crate::providers;
 
@@ -210,19 +213,46 @@ fn environment() -> Result<&'static Environment> {
     Ok(ENV.get_or_init(|| env))
 }
 
-fn open(path: &Path, device: Device) -> Result<Session> {
-    let mut builder = Session::builder(environment()?).map_err(|e| anyhow!("{e}"))?;
-    if let Some(provider) = device.provider().provider(device) {
-        builder = builder
-            .with_execution_providers([provider])
-            .map_err(|e| anyhow!("{e}"))?
-            // On a GPU the processor's threads mostly wait: one, not spinning, leaves the cores to decoding
-            .with_intra_threads(1)
-            .map_err(|e| anyhow!("{e}"))?
-            .with_intra_op_spinning(false)
-            .map_err(|e| anyhow!("{e}"))?;
+/// What: the settings of a session on `device`. Why it asks for the processor first: `ort` lets ONNX Runtime choose a device by
+/// itself when none is named, which on a Mac is Core ML, so "the processor" ran there, in 72 pieces, and was slower. A
+/// provider named here still comes first. [Claude Opus 5.6, 2026-12-24]
+fn settings(device: Device, kept: Option<&Path>) -> Result<SessionBuilder> {
+    let builder = Session::builder(environment()?).map_err(|e| anyhow!("{e}"))?;
+    let builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU).map_err(|e| anyhow!("{e}"))?;
+    let Some(provider) = device.provider().provider(device, kept) else { return Ok(builder) };
+    builder
+        .with_execution_providers([provider])
+        .map_err(|e| anyhow!("{e}"))?
+        // On a GPU the processor's threads mostly wait: one, not spinning, leaves the cores to decoding
+        .with_intra_threads(1)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_intra_op_spinning(false)
+        .map_err(|e| anyhow!("{e}"))
+}
+
+/// What: the model of `path` on `device`, for runs of `n` images. Why a second try without the kept folder: what is in it
+/// may be damaged, and compiling anew mends that. [Claude Opus 5.6, 2026-12-24]
+fn open(path: &Path, device: Device, n: usize) -> Result<Session> {
+    let failed = |e: ort::Error| anyhow!("{} couldn't be opened: {e}", path.display());
+    if !device.provider().fixed {
+        return settings(device, None)?.commit_from_file(path).map_err(failed);
     }
-    builder.commit_from_file(path).map_err(|e| anyhow!("{} couldn't be opened: {e}", path.display()))
+    let model = std::fs::read(path).map_err(|e| anyhow!("{} couldn't be read ({e})", path.display()))?;
+    let model = without_hard_swish(&model).with_context(|| format!("{} is damaged. {FETCH}", path.display()))?;
+    // "batch" is what the export calls the number of images (training/cubevision/export.py)
+    let commit = |kept: Option<&Path>| -> Result<Session> {
+        let mut builder = settings(device, kept)?.with_dimension_override("batch", n as i64).map_err(|e| anyhow!("{e}"))?;
+        builder.commit_from_memory(&model).map_err(failed)
+    };
+    let name = format!("{}-{n}", path.file_stem().unwrap_or_default().display());
+    if let Some(kept) = Kept::open(&providers::kept_models(), &name, &model, ort::info()) {
+        if let Ok(session) = commit(Some(kept.dir())) {
+            kept.done();
+            return Ok(session);
+        }
+        kept.clear();
+    }
+    commit(None)
 }
 
 /// One model, in a session for single images and another for batches, each opened when first needed
@@ -242,10 +272,14 @@ impl Shaped {
         Ok(Shaped { path, device, input: input.to_owned(), one: None, many: None })
     }
 
+    /// The session for `n` images, 1 or `BATCH` where sizes are fixed
     fn session(&mut self, n: usize) -> Result<&mut Session> {
+        if self.device.provider().fixed && n != 1 && n != BATCH {
+            bail!("{n} images where {} takes 1 or {BATCH}", self.device.name());
+        }
         let slot = if n == 1 { &mut self.one } else { &mut self.many };
         if slot.is_none() {
-            *slot = Some(open(&self.path, self.device)?);
+            *slot = Some(open(&self.path, self.device, n)?);
         }
         Ok(slot.as_mut().unwrap())
     }
@@ -540,6 +574,24 @@ mod tests {
         assert_eq!(installed_dirs("macos", Some("".into())), installed_dirs("macos", None));
         assert!(installed_dirs("linux", None).contains(&PathBuf::from("/usr/lib")));
         assert!(installed_dirs("windows", Some("/my/brew".into())).is_empty());
+    }
+
+    /// Breaks if a session on the processor is given to another engine by ONNX Runtime's own choice, as it was to Core ML on
+    /// every Mac: slower, and not what was asked for. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    #[ignore = "needs CUBE_MODELS and ORT_DYLIB_PATH"]
+    fn the_processor_is_the_processor() {
+        let folder = PathBuf::from(std::env::var("CUBE_MODELS").expect("CUBE_MODELS names the models' folder"));
+        let notes = std::env::temp_dir().join(format!("cube-infer-{}-profile", std::process::id()));
+        let mut builder = settings(Device::Cpu, None).unwrap().with_profiling(&notes).unwrap();
+        let mut session = builder.commit_from_file(folder.join("cube-detector.fp32.onnx")).unwrap();
+        let input = vec![0.5f32; 3 * 320 * 320];
+        session.run(ort::inputs!["image" => TensorRef::from_array_view(([1usize, 3, 320, 320], &input[..])).unwrap()]).unwrap();
+        let written = session.end_profiling().unwrap();
+        let text = std::fs::read_to_string(&written).unwrap();
+        std::fs::remove_file(&written).unwrap();
+        let elsewhere = text.matches("ExecutionProvider\"").count() - text.matches("CPUExecutionProvider\"").count();
+        assert!(text.contains("CPUExecutionProvider") && elsewhere == 0, "{elsewhere} steps ran elsewhere");
     }
 
     #[test]

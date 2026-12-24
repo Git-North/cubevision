@@ -189,15 +189,16 @@ The models are trained once and exported to ONNX. The same file runs everywhere 
 | AMD GPU | DirectML | MIGraphX | no |
 | Apple silicon, Intel Macs (macOS) | none | none | Core ML (processor, GPU, Neural Engine); tried on an M2 Max, see below |
 
-On a Mac the automatic order is the processor alone; on Windows CUDA, DirectML, OpenVINO's GPU, then the
+On a Mac the automatic order is Core ML on the GPU, then the processor; on Windows CUDA, DirectML, OpenVINO's GPU, then the
 processor; on Linux CUDA, MIGraphX, OpenVINO's GPU, then the processor (`crates/cube-infer/src/providers.rs`
 holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew install onnxruntime`, then
 `ORT_DYLIB_PATH="$(brew --prefix)/lib/libonnxruntime.dylib"`, the prefix being `/opt/homebrew` on Apple silicon and
 `/usr/local` on an Intel Mac) does. `--device coreml|coreml-gpu|coreml-ane` picks the
-processor with all units, the GPU or the Neural Engine, and so does the engine choice in the settings. On an M2
-Max both models ran slower on Core ML than on the processor (34 to 45 ms a frame against 29 ms; a batch of 8
-180 to 191 ms against 138 ms), so the automatic order does not take it: the window shows the device and the
-time per frame, to compare the two on your own Mac.
+processor with all units, the GPU or the Neural Engine, and the settings offer the first. On an M2 Max both models
+together take 7.4 ms a frame on the GPU against 18.2 ms on the processor, and 15 ms against 115 ms for a batch of 8,
+with the same answers. An Intel Mac was not measured: the window shows the device and the time per frame, to compare
+the two on your own Mac. The compiled models are kept in `~/.cache/cubevision-coreml` (about 220 MB), which you can
+delete at any time.
 
 OpenVINO on Linux needs an ONNX Runtime built with it, and the stock one has none. The quickest source is the
 `onnxruntime-openvino` wheel from PyPI (Linux x86-64, bundles OpenVINO): `pip install onnxruntime-openvino`, then
