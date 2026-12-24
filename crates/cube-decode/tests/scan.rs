@@ -309,3 +309,25 @@ fn what_is_wrong_with_a_cube_is_told() {
     assert!(wrong(&[(10, 2), (25, 1)]).contains("no edge like this one"));
     assert_eq!(wrong(&[(0, 1), (2, 1)]), "There are 7 white stickers, and your cube has 9.");
 }
+
+/// Breaks if some of the cubes a state can be are left out without a word: the solver would call its shortest solution proven
+/// though one of those left out has a shorter one. [Claude Opus 5.6, 2026-12-24]
+#[test]
+fn it_is_told_whether_every_cube_a_state_can_be_is_there() {
+    let usual = Kind::default();
+    assert_eq!(usual.every(&solved_state(), 9), (vec![Cube::solved()], true));
+    // Two edges and two corners of the same colours: each pair either way round, both or none swapped
+    let mut look = solved_state();
+    for (sticker, colour) in [(7, 0), (19, 2), (1, 0), (46, 2), (6, 0), (18, 1), (38, 2), (8, 0), (9, 1), (20, 2)] {
+        look[sticker] = colour;
+    }
+    let twins = Kind::painted(&look);
+    let (cubes, all) = twins.every(&twins.look, 100);
+    assert!(all && cubes.len() > 1 && cubes.contains(&Cube::solved()), "{} cubes, all: {all}", cubes.len());
+    assert!(cubes.iter().all(|cube| cube.stickers().map(|s| twins.look[s as usize]) == twins.look));
+    assert!(!twins.every(&twins.look, 1).1, "one asked for, more there");
+    let mut white = [0; 54];
+    (1..6).for_each(|f| white[f * 9 + 4] = f as u8);
+    let blank = Kind::painted(&white);
+    assert!(!blank.every(&blank.look, 1000).1);
+}

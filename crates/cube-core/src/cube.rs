@@ -13,6 +13,13 @@ use crate::notation::{Family, Move, parse_alg};
 /// Faces as stored: U R F D L B
 pub const FACES: [char; 6] = ['U', 'R', 'F', 'D', 'L', 'B'];
 
+/// Stickers of each corner's place, clockwise from the one on the top or the bottom, and of each edge's. Why here: reading a
+/// cube and solving one must number the pieces alike. [Claude Opus 5.6, 2026-12-24]
+pub const CORNERS: [[usize; 3]; 8] =
+    [[8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11], [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51]];
+pub const EDGES: [[usize; 2]; 12] =
+    [[5, 10], [7, 19], [3, 37], [1, 46], [32, 16], [28, 25], [30, 43], [34, 52], [23, 12], [21, 41], [50, 39], [48, 14]];
+
 const N: i32 = 3;
 
 type Vec3 = [i32; 3];

@@ -5,14 +5,9 @@
 //! [Claude Opus 5.6, 2026-12-24]
 
 use cube_core::Cube;
+pub use cube_core::{CORNERS, EDGES};
 
 use crate::reading::State;
-
-/// Stickers of each corner's place, clockwise from the one on the top or the bottom, and of each edge's
-pub const CORNERS: [[usize; 3]; 8] =
-    [[8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11], [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51]];
-pub const EDGES: [[usize; 2]; 12] =
-    [[5, 10], [7, 19], [3, 37], [1, 46], [32, 16], [28, 25], [30, 43], [34, 52], [23, 12], [21, 41], [50, 39], [48, 14]];
 
 /// The pieces of one sort: the colours of each, in the order of its place's stickers
 #[derive(Clone, Debug, PartialEq)]
@@ -100,11 +95,17 @@ impl Kind {
     /// none when no turns lead there. Why several: pieces that look alike can be told apart by nobody, and one way to sort
     /// them may be solved sooner than another. [Claude Opus 5.6, 2026-12-24]
     pub fn cubes(&self, state: &State, most: usize) -> Vec<Cube> {
+        self.every(state, most).0
+    }
+
+    /// What: the same, and whether those are all there are. Why told: the shortest solution of some of them need not be the
+    /// shortest of the cube. [Claude Opus 5.6, 2026-12-24]
+    pub fn every(&self, state: &State, most: usize) -> (Vec<Cube>, bool) {
         if (0..6).any(|f| state[f * 9 + 4] != self.look[f * 9 + 4]) {
-            return Vec::new();
+            return (Vec::new(), true);
         }
-        let corners = arrangements(&self.corners, &CORNERS, state);
-        let edges = arrangements(&self.edges, &EDGES, state);
+        let (corners, all_corners) = arrangements(&self.corners, &CORNERS, state);
+        let (edges, all_edges) = arrangements(&self.edges, &EDGES, state);
         let mut out = Vec::new();
         for corner in &corners {
             for edge in edges.iter().filter(|edge| odd(edge) == odd(corner)) {
@@ -115,13 +116,13 @@ impl Kind {
                 for (slot, &(piece, o)) in EDGES.iter().zip(edge) {
                     (0..2).for_each(|k| stickers[slot[k]] = EDGES[piece][(k + o) % 2] as u8);
                 }
-                out.push(Cube::from_stickers(stickers));
                 if out.len() >= most {
-                    return out;
+                    return (out, false);
                 }
+                out.push(Cube::from_stickers(stickers));
             }
         }
-        out
+        (out, all_corners && all_edges)
     }
 
     /// Why no turns lead to this state, in words; None when some do
@@ -150,8 +151,8 @@ impl Kind {
         if let Some(edge) = missing(&self.edges, &EDGES, state) {
             return Some(format!("Your cube has no edge like this one, or not another: {}. Check those stickers.", said(&edge)));
         }
-        let twisted = arrangements(&self.corners, &CORNERS, state).is_empty();
-        let flipped = arrangements(&self.edges, &EDGES, state).is_empty();
+        let twisted = arrangements(&self.corners, &CORNERS, state).0.is_empty();
+        let flipped = arrangements(&self.edges, &EDGES, state).0.is_empty();
         Some(
             match (twisted, flipped) {
                 (true, true) => {
@@ -176,18 +177,20 @@ fn odd(placed: &Placed) -> bool {
 }
 
 /// Ways to fill the places as the state shows them whose turns add up to none: enough of them to have an even and an odd one
-/// where there is one
-fn arrangements<const K: usize>(pieces: &Pieces<K>, places: &[[usize; K]], state: &State) -> Vec<Placed> {
+/// where there is one. And whether those are all of them. [Claude Opus 5.6, 2026-12-24]
+fn arrangements<const K: usize>(pieces: &Pieces<K>, places: &[[usize; K]], state: &State) -> (Vec<Placed>, bool) {
     const MOST: usize = 24;
+    const STEPS: usize = 200_000;
     fn fill<const K: usize>(pieces: &Pieces<K>, shown: &[[u8; K]], placed: &mut Placed, out: &mut [Vec<Placed>; 2], steps: &mut usize) {
         *steps += 1;
-        if *steps > 200_000 || out.iter().all(|some| some.len() >= MOST) {
+        if *steps > STEPS || out.iter().all(|some| some.len() > MOST) {
             return;
         }
         let Some(here) = shown.get(placed.len()) else {
             if placed.iter().map(|p| p.1).sum::<usize>() % K == 0 {
                 let some = &mut out[usize::from(odd(placed))];
-                if some.len() < MOST {
+                // One more than is given back: that there are more is then known
+                if some.len() <= MOST {
                     some.push(placed.clone());
                 }
             }
@@ -203,7 +206,10 @@ fn arrangements<const K: usize>(pieces: &Pieces<K>, places: &[[usize; K]], state
     }
     let shown: Vec<[u8; K]> = places.iter().map(|place| place.map(|sticker| state[sticker])).collect();
     let mut out = [Vec::new(), Vec::new()];
-    fill(pieces, &shown, &mut Vec::new(), &mut out, &mut 0);
+    let mut steps = 0;
+    fill(pieces, &shown, &mut Vec::new(), &mut out, &mut steps);
+    let all = steps <= STEPS && out.iter().all(|some| some.len() <= MOST);
+    out.iter_mut().for_each(|some| some.truncate(MOST));
     let [even, odd] = out;
-    even.into_iter().chain(odd).collect()
+    (even.into_iter().chain(odd).collect(), all)
 }
