@@ -219,14 +219,15 @@ fn environment() -> Result<&'static Environment> {
 fn settings(device: Device, kept: Option<&Path>) -> Result<SessionBuilder> {
     let builder = Session::builder(environment()?).map_err(|e| anyhow!("{e}"))?;
     let builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU).map_err(|e| anyhow!("{e}"))?;
+    // The threads sleep between two runs instead of asking for work without end. Live reading on an M2 Max's processor drew 2.6
+    // times as much with it, a video 1.5 times, for 2 % of speed. [Claude Opus 5.6, 2026-12-25]
+    let builder = builder.with_intra_op_spinning(false).map_err(|e| anyhow!("{e}"))?;
     let Some(provider) = device.provider().provider(device, kept) else { return Ok(builder) };
     builder
         .with_execution_providers([provider])
         .map_err(|e| anyhow!("{e}"))?
-        // On a GPU the processor's threads mostly wait: one, not spinning, leaves the cores to decoding
+        // On a GPU the processor's threads mostly wait: one leaves the cores to decoding
         .with_intra_threads(1)
-        .map_err(|e| anyhow!("{e}"))?
-        .with_intra_op_spinning(false)
         .map_err(|e| anyhow!("{e}"))
 }
 
