@@ -12,6 +12,7 @@ use cube_solve::fewest::{Ask, fewest};
 use cube_solve::pieces::Pieces;
 use cube_teach::map::TURNS;
 
+/// Solves each scramble and prints every step of the search. [Claude Opus 5.6, 2026-12-24]
 fn main() {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     for scramble in std::env::args().skip(1) {

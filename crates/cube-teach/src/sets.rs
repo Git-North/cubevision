@@ -248,6 +248,14 @@ type MadeOf = (&'static [(char, bool)], Option<(&'static str, bool)>);
 /// opposite, a middle layer's that of the two faces beside it, and each face after that is named by where it really is.
 /// Why: who sets a case up from a turned cube no longer holds it as the picture shows. [Claude Opus 5.6, 2026-12-23]
 pub fn plain(alg: &str) -> String {
+    let faces: Vec<String> = plain_each(alg).into_iter().map(|(_, faces)| faces).filter(|faces| !faces.is_empty()).collect();
+    faces.join(" ")
+}
+
+/// What: the same turn by turn: each as written, and the turns of the faces it is made of (none for a turn of the whole cube,
+/// two for a middle layer's). Why: a camera tells turns of the faces, and an algorithm is followed on its own turns.
+/// [Claude Opus 5.6, 2026-12-24]
+pub fn plain_each(alg: &str) -> Vec<(String, String)> {
     let made_of = |m: &cube_core::Move| -> MadeOf {
         let wide = m.to == 2 && m.from == 1;
         match (m.family, wide) {
@@ -278,16 +286,18 @@ pub fn plain(alg: &str) -> String {
     let (mut held, mut out) = (Cube::solved(), Vec::new());
     for m in parse_alg(alg).moves {
         let (faces, whole) = made_of(&m);
+        let mut turned = Vec::new();
         for &(face, along) in faces {
             // The face at this side now, named by its centre
             let side = cube_core::FACES.iter().position(|&f| f == face).unwrap_or(0);
-            out.push(written(&cube_core::FACES[held.color(side, 1, 1) as usize].to_string(), m.turns, along));
+            turned.push(written(&cube_core::FACES[held.color(side, 1, 1) as usize].to_string(), m.turns, along));
         }
+        out.push((cube_core::format_move(&m), turned.join(" ")));
         if let Some((turn, along)) = whole {
             held = held.apply(&written(turn, m.turns, along));
         }
     }
-    out.join(" ")
+    out
 }
 
 /// How long an algorithm is: its turns, a turn of the whole cube not counted
@@ -359,6 +369,9 @@ mod tests {
             }
         }
         assert_eq!((plain("r U r'"), plain("x R")), ("L F L'".into(), "R".into()));
+        let each = plain_each("x M2 U");
+        let each: Vec<(&str, &str)> = each.iter().map(|(turn, faces)| (turn.as_str(), faces.as_str())).collect();
+        assert_eq!(each, [("x", ""), ("M2", "R2 L2"), ("U", "B")], "after x and M2 the blue side is on top");
     }
 
     /// Breaks if a line of the file that says nothing known is passed over in silence. [Claude Opus 5.6, 2026-12-23]

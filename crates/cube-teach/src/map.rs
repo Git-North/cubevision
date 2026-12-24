@@ -245,6 +245,38 @@ impl Cross {
         Some(way)
     }
 
+    /// What: ways to make it, the shortest first, up to `extra` turns longer than need be and `most` of them; each turn as its
+    /// number in `TURNS`. Why the longer ones: the pairs after them may be so much shorter. [Claude Opus 5.6, 2026-12-24]
+    pub fn ways(&self, cube: &Cube, extra: usize, most: usize) -> Vec<Vec<u8>> {
+        let (Some(places), Some(nearest)) = (Cross::places(cube), self.distance(cube)) else { return Vec::new() };
+        let mut all = Vec::new();
+        for length in nearest..=nearest + extra {
+            self.walk_on(places, length, &mut Vec::new(), most, &mut all);
+        }
+        all
+    }
+
+    /// Every way of exactly `left` more turns, no face turned twice in a row. [Claude Opus 5.6, 2026-12-24]
+    fn walk_on(&self, places: [u8; 4], left: usize, turns: &mut Vec<u8>, most: usize, all: &mut Vec<Vec<u8>>) {
+        let away = self.turns[Cross::key(places)] as usize;
+        if away > left || all.len() >= most {
+            return;
+        }
+        if left == 0 {
+            all.push(turns.clone());
+            return;
+        }
+        for turn in 0..18u8 {
+            // Two opposite faces turned one after the other are the same either way round
+            if turns.last().is_some_and(|last| last / 3 == turn / 3 || last / 3 == turn / 3 + 3) {
+                continue;
+            }
+            turns.push(turn);
+            self.walk_on(places.map(|place| self.moved[turn as usize][place as usize]), left - 1, turns, most, all);
+            turns.pop();
+        }
+    }
+
     /// The distance of the cross of each colour (faces U R F D L B), and the hold that puts that colour at the bottom
     pub fn each_colour(&self, cube: &Cube) -> [Option<(usize, &'static str)>; 6] {
         std::array::from_fn(|colour| {
@@ -326,6 +358,15 @@ mod tests {
             let best = cross.best(&cube).unwrap();
             assert_eq!(Some(best.len()), cross.distance(&cube), "{scramble}");
             assert!(cube_core::cross(&cube.apply(&best.join(" ")), false), "{scramble}: {best:?}");
+        }
+        // Every way told is one, no two are the same, and the shortest come first
+        let cube = Cube::solved().apply("U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2");
+        let ways = cross.ways(&cube, 1, 500);
+        assert_eq!(ways[0].len(), cross.distance(&cube).unwrap());
+        for (i, way) in ways.iter().enumerate() {
+            let turns: Vec<&str> = way.iter().map(|&turn| TURNS[turn as usize]).collect();
+            assert!(cube_core::cross(&cube.apply(&turns.join(" ")), false), "{turns:?}");
+            assert!(ways[..i].iter().all(|other| other != way && other.len() <= way.len()));
         }
         // An F2 leaves the back's cross alone and is one turn away from every other; each is asked for from its own side
         let each = cross.each_colour(&Cube::solved().apply("F2"));
