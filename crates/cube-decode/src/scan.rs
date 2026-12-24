@@ -19,9 +19,12 @@ const MOST: f64 = 8.0;
 const MOST_TURN: f64 = 2.0;
 /// Readings a side needs before it counts as seen
 const ENOUGH: f64 = 3.0;
+/// The colour each is most easily taken for in a warm, dim or glaring light: white and yellow, red and orange, green and blue
+/// (U R F D L B)
+const LIKE: [usize; 6] = [3, 4, 5, 0, 1, 2];
 /// Stickers of a side that differ from what was read before for it to be another picture, and readings in a row it takes:
 /// a layer was turned, and every side read before may be out of date
-const OTHER: usize = 2;
+const OTHER: f64 = 2.0;
 const OTHER_FOR: u32 = 4;
 /// Ways to turn the six sides that are tried at most. Why a limit: with poor readings many are as good, no answer would be
 /// sure, and the frames wait
@@ -57,10 +60,18 @@ fn likeliest(p: &[f64; 6]) -> u8 {
 
 impl Side {
     /// How the reading lies on what was read before: the rotation that fits best, and the stickers that differ then
-    fn compare(&self, reading: &[Option<[f64; 6]>; 9]) -> (usize, usize) {
+    /// (half a one where the two colours are alike). Why half: one
+    /// side of the cube is often lit unlike the others, and turned about, it reads otherwise though no layer was turned
+    fn compare(&self, reading: &[Option<[f64; 6]>; 9]) -> (usize, f64) {
         let differ = |q: usize| {
             let pairs = (0..9).filter(|&i| i != 4 && self.cells[i] > 0.0).filter_map(|i| Some((i, reading[ROT[q][i]].as_ref()?)));
-            pairs.filter(|(i, p)| likeliest(p) != likeliest(&self.logs[*i])).count()
+            pairs
+                .map(|(i, p)| match (likeliest(p) as usize, likeliest(&self.logs[i]) as usize) {
+                    (now, before) if now == before => 0.0,
+                    (now, before) if LIKE[now] == before => 0.5,
+                    _ => 1.0,
+                })
+                .sum::<f64>()
         };
         let fit = |q: usize| -> f64 {
             let pairs = (0..9).filter(|&i| i != 4 && self.cells[i] > 0.0).filter_map(|i| Some((i, reading[ROT[q][i]].as_ref()?)));
@@ -75,16 +86,14 @@ impl Side {
         for i in 0..9 {
             let Some(p) = &reading[ROT[q][i]] else { continue };
             // Old readings fade, so that the sum never passes MOST readings
-            for c in 0..6 {
-                self.logs[i][c] = self.logs[i][c] * (1.0 - 1.0 / MOST) + p[c];
-            }
+            self.logs[i].iter_mut().zip(p).for_each(|(sum, p)| *sum = *sum * (1.0 - 1.0 / MOST) + p);
             self.cells[i] = self.cells[i] * (1.0 - 1.0 / MOST) + 1.0;
         }
         self.readings = self.readings * (1.0 - 1.0 / MOST) + 1.0;
         if let Some(turn) = turn {
             // Cell i here is cell ROT[q][i] of the reading, and that is sticker ROT[r][..] of the side: r + q quarter turns
-            for r in 0..4 {
-                self.turn[(r + q) % 4] = self.turn[(r + q) % 4] * (1.0 - 1.0 / MOST_TURN) + turn[r];
+            for (r, p) in turn.iter().enumerate() {
+                self.turn[(r + q) % 4] = self.turn[(r + q) % 4] * (1.0 - 1.0 / MOST_TURN) + p;
             }
         }
     }

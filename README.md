@@ -36,11 +36,12 @@ use (timer, reconstructions, community), use ChronoCube.
 
 Two independent modes, and a place to learn.
 
-**Live: `cubevision live`.** Point the webcam at a solved cube, white on top and green in front, and
-turn it. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
+**Live: `cubevision live`.** Point the webcam at a cube, held any way you like, and turn it. A solved cube
+is followed at once. A mixed one is worked out first: turn the whole cube slowly until the camera has seen its
+sides. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
 tracker is sure of it, and a written move never changes afterwards. A 3D cube plays the moves. Faces
 are named by the colour of their centre, so you can hold and rotate the cube any way you like. The cube on
-screen turns as yours does (a switch keeps it still), alone, with its back beside it, or next to one that
+screen is turned as the camera sees yours, mirrored if the picture is (a switch keeps it still), alone, with its back beside it, or next to one that
 stays still. It can also show its stickers as dots on nine circles, one for each layer, that slide as you turn.
 
 **Video: `cubevision video solve.mp4 --scramble "R U R' …"`.** Give a video of a solve and its scramble.
@@ -120,7 +121,9 @@ and some faces can be read. The moves are found by **search** over cube states, 
 - **Live mode.** A tracker keeps several hypotheses about the cube's state and extends each one every
   frame by staying put or by one turn (two after frames where nothing could be read). One frame cannot
   always tell two turns apart; the next ones can. After 10 frames the leading hypothesis is written, and
-  the ones that contradict it are dropped.
+  the ones that contradict it are dropped. The tracker needs to know the cube it starts from. When what it follows
+  does not explain the sides seen, the cube is worked out from the sides instead (`cube-decode/src/scan.rs`): of all
+  cubes that can exist, the one that fits the readings best, taken only when no other comes near it.
 
 Two details make the search robust. A face read may be completely wrong (a grid seen across a hand,
 stickers swapped by blur), so every face read has a set probability of saying nothing about the cube: a

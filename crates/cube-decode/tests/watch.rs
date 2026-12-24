@@ -23,7 +23,7 @@ impl Film {
                     center: f as u8,
                     stickers: std::array::from_fn(|i| {
                         // A sticker in twelve is read wrong, another one each frame
-                        let wrong = (self.frame as usize * 7 + f * 9 + i) % 12 == 0;
+                        let wrong = (self.frame as usize * 7 + f * 9 + i).is_multiple_of(12);
                         let told = if wrong { (state[f * 9 + ROT[0][i]] + 1) % 6 } else { state[f * 9 + ROT[0][i]] };
                         Some(std::array::from_fn(|c| if c as u8 == told { 0.88 } else { 0.024 }))
                     }),

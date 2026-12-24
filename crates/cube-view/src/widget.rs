@@ -338,6 +338,40 @@ mod tests {
         assert!(front.iter().all(|colour| !behind.contains(colour)));
     }
 
+    /// Breaks if a cube seen by a camera is drawn from elsewhere than the camera's place, is not flipped with a mirrored
+    /// picture, or if stickers not known are drawn in a colour. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn a_cube_is_drawn_as_the_camera_sees_it() {
+        let ctx = egui::Context::default();
+        let mut shown = CubeView::new(Cube::solved());
+        shown.gpu = false;
+        // Turned a little to the right: the green side in front, the orange one beside it on the camera's left
+        shown.held = view(30.0, 0.0);
+        // Where the stickers of a colour are, left to right; None: not in sight
+        let mut across = |camera: Option<bool>, read: Option<[u8; 54]>, colour: usize| {
+            (shown.camera, shown.read) = (camera, read);
+            let [r, g, b] = crate::geometry::colour(colour as u8);
+            let middles: Vec<f32> = frame(&mut shown, &ctx)
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Path(path) if path.fill == Color32::from_rgb(r, g, b) => {
+                        Some(path.points.iter().map(|p| p.x).sum::<f32>() / path.points.len() as f32)
+                    }
+                    _ => None,
+                })
+                .collect();
+            (!middles.is_empty()).then(|| middles.iter().sum::<f32>() / middles.len() as f32)
+        };
+        let (green, orange) = (across(Some(false), None, 2).unwrap(), across(Some(false), None, 4).unwrap());
+        assert!(orange < green, "orange at {orange}, green at {green}");
+        assert_eq!(across(Some(false), None, 0), None, "level with the camera, the white side is not in sight");
+        assert!(across(None, None, 0).is_some(), "the usual view is from a little above");
+        let (green, orange) = (across(Some(true), None, 2).unwrap(), across(Some(true), None, 4).unwrap());
+        assert!(orange > green, "mirrored: orange at {orange}, green at {green}");
+        assert_eq!(across(Some(false), Some([ANY; 54]), 2), None);
+        assert!(across(Some(false), Some([ANY; 54]), ANY as usize).is_some());
+    }
+
     /// Breaks if a sticker of the flat top is drawn on the wrong side: each must lie next to the sticker of the top it
     /// shares a piece with, which the cube itself tells. [Claude Opus 5.6, 2026-12-23]
     #[test]

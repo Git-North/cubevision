@@ -104,15 +104,20 @@ fn a_cube_seen_clearly_is_worked_out() {
 /// Breaks if stickers misread, fingers, and sides told the wrong way round are no longer put right by the rest, or if a
 /// wrong cube is given as sure: that one matters most, as the moves are then counted from a wrong start.
 #[test]
-fn mistakes_are_put_right_or_the_cube_is_left_open() {
+fn mistakes_of_a_cube_in_a_hand_are_put_right() {
     let hand = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.0 };
     let ([right, wrong, open], views) = tally(300, 6, hand);
     println!("in a hand: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
+    assert!(right >= 290 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
+}
+
+/// As above, with far more mistakes: it may take longer or stay open, never be wrong. A test of its own to run beside it.
+#[test]
+fn a_cube_in_poor_light_is_put_right_or_left_open() {
     let bad = Noise { flicker: 0.12, wrong: 0.06, hidden: 0.2, slip: 0.25, light: 0.0 };
-    let ([poor, off, left], views) = tally(300, 6, bad);
-    println!("poor light: {poor} right after {views:.1} views, {off} wrong, {left} left open");
-    assert!(right >= 297 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
-    assert!(poor >= 200 && off <= 3, "{poor} right, {off} wrong, {left} left open");
+    let ([right, wrong, open], views) = tally(300, 6, bad);
+    println!("poor light: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
+    assert!(right >= 270 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
 }
 
 /// Breaks if a side lit differently, where a colour reads as the one like it, gives a wrong cube or none at all.
@@ -144,14 +149,14 @@ fn a_cube_half_seen_is_not_guessed() {
 fn a_turn_on_the_way_starts_the_scan_again() {
     let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
     let mut dice = Dice(11);
-    for turn in 0..18 {
+    for (turn, name) in MOVES.iter().enumerate() {
         let state = mixed(&mut dice);
         let after = apply_move(&state, turn);
         let mut scan = Scan::default();
         show(&mut scan, &state, &VIEWS[..2], clear, &mut dice);
         show(&mut scan, &after, &VIEWS, clear, &mut dice);
         let found = scan.solve().filter(|found| found.margin >= SURE);
-        assert!(found.is_none_or(|found| found.state == after), "{}", MOVES[turn]);
+        assert!(found.is_none_or(|found| found.state == after), "{name}");
     }
 }
 

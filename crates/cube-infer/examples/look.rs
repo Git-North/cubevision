@@ -1,11 +1,11 @@
 //! One picture (raw RGBA) through the detector and the reader, all their numbers printed.
 //! Why: to see what the models make of a real camera's picture, apart from the tracking. [Claude Opus 5.6, 2026-12-24]
+use cube_infer::Frame;
+use cube_infer::follow::Detector;
 use cube_infer::follow::detect_with_zoom;
 use cube_infer::geometry::{reader_crop, square_crop};
-use cube_infer::follow::Detector;
 use cube_infer::models::Models;
 use cube_infer::output::Reader;
-use cube_infer::Frame;
 
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
