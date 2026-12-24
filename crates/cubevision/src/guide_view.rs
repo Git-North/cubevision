@@ -31,7 +31,12 @@ impl Guide {
         }
         self.standing_line(ui);
         if let Some(free) = self.needs_free() {
-            let headline = format!("There is no solution with {}", free_moves(self.choices.allowed.free));
+            // "Found": not every solution there is was tried
+            let headline = match self.choices.allowed.free {
+                0 => "No solution without free moves was found".to_owned(),
+                1 => "No solution with 1 free move or none was found".to_owned(),
+                most => format!("No solution with {most} free moves or fewer was found"),
+            };
             let mut allow = false;
             theme::banner(ui, theme::WARNING, &headline, |ui| {
                 ui.add(egui::Label::new(format!("The fewest found with these algorithms is {free}.")).wrap());
@@ -253,7 +258,11 @@ impl Guide {
     /// there. [Claude Opus 5.6, 2026-12-24]
     fn moves(&mut self, ui: &mut egui::Ui) {
         let Some(plan) = self.plan() else { return };
-        let (now, camera) = (self.now_turns(), self.with_camera());
+        let (mut now, camera) = (self.now_turns(), self.with_camera());
+        if matches!(self.place(), Place::Off(..) | Place::Lost) {
+            // The way back comes first: no move of the plan is the next one
+            now.end = now.start;
+        }
         let (mut first, mut go) = (0, None);
         for step in &plan.steps {
             let turns = first..first + step.turns.len();
@@ -291,13 +300,4 @@ fn step_turns(guide: &Guide) -> Vec<(String, egui::Color32)> {
     let all: Vec<_> = plan.steps.iter().flat_map(|step| &step.turns).collect();
     let colour = |side: Option<u8>| side.map_or(theme::FAINT, |side| theme::sticker_colour(guide.colour(side)));
     guide.now_turns().filter_map(|turn| all.get(turn)).map(|turn| (turn.written.clone(), colour(Guide::turned_side(turn)))).collect()
-}
-
-/// So many free moves or fewer, in words. [Claude Opus 5.6, 2026-12-24]
-fn free_moves(most: usize) -> String {
-    match most {
-        0 => "no free moves".to_owned(),
-        1 => "1 free move or none".to_owned(),
-        most => format!("{most} free moves or fewer"),
-    }
 }

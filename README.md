@@ -34,7 +34,7 @@ use (timer, reconstructions, community), use ChronoCube.
 
 ## What it does
 
-Two independent modes, and a place to learn.
+Two modes that read a cube, a solver that follows it or needs no camera at all, and a place to learn.
 
 **Live: `cubevision live`.** Point the webcam at a cube, held any way you like, and turn it. A solved cube
 is followed at once. A mixed one is worked out first: turn the whole cube slowly until the camera has seen its
@@ -53,6 +53,26 @@ how long the solve stood still: in all, before each step, and as pale lines on t
 plays next to the cube, on the same clock. The solve can be copied as text, or as a link that plays it on the web. If the
 scramble was done with other colours on top and in front, say so with `--top` and `--front`. With
 `--json` you get the same result without a window.
+
+**Solving.** In live mode the switch "Solution" solves the cube from where it is, in one of two ways:
+
+- *Fewest moves.* A short solution (mostly 18 to 20 moves) is there within half a second. Then every shorter length is searched,
+  and only when none is left does the window say that there is no shorter solution. This can be switched off.
+- *With algorithms.* Cross, pairs and last layer, made of the sets under "Learning". Each set and each case can be switched on or
+  off, and the free moves limited: those that belong to no algorithm, such as the cross and turning the top into place. When no
+  solution is found within the limit, the fewest free moves found are told. At first the two-step OLL and PLL and F2L are on,
+  with 12 free moves; a solution then has about 38 moves.
+
+A turn of a face is one move, a half turn too; a slice counts as two. The moves are shown as chips and ticked off as the camera
+sees them. A teacher can be switched on: an arrow on the 3D cube shows the next turn, and the panel says how to hold the cube,
+which way to turn and what the step does. A wrong turn is told with the way back, and a cube too far off gets a new solution.
+
+**The cube builder.** Paint your cube on screen and get the same solution and teacher without a camera, going through it with
+Next and Back. The cube need not be a usual one: first paint what it looks like solved (one with 11 red stickers, say, or
+with blue opposite white, which is a preset), then how it is now. The builder counts each colour against what your cube has,
+fills in the stickers that can only have one colour, and says why a cube is impossible (a colour too many, a corner your cube
+does not have, one twisted by hand). Live mode follows a painted cube too, as long as its six middles have six colours.
+Pieces that look alike are treated as such: of all the cubes yours could be, the one solved soonest is solved.
 
 **Learning.** Without a camera or any download: lessons from the first solve to advanced methods, and the
 sets of algorithms cubers use (F2L for all four slots, OLL, PLL, both in two steps, COLL, CMLL, Winter and
@@ -135,7 +155,27 @@ The reader sees a slice or a wide move as face turns (M looks like R L', Rw like
 a cube, a change of hold is a rotation (x, y, z), and a rotation at the moment of a turn makes a wide
 move or a slice with it (L + x = Rw).
 
-### 4. Hardware
+### 4. Solve the cube
+
+`crates/cube-solve` has no part in reading a cube; it is given one.
+
+- `quick` is the two-phase search: first to a cube that half turns of the sides and any turns of top and bottom can solve,
+  then that. It is run along the three axes, for the cube and for the one that undoes it.
+- `fewest` then searches length after length. For every way the corners can be twisted, the edges flipped and the middle
+  layer's four edges placed, a table has the fewest turns that undo it: 2,217,093,120 ways, kept as 140,908,410 because sixteen
+  ways to look at a cube make them alike, in 70 MB of memory. It is made in a few seconds once in a run and not saved. Looked
+  up along three axes it tells which beginnings cannot end in time. The test compares the table with the published count of
+  ways at each distance.
+- `plan` grows many solutions side by side, step by step, and keeps the best. Each algorithm is turned into what it does to the
+  pieces first, in the four holds that keep the cross down.
+- `follow` tells from the look of the cube how far it is on a solution, whether a turn is half made, and the way back
+  after up to three wrong ones.
+
+How long "no shorter solution" takes depends on the cube. On a virtual machine with four processors, a hard one (19 moves) had
+everything under 16 moves ruled out after 4 seconds (3 of them for the table), 16 moves after 16 seconds, and 17 moves after about
+3 minutes. Live mode leaves two processors free for the reading.
+
+### 5. Hardware
 
 The models are trained once and exported to ONNX. The same file runs everywhere through
 [ONNX Runtime](https://onnxruntime.ai); only the execution provider changes:
@@ -178,6 +218,8 @@ On Windows the release's zip holds everything. `cubevision.exe` opens the window
   OpenVINO for Intel graphics and processors); the program takes the one the engine needs, and starts
   itself again when the engine is changed after a mode has run. On a first start, Intel graphics get
   OpenVINO and the others DirectML.
+- "Open the cube builder" solves a cube you paint: no camera, video or models needed. How to solve, the algorithms switched on and
+  a painted cube are kept in `solving.json` beside the settings.
 - "Watch an example solve" plays a solve that comes with the program: no camera, video or models needed.
 - The cube on that screen shows the scramble typed, to check the real cube against it.
 - What a mode lacks is said on that screen with the way to get it: GStreamer for the video and camera modes (on Windows a button
@@ -213,6 +255,8 @@ cargo run --release -p cubevision -- bench solve.mp4 --scramble "…"    # the t
 cargo run --release -p cubevision -- eval synth.mp4            # against synth.truth.json, a synthetic solve's truth
 cargo run --release -p cubevision -- check --device cuda       # do the models run there, and how fast
 cargo run --release -p cubevision -- label --note "desk, daylight"     # labelled images of a real cube
+cargo run --release -p cubevision                              # the window: the cube builder needs none of the above
+cargo run --release -p cube-solve --example fewest -- "R U2 F' L D B2"    # the fewest moves for a scramble, step by step
 ```
 
 `--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu|migraphx|coreml|coreml-gpu|coreml-ane` chooses where the models run; without
@@ -527,7 +571,9 @@ crates/cube-decode/       from readings to moves (see the table below)
 crates/cube-infer/        the two models, the hardware, the cube's box and crops
 crates/cube-capture/      frames from a video file or a camera
 crates/cube-view/         the cube drawn in 3D and played move by move, for an egui window
-crates/cubevision/        the program: its window (first screen, live, video, label) and its commands
+crates/cube-teach/        the sets of algorithms, the lessons, the cube's map
+crates/cube-solve/        solutions: the fewest moves, or with the algorithms chosen
+crates/cubevision/        the program: its window (first screen, live, video, cube builder, learning, label) and its commands
 training/                 how the models are made: Blender renders, training, export (Python)
 .github/workflows/        CI: the tests on Linux and Windows, format, lint; the training tests
 docs/superpowers/specs/   the design (in French): modes, architecture, models, tests
@@ -546,6 +592,8 @@ spikes/capture-infer/     the prototype: models, video and webcam from Rust, wit
 | `present`, `reconstruct` | the solve written as a cuber writes it, cross down, split in CFOP steps |
 | `orientation` | the cuber's rotations and the cube's orientation through the solve |
 | `live` | the live tracker and the scramble follower |
+| `scan`, `watch` | a mixed cube worked out from its sides, and the live cube believed or doubted |
+| `kind` | what pieces a cube is made of, for cubes with other stickers; why a cube is impossible |
 | `motion`, `mirror` | how much the crop moved; whether the video is mirrored |
 | `truth` | a result scored against the truth of a synthetic video |
 
@@ -557,10 +605,12 @@ The apps are a Rust workspace, one crate per job, each knowing nothing of the on
 | `cube-decode` | from readings to moves: the search, the live tracker, orientation, mirrored videos |
 | `cube-infer` | ONNX models, choice of hardware, following the box, crops |
 | `cube-capture` | frames from the webcam or a video file |
-| `cube-view` | the 3D cube and the window |
+| `cube-view` | the 3D cube, and the arrows that show a turn |
+| `cube-teach` | the algorithms, each checked on the cube, and the lessons |
+| `cube-solve` | the fewest moves, solutions made of algorithms, and following one |
 | `cubevision` | the program and its commands |
 
-All seven exist.
+All eight exist.
 
 ### Labelling real images
 

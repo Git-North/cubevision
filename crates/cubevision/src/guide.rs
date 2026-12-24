@@ -407,7 +407,14 @@ impl Guide {
     /// other change is there at once. [Claude Opus 5.6, 2026-12-24]
     pub fn dress(&mut self, view: &mut CubeView) {
         view.look = self.look();
-        let Some(there) = self.in_hand(self.made) else { return };
+        let Some(there) = self.in_hand(self.made) else {
+            // No solution yet, or none at all: the cube asked about, as it is
+            if let Some(cube) = self.asked.as_ref().and_then(|asked| asked.cubes.first()).map(|cube| Cube::from_stickers(cube.stickers())) {
+                view.set(cube);
+            }
+            view.hint = None;
+            return;
+        };
         let now = (self.count, self.made);
         if let Some((_, before)) = self.drawn.filter(|(count, before)| *count == self.count && before.abs_diff(self.made) == 1) {
             let turn = before.min(self.made);

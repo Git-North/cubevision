@@ -208,8 +208,12 @@ fn the_panel_teaches_and_its_switches_work() {
     wait(&mut rig.screen.0, |guide| guide.needs_free().is_some());
     rig.frame(Vec::new());
     rig.frame(Vec::new());
-    assert!(rig.says("There is no solution with no free moves"), "{:?}", rig.all());
+    assert!(rig.says("No solution without free moves was found"), "{:?}", rig.all());
     rig.fits("no solution");
+    // The cube asked about is still the one drawn
+    let mut view = CubeView::new(Cube::solved());
+    rig.screen.0.dress(&mut view);
+    assert_eq!((view.cube().colors(), view.hint), (Cube::solved().apply(MIX).colors(), None));
     let needed = rig.screen.0.needs_free().unwrap();
     rig.click(&format!("Allow {needed}"));
     wait(&mut rig.screen.0, |guide| guide.plan().is_some());

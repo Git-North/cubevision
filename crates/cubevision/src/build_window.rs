@@ -235,7 +235,9 @@ impl BuildScreen {
             if theme::primary(ui, made < all, "Next", BUILD).on_hover_text("Right arrow or space").clicked() || (free && ahead) {
                 self.guide.next();
             }
-            ui.label(theme::muted(format!("{made} of {all}")));
+            if all > 0 {
+                ui.label(theme::muted(format!("{made} of {all}")));
+            }
         });
     }
 

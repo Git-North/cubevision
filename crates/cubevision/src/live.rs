@@ -651,6 +651,8 @@ impl Screen for LiveScreen {
             self.look.controls(ui, (tells_hold == Some(false)).then_some(why_not));
             let solution = ui.toggle_value(&mut self.guide.choices.shown, "Solution");
             if solution.on_hover_text("Solve your cube from where it is, and follow the solution").changed() {
+                // Hidden, it is not searched for either: that takes most of the processors
+                self.guide.forget();
                 self.guide.save();
             }
         });
@@ -780,6 +782,28 @@ mod tests {
         out
     }
 
+    /// A click on a text of the screen. [Claude Opus 5.6, 2026-12-24]
+    fn click(screen: &mut LiveScreen, ctx: &egui::Context, words: &str) {
+        fn find(shape: &egui::Shape, words: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == words => Some(text.visual_bounding_rect().center()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, words)),
+                _ => None,
+            }
+        }
+        let size = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut frame = |events| {
+            let input = egui::RawInput { screen_rect: Some(size), time: Some(5.5), events, ..Default::default() };
+            ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes
+        };
+        let pos = frame(Vec::new()).iter().find_map(|clipped| find(&clipped.shape, words)).expect("the text is shown");
+        let button =
+            |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(vec![button(false)]);
+        frame(Vec::new());
+    }
+
     /// Breaks if the cube on screen does not turn as the one filmed, or does though the switch is off; if the second cube is
     /// not shown; or if models that do not tell the hold leave the switch as if they did. [Claude Opus 5.6, 2026-12-23]
     #[test]
@@ -877,6 +901,12 @@ mod tests {
         assert!(play(&mut screen, &[6, 9, 11], 3.0).contains("Turn the top twice"));
         assert!(play(&mut screen, &[6, 9, 11, 0], 4.0).contains("The turn isn't finished yet"));
         assert!(play(&mut screen, &[6, 9, 11, 0, 0, 5], 5.0).contains("Your cube is solved"));
+        // Hidden, it is not searched for any more; shown again, it is another one from where the cube is
+        for shown in [false, true] {
+            click(&mut screen, &ctx, "Solution");
+            let there = screen.guide.searching() || screen.guide.plan().is_some();
+            assert_eq!((screen.guide.choices.shown, there), (shown, shown));
+        }
         screen.start_again();
         assert!(screen.guide.plan().is_none());
         // While the cube is not known there is nothing to solve
