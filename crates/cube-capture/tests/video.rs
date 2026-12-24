@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{Clip, encode, has, scratch, test_video};
+use common::{Clip, encode, film_sideways, has, scratch, test_video};
 use cube_capture::{Image, VideoOptions, VideoReader};
 
 fn all(path: &Path, options: &VideoOptions) -> Vec<Image> {
@@ -61,13 +61,24 @@ fn a_wide_video_is_scaled_to_1280() {
 #[test]
 fn rotated_video_swaps_size() {
     let out = scratch("rotated.mp4");
-    encode(&out, &Clip { orientation: Some("rotate-90"), ..Clip::new(320, 240, 30) });
+    encode(&out, &Clip::new(320, 240, 30));
+    let plain = all(&out, &VideoOptions::default());
+    film_sideways(&out, 240);
     let reader = VideoReader::open(&out, &VideoOptions::default()).unwrap();
     assert_eq!((reader.info().width, reader.info().height), (240, 320));
     assert_eq!(reader.info().rotation.abs(), 90);
     let images = all(&out, &VideoOptions::default());
     assert_eq!(images.len(), 30);
     assert!(images.iter().all(|f| (f.width, f.height) == (240, 320) && f.data.len() == 240 * 320 * 4));
+    // Turned clockwise, not the other way, which would stand on its head: what was at the left is at the top. [Claude Opus 5.6, 2026-12-24]
+    let green = |image: &Image, x: usize, y: usize| i32::from(image.data[(y * image.width + x) * 4 + 1]);
+    let apart = |from: &dyn Fn(usize, usize) -> (usize, usize)| {
+        let places = (0..320).step_by(7).flat_map(|y| (0..240).step_by(7).map(move |x| (x, y)));
+        let gaps: Vec<i32> = places.map(|(x, y)| (green(&images[9], x, y) - green(&plain[9], from(x, y).0, from(x, y).1)).abs()).collect();
+        gaps.iter().sum::<i32>() / gaps.len() as i32
+    };
+    let (clockwise, back) = (apart(&|x, y| (y, 239 - x)), apart(&|x, y| (319 - y, x)));
+    assert!(clockwise < 6 && back > 20, "off by {clockwise} turned clockwise, by {back} the other way");
 }
 
 /// Breaks if a file cut short does not give its frames and then end, as a whole one does.
