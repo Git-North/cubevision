@@ -19,12 +19,12 @@ const NONE: u8 = 15;
 
 pub struct Table {
     /// Two distances in a byte
-    far: Vec<AtomicU8>,
+    pub(crate) far: Vec<AtomicU8>,
     /// For each flip and slice (`slice * FLIPS + flip`): its class, and in the lower four bits the way that shows it as the
     /// class's first one
-    class: Vec<u32>,
+    pub(crate) class: Vec<u32>,
     /// A twist seen each of the sixteen ways
-    twist: Vec<[u16; ALIKE]>,
+    pub(crate) twist: Vec<[u16; ALIKE]>,
     /// How many of the 2,217,093,120 ways are at each distance
     pub rings: Vec<u64>,
 }

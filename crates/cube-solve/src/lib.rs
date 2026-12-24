@@ -5,6 +5,7 @@
 pub mod algos;
 pub mod fewest;
 pub mod follow;
+mod gpu;
 pub mod pieces;
 pub mod plan;
 pub mod quick;

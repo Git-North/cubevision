@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cube_core::Cube;
 use cube_decode::kind::Kind;
@@ -42,10 +42,15 @@ struct News {
     over: bool,
 }
 
+/// A window drawn this lately has something moving in it, or will be drawn again at once
+const DRAWN: Duration = Duration::from_millis(250);
+
 /// A search under way; dropped, it stops
 struct Hunt {
     stop: Arc<AtomicBool>,
     news: Arc<Mutex<News>>,
+    /// When the window was last drawn
+    drawn: Arc<Mutex<Instant>>,
 }
 
 impl Drop for Hunt {
@@ -162,9 +167,13 @@ impl Guide {
             first: FIRST,
             every: self.choices.prove,
             threads: threads.saturating_sub(if self.camera { 2 } else { 1 }).max(1),
+            gpu: true,
         };
-        let hunt = Hunt { stop: Arc::default(), news: Arc::default() };
+        let hunt = Hunt { stop: Arc::default(), news: Arc::default(), drawn: Arc::new(Mutex::new(Instant::now())) };
         let (stop, news, ctx) = (hunt.stop.clone(), hunt.news.clone(), ctx.clone());
+        // The graphics card in short jobs while the models read with it or the window moves
+        let (camera, drawn) = (self.camera, hunt.drawn.clone());
+        let gentle = move || camera || drawn.lock().unwrap().elapsed() < DRAWN;
         let (method, allowed) = (self.choices.method, self.choices.allowed.clone());
         std::thread::spawn(move || {
             let tell = |change: &dyn Fn(&mut News)| {
@@ -173,7 +182,7 @@ impl Guide {
             };
             match method {
                 Method::Fewest => {
-                    fewest(&ask, &stop, &|report| tell(&|news| news.report = report.clone()));
+                    fewest(&ask, &stop, &gentle, &|report| tell(&|news| news.report = report.clone()));
                 }
                 Method::Algorithms => {
                     let planned = plan(&ask.cubes, &allowed, &stop);
@@ -202,11 +211,12 @@ impl Guide {
         self.current.as_ref().map(|current| *current.route.shown(self.made)).or(self.asked.as_ref().map(|asked| asked.state))
     }
 
-    /// What: what the search has found since it was last asked. A better solution takes the place of the one shown only while no
+    /// What: what the search has found since it was last asked, at each drawing of the window, which it is told of. A better solution takes the place of the one shown only while no
     /// turn of that one is made: after that the cube is another. [Claude Opus 5.6, 2026-12-24]
     pub fn heed(&mut self) {
         let Some(hunt) = &self.hunt else { return };
         self.news = hunt.news.lock().unwrap().clone();
+        *hunt.drawn.lock().unwrap() = Instant::now();
         let started = self.current.is_some() && (self.made > 0 || self.place != Place::At(0));
         let found = match self.choices.method {
             Method::Fewest => self.news.report.best.as_ref().map(|way| Plan::of_turns(way.cube, &way.turns)),

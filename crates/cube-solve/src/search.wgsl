@@ -1,13 +1,14 @@
-// The exhaustive search of `cube-solve/src/fewest.rs`, one per lane: each takes a beginning, goes through all that may follow it,
-// and takes the next. What a lane had not finished when its steps ran out is kept for the next job.
-// Why lanes that fetch their own work: beginnings differ a thousandfold in what follows them. [Claude Opus 5.6, 2026-12-24]
+// The exhaustive search of `fewest.rs`, one per lane: each takes a beginning, goes through all that may follow it, and takes the
+// next. What a lane had not finished when its steps ran out is kept for the next job.
+// Why lanes that fetch their own work: beginnings differ a thousandfold in what follows them. [Claude Opus 5.6, 2026-12-25]
 
 const FLIPS = 2048u;
 const TWISTS = 2187u;
 const DEEPEST = 16u;
 
 struct Ask { count: u32, left: u32, steps: u32, lanes: u32 }
-struct Shared { next: atomic<u32>, busy: atomic<u32>, found: atomic<u32>, nodes: atomic<u32> }
+// `ended`: beginnings gone through to their end; the length is searched once that is all of them
+struct Shared { next: atomic<u32>, ended: atomic<u32>, found: atomic<u32>, none: u32 }
 struct Lane {
     // The beginning it is at, plus one; 0: none
     at: u32,
@@ -53,7 +54,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var last = 18u;
     if at != 0u { last = select(turn[max(depth, 1u) - 1u] - 1u, begin[at - 1u].w & 255u, depth == 0u); }
-    var nodes = 0u;
+    var ended = 0u;
     for (var step = 0u; step < ask.steps; step++) {
         if at == 0u {
             let next = atomicAdd(&shared_.next, 1u);
@@ -74,12 +75,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             continue;
         }
         if m >= 18u {
-            if depth == 0u { at = 0u; continue; }
+            if depth == 0u { at = 0u; ended++; continue; }
             depth--;
             last = select(turn[max(depth, 1u) - 1u] - 1u, begin[at - 1u].w & 255u, depth == 0u);
             continue;
         }
-        nodes++;
         let left = ask.left - depth - 1u;
         var next: array<u32, 3>;
         var short = 0u;
@@ -105,11 +105,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var d = 0u; d <= depth; d++) { corners = turned[(TWISTS + FLIPS + 498u + corners) * 18u + turn[d] - 1u]; }
             if corners != 0u { continue; }
             let slot = atomicAdd(&shared_.found, 1u);
-            if slot < arrayLength(&found) {
-                var way = array<u32, 5>(at - 1u, 0u, 0u, 0u, 0u);
-                for (var d = 0u; d <= depth; d++) { way[1u + (d >> 2u)] |= (turn[d] - 1u) << ((d & 3u) * 8u); }
-                found[slot] = way;
+            if slot >= arrayLength(&found) {
+                // No room left in this job: the same turn is tried again in the next one, so none is lost
+                turn[depth] = m;
+                break;
             }
+            var way = array<u32, 5>(at - 1u, 0u, 0u, 0u, 0u);
+            for (var d = 0u; d <= depth; d++) { way[1u + (d >> 2u)] |= (turn[d] - 1u) << ((d & 3u) * 8u); }
+            found[slot] = way;
             continue;
         }
         depth++;
@@ -117,10 +120,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         turn[depth] = 0u;
         last = m;
     }
-    atomicAdd(&shared_.nodes, nodes);
+    if ended > 0u { atomicAdd(&shared_.ended, ended); }
     lanes[id.x].at = at;
     if at == 0u { return; }
-    atomicAdd(&shared_.busy, 1u);
     lanes[id.x].depth = depth;
     var packed = array<u32, 4>(0u, 0u, 0u, 0u);
     for (var d = 0u; d <= depth; d++) {

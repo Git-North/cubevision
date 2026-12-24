@@ -822,8 +822,12 @@ dependencies = [
 name = "cube-solve"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "cube-core",
  "cube-teach",
+ "naga",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

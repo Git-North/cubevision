@@ -163,7 +163,7 @@ move or a slice with it (L + x = Rw).
   then that. It is run along the three axes, for the cube and for the one that undoes it.
 - `fewest` then searches length after length. For every way the corners can be twisted, the edges flipped and the middle
   layer's four edges placed, a table has the fewest turns that undo it: 2,217,093,120 ways, kept as 140,908,410 because sixteen
-  ways to look at a cube make them alike, in 70 MB of memory. It is made in a few seconds once in a run and not saved. Looked
+  ways to look at a cube make them alike, in 70 MB of memory. It is made in a few seconds at most, once in a run, and not saved. Looked
   up along three axes it tells which beginnings cannot end in time. The test compares the table with the published count of
   ways at each distance.
 - `plan` grows many solutions side by side, step by step, and keeps the best. Each algorithm is turned into what it does to the
@@ -171,9 +171,22 @@ move or a slice with it (L + x = Rw).
 - `follow` tells from the look of the cube how far it is on a solution, whether a turn is half made, and the way back
   after up to three wrong ones.
 
-How long "no shorter solution" takes depends on the cube. On a virtual machine with four processors, a hard one (19 moves) had
-everything under 16 moves ruled out after 4 seconds (3 of them for the table), 16 moves after 16 seconds, and 17 moves after about
-3 minutes. Live mode leaves two processors free for the reading.
+From 16 moves on the search runs on the graphics card, through wgpu, the same code on every system (`search.wgsl`). The processors
+do it where there is no card, where it can't hold the table, once it fails, and once it has proven slower than they are. A
+length the card did not finish is searched again from its start.
+
+How long "no shorter solution" takes depends on the cube. For a hard one (19 moves, `U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2
+U2 F2 D`) on an M2 Max, the time to rule out each length:
+
+| Moves | 12 threads | Graphics card | Graphics card, short jobs |
+|---|---|---|---|
+| 16 | 1.2 s | 0.6 s | 0.5 s |
+| 17 | 15 s | 4.2 s | 4.6 s |
+| 18 | 192 s | 42 s | 46 s |
+
+The jobs are short (6 ms, 9 at most) while the window is drawn or a camera read, 40 ms otherwise. Reading a picture takes 7.4 ms
+on that Mac alone, 11.5 ms beside a search with short jobs, and 18.6 ms beside one on all processors. On a virtual machine with
+four processors and no card, 17 moves took about 3 minutes.
 
 ### 5. Hardware
 
@@ -257,7 +270,7 @@ cargo run --release -p cubevision -- eval synth.mp4            # against synth.t
 cargo run --release -p cubevision -- check --device cuda       # do the models run there, and how fast
 cargo run --release -p cubevision -- label --note "desk, daylight"     # labelled images of a real cube
 cargo run --release -p cubevision                              # the window: the cube builder needs none of the above
-cargo run --release -p cube-solve --example fewest -- "R U2 F' L D B2"    # the fewest moves for a scramble, step by step
+cargo run --release -p cube-solve --example fewest -- "R U2 F' L D B2"    # the fewest moves for a scramble, step by step (add `processor` to leave the graphics card out)
 ```
 
 `--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu|migraphx|coreml|coreml-gpu|coreml-ane` chooses where the models run; without
