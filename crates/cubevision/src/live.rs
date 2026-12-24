@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use cube_capture::{Camera, CameraRequest, Image, VideoOptions, VideoReader};
 use cube_core::Cube;
+use cube_decode::kind::Kind;
 use cube_decode::orientation::{IDENTITY, Mat3};
 use cube_decode::reading::State;
-use cube_decode::scan::cube_of;
 use cube_decode::spin::Spin;
 use cube_decode::state::{MOVES, apply_move, solved_state, state_of};
 use cube_decode::watch::Watch;
@@ -528,7 +528,7 @@ impl Screen for LiveScreen {
         // Worked out from its sides: the moves are counted from that cube. [Claude Opus 5.6, 2026-12-24]
         if let (found, Some(start)) = worked_out
             && found != self.found
-            && let Some(start) = cube_of(&start)
+            && let Some(start) = Kind::default().cubes(&start, 1).pop()
         {
             self.cube.set(start.clone());
             (self.start, self.found, self.played) = (start, found, 0);

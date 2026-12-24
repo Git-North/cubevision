@@ -4,6 +4,7 @@
 pub mod decode;
 pub mod delayed;
 pub mod help;
+pub mod kind;
 pub mod live;
 pub mod mirror;
 pub mod motion;

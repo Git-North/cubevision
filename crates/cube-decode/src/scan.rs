@@ -5,8 +5,9 @@
 //! a state it is told, so a cube that was mixed before it was shown was wrong from the first frame. Why among possible
 //! cubes only: one sticker misread gives no possible cube, so the others put it right. [Claude Opus 5.6, 2026-12-24]
 
-use cube_core::Cube;
+use std::sync::Arc;
 
+use crate::kind::{CORNERS, EDGES, Kind, Pieces};
 use crate::reading::{FaceReading, State};
 use crate::state::{ROT, source};
 
@@ -14,9 +15,9 @@ use crate::state::{ROT, source};
 pub const UNSEEN: u8 = 6;
 /// Readings of a side that count at most: frames in a row see the same picture and repeat its mistakes
 const MOST: f64 = 8.0;
-/// Readings the word on a side's rotation counts for at most. Why fewer: the reader slips by a quarter turn for many
-/// frames on end, and the stickers must be able to outweigh that
-const MOST_TURN: f64 = 3.0;
+/// Readings the word on a side's rotation counts for at most. Why nearly as many: two cubes can differ in nothing but how a
+/// side lies, above all with stickers of their own, and with 2 to 5 those were never told apart
+const MOST_TURN: f64 = 7.0;
 /// Readings a side needs before it counts as seen
 const ENOUGH: f64 = 3.0;
 /// The colour each is most easily taken for in a warm, dim or glaring light: white and yellow, red and orange, green and blue
@@ -44,15 +45,11 @@ const TOLD: f64 = 1.0;
 /// Ways to turn the six sides that are searched in full at most. Why a limit: with poor readings many are as good, no answer
 /// would be sure, and the frames wait
 const TRIES: usize = 24;
+/// As many for the cube shown while it is being read, which need not be sure
+const SHOWN_TRIES: usize = 4;
 /// How much better than any other cube the answer must be (log-likelihood). Why this much: at 12, two stickers misread the
 /// same way for a whole view gave a wrong cube 5 times in 600 simulated ones (`tests/scan.rs`), at 20 and more never
 pub const SURE: f64 = 24.0;
-
-/// Stickers of each corner, clockwise from the one on the top or the bottom, and of each edge
-const CORNERS: [[usize; 3]; 8] =
-    [[8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11], [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51]];
-const EDGES: [[usize; 2]; 12] =
-    [[5, 10], [7, 19], [3, 37], [1, 46], [32, 16], [28, 25], [30, 43], [34, 52], [23, 12], [21, 41], [50, 39], [48, 14]];
 
 /// What was read of one side, its cells as first read
 #[derive(Clone, Debug, Default)]
@@ -170,14 +167,20 @@ pub struct Found {
 /// of sight too. [Claude Opus 5.6, 2026-12-24]
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
+    /// The pieces the cube is made of
+    kind: Arc<Kind>,
     sides: [Side; 6],
     /// Another picture of a side, read since, and how many times in a row: a turn, or something in the way
     others: [(Side, u32); 6],
 }
 
 impl Scan {
+    pub fn new(kind: Arc<Kind>) -> Self {
+        Scan { kind, ..Scan::default() }
+    }
+
     pub fn clear(&mut self) {
-        *self = Scan::default();
+        *self = Scan::new(self.kind.clone());
     }
 
     /// One frame's readings
@@ -249,7 +252,7 @@ impl Scan {
     /// The scan after one of the 18 moves: every sticker read goes where the turn takes it. A side whose rotation was never
     /// told is forgotten, as nobody knows which of its stickers went along
     pub fn turned(&self, mv: usize) -> Scan {
-        let mut out = Scan::default();
+        let mut out = Scan::new(self.kind.clone());
         // Each side's cells as the cube has them
         let placed: Vec<Option<(Side, [usize; 9])>> = self
             .sides
@@ -276,6 +279,18 @@ impl Scan {
     /// Sides seen well enough
     pub fn seen(&self) -> usize {
         self.sides.iter().filter(|side| side.seen()).count()
+    }
+
+    /// What: what to show of a cube not known yet: the stickers seen, as the likeliest possible cube has them, and those that
+    /// follow from them. `last`: how the cube was when it last was known, for the rest. Why not as read: eleven red stickers
+    /// were shown, on a cube that has nine. [Claude Opus 5.6, 2026-12-24]
+    pub fn completed(&self, last: Option<&State>) -> State {
+        let read = self.colours();
+        let Some((_, guess, _)) = self.search(last, SHOWN_TRIES) else { return read };
+        if last.is_some() {
+            return guess;
+        }
+        deduced(&std::array::from_fn(|i| if read[i] == UNSEEN { UNSEEN } else { guess[i] }), &self.kind)
     }
 
     /// The stickers as read so far, `UNSEEN` for the others: what to show before the cube is known
@@ -308,9 +323,16 @@ impl Scan {
 
     /// The possible cube that explains the sides best; None: too few sides seen, or too many cubes explain them
     pub fn solve(&self) -> Option<Found> {
-        if self.seen() < 5 {
+        if self.seen() < 4 {
             return None;
         }
+        let (score, state, second) = self.search(None, TRIES)?;
+        Some(Found { margin: (score - second).min(2.0 * SURE), agreement: self.fit(&state)?, state })
+    }
+
+    /// The likeliest possible cube, how likely it is, and the next one (log-likelihood). `last`: what a sticker not seen is
+    /// rather than another colour, by a little
+    fn search(&self, last: Option<&State>, most_tries: usize) -> Option<(f64, State, f64)> {
         // Each side's stickers in its four rotations: [side][rotation][sticker][colour]
         let logs: Vec<[[[f64; 6]; 9]; 4]> = self
             .sides
@@ -325,8 +347,12 @@ impl Scan {
                 })
             })
             .collect();
-        let corners: Vec<Vec<Gains<3>>> = CORNERS.iter().map(|slot| gains(slot, &CORNERS, &logs)).collect();
-        let edges: Vec<Vec<Gains<2>>> = EDGES.iter().map(|slot| gains(slot, &EDGES, &logs)).collect();
+        let hint = |sticker: usize, colour: u8| {
+            let seen = self.sides[sticker / 9].seen();
+            last.map_or(0.0, |last| if !seen && last[sticker] == colour { 0.5 } else { 0.0 })
+        };
+        let corners: Vec<Vec<Gains<3>>> = CORNERS.iter().map(|slot| gains(slot, &self.kind.corners, &logs, &hint)).collect();
+        let edges: Vec<Vec<Gains<2>>> = EDGES.iter().map(|slot| gains(slot, &self.kind.edges, &logs, &hint)).collect();
         // The ways to turn the sides, the most promising first: none can do better than its best piece in every place
         let mut ways: Vec<(f64, [usize; 6])> = (0..4096usize)
             .map(|way| std::array::from_fn(|f| way >> (2 * f) & 3))
@@ -352,7 +378,7 @@ impl Scan {
             let edge: Vec<&Gains<2>> = EDGES.iter().zip(&edges).map(|(slot, g)| &g[way_of(slot, turns)]).collect();
             // The same cube again: a side of one colour looks alike in all its rotations, and a cube nearly solved has hundreds
             // of such ways. Any other cube found this way has two places or more without their best piece
-            let likely = state_from(&corner.iter().map(|g| g.top).collect(), &edge.iter().map(|g| g.top).collect());
+            let likely = state_from(&self.kind, &corner.iter().map(|g| g.top).collect(), &edge.iter().map(|g| g.top).collect());
             if best.as_ref().is_some_and(|(_, known)| *known == likely) {
                 let mut gaps: Vec<f64> = corner.iter().map(|g| g.gap).chain(edge.iter().map(|g| g.gap)).collect();
                 gaps.sort_by(f64::total_cmp);
@@ -361,21 +387,24 @@ impl Scan {
             }
             // The best piece in every place is mostly no possible cube: what it must lose at least to become one is often enough
             // to pass this way over
-            let bound = most - short_of_possible(&corner) - short_of_possible(&edge);
+            let bound = most - short_of_possible(&corner, &self.kind.corners) - short_of_possible(&edge, &self.kind.edges);
             if bound <= second.max(best.as_ref().map_or(f64::NEG_INFINITY, |b| b.0 - 2.0 * SURE)) {
                 continue;
             }
             tries += 1;
-            if tries > TRIES {
+            if tries > most_tries {
                 // Not all tried: those left may be as good as their bound, and the margin must allow for that
                 second = second.max(*most);
                 break;
             }
-            let (corner, edge) = (assign(&corner), assign(&edge));
+            let (corner, edge) = (assign(&corner, &self.kind.corners), assign(&edge, &self.kind.edges));
             for (parity, some) in corner.iter().enumerate() {
+                // With two pieces that look alike, one swap more or less shows on nobody's cube
+                let swapped = self.kind.corners.twin.iter().chain(&self.kind.edges.twin).any(Option::is_some);
+                let edges = edge.iter().enumerate().filter(|(other, _)| swapped || *other == parity).flat_map(|(_, some)| some);
                 for (a, places) in some {
-                    for (b, sides) in &edge[parity] {
-                        let (total, state) = (own + a + b, state_from(places, sides));
+                    for (b, sides) in edges.clone() {
+                        let (total, state) = (own + a + b, state_from(&self.kind, places, sides));
                         match &mut best {
                             Some((score, known)) if *known == state => *score = score.max(total),
                             Some((score, known)) if total > *score => {
@@ -389,8 +418,7 @@ impl Scan {
                 }
             }
         }
-        let (score, state) = best?;
-        Some(Found { margin: (score - second).min(2.0 * SURE), agreement: self.fit(&state)?, state })
+        best.map(|(score, state)| (score, state, second))
     }
 }
 
@@ -409,14 +437,26 @@ fn way_of<const K: usize>(slot: &[usize; K], turns: &[usize; 6]) -> usize {
     slot.iter().fold(0, |way, &sticker| way * 4 + turns[sticker / 9])
 }
 
-fn gains<const K: usize>(slot: &[usize; K], pieces: &[[usize; K]], logs: &[[[[f64; 6]; 9]; 4]]) -> Vec<Gains<K>> {
+fn gains<const K: usize>(
+    slot: &[usize; K],
+    pieces: &Pieces<K>,
+    logs: &[[[[f64; 6]; 9]; 4]],
+    hint: &impl Fn(usize, u8) -> f64,
+) -> Vec<Gains<K>> {
     (0..4usize.pow(K as u32))
         .map(|way| {
             let turned = |k: usize| way >> (2 * (K - 1 - k)) & 3;
             let of: Vec<[f64; K]> = pieces
+                .colours
                 .iter()
                 .map(|piece| {
-                    std::array::from_fn(|o| (0..K).map(|k| logs[slot[k] / 9][turned(k)][slot[k] % 9][piece[(k + o) % K] / 9]).sum())
+                    std::array::from_fn(|o| {
+                        let one = |k: usize| {
+                            let colour = piece[(k + o) % K];
+                            logs[slot[k] / 9][turned(k)][slot[k] % 9][colour as usize] + hint(slot[k], colour)
+                        };
+                        (0..K).map(one).sum()
+                    })
                 })
                 .collect();
             let (mut most, mut next, mut top) = (f64::NEG_INFINITY, f64::NEG_INFINITY, (0, 0));
@@ -436,7 +476,11 @@ fn gains<const K: usize>(slot: &[usize; K], pieces: &[[usize; K]], logs: &[[[[f6
 
 /// What: the least that the best piece in every place has to give up to be a possible set of corners, or of edges: a piece
 /// chosen for several places can stay in one, and the orientations must add up to none. [Claude Opus 5.6, 2026-12-24]
-fn short_of_possible<const K: usize>(gains: &[&Gains<K>]) -> f64 {
+fn short_of_possible<const K: usize>(gains: &[&Gains<K>], pieces: &Pieces<K>) -> f64 {
+    // Of pieces that look alike the first is always the best one named: nothing is told by that
+    if pieces.twin.iter().any(Option::is_some) || pieces.any_plain() {
+        return 0.0;
+    }
     let mut lost = 0.0;
     for piece in 0..gains.len() {
         let mut gaps: Vec<f64> = gains.iter().filter(|g| g.top.0 == piece).map(|g| g.gap).collect();
@@ -455,7 +499,7 @@ type Places = Vec<(usize, usize)>;
 
 /// What: the two best ways to give every place its own piece, for an even and an odd number of swaps, the orientations
 /// adding up to none. How: place after place, over the sets of pieces already used. [Claude Opus 5.6, 2026-12-24]
-fn assign<const K: usize>(gains: &[&Gains<K>]) -> [Vec<(f64, Places)>; 2] {
+fn assign<const K: usize>(gains: &[&Gains<K>], pieces: &Pieces<K>) -> [Vec<(f64, Places)>; 2] {
     #[derive(Clone, Copy)]
     struct Step {
         score: f64,
@@ -479,10 +523,12 @@ fn assign<const K: usize>(gains: &[&Gains<K>]) -> [Vec<(f64, Places)>; 2] {
                     if score == f64::NEG_INFINITY {
                         break;
                     }
-                    for piece in (0..n).filter(|piece| used >> piece & 1 == 0) {
+                    for piece in
+                        (0..n).filter(|&piece| used >> piece & 1 == 0 && pieces.twin[piece].is_none_or(|twin| used >> twin & 1 == 1))
+                    {
                         // Pieces used already that come after this one: each is a swap
                         let swaps = (used >> piece).count_ones() as usize;
-                        for (orientation, more) in gain[piece].iter().enumerate() {
+                        for (orientation, more) in gain[piece].iter().enumerate().take(if pieces.plain[piece] { 1 } else { K }) {
                             let there = at(used | 1 << piece, (turned + orientation) % K, (parity + swaps) % 2);
                             let total = score + more;
                             if total <= table[there][1].score {
@@ -503,8 +549,12 @@ fn assign<const K: usize>(gains: &[&Gains<K>]) -> [Vec<(f64, Places)>; 2] {
         }
     }
     std::array::from_fn(|parity| {
-        let ends = table[at((1 << n) - 1, 0, parity)];
+        // A piece of one colour may be twisted any way, so the others need not add up
+        let twists = if pieces.any_plain() { K } else { 1 };
+        let mut ends: Vec<Step> = (0..twists).flat_map(|twist| table[at((1 << n) - 1, twist, parity)]).collect();
+        ends.sort_by(|a, b| b.score.total_cmp(&a.score));
         ends.iter()
+            .take(2)
             .filter(|end| end.score > f64::NEG_INFINITY)
             .map(|end| {
                 let (mut places, mut step) = (vec![(0, 0); n], *end);
@@ -518,30 +568,103 @@ fn assign<const K: usize>(gains: &[&Gains<K>]) -> [Vec<(f64, Places)>; 2] {
     })
 }
 
-fn state_from(corners: &Places, edges: &Places) -> State {
-    let mut state: State = std::array::from_fn(|i| (i / 9) as u8);
+fn state_from(kind: &Kind, corners: &Places, edges: &Places) -> State {
+    let mut state: State = kind.look;
     for (slot, &(piece, o)) in CORNERS.iter().zip(corners) {
-        (0..3).for_each(|k| state[slot[k]] = (CORNERS[piece][(k + o) % 3] / 9) as u8);
+        (0..3).for_each(|k| state[slot[k]] = kind.corners.colours[piece][(k + o) % 3]);
     }
     for (slot, &(piece, o)) in EDGES.iter().zip(edges) {
-        (0..2).for_each(|k| state[slot[k]] = (EDGES[piece][(k + o) % 2] / 9) as u8);
+        (0..2).for_each(|k| state[slot[k]] = kind.edges.colours[piece][(k + o) % 2]);
     }
     state
 }
 
-/// What: the cube with these colours, as cube-core keeps it (which sticker sits where); None when a piece is not a cube's.
-/// Why: a drawn cube is turned by its stickers, a state only has colours. [Claude Opus 5.6, 2026-12-24]
-pub fn cube_of(state: &State) -> Option<Cube> {
-    let mut stickers: [u8; 54] = std::array::from_fn(|i| i as u8);
-    fn place<const K: usize>(state: &State, pieces: &[[usize; K]], stickers: &mut [u8; 54]) -> Option<()> {
-        for slot in pieces {
-            let piece = |o: usize| pieces.iter().find(|p| (0..K).all(|k| p[(k + o) % K] / 9 == state[slot[k]] as usize)).map(|p| (p, o));
-            let (piece, o) = (0..K).find_map(piece)?;
-            (0..K).for_each(|k| stickers[slot[k]] = piece[(k + o) % K] as u8);
+/// What: `colours` with every sticker filled in that can only have one colour, by the pieces a cube has: each once, their
+/// twists, flips and swaps adding up. Unchanged when no possible cube has them (a sticker was misread). Why: from four or five
+/// sides the rest of a cube often follows, and it stayed grey until the camera had seen it. How: all ways to fill the places
+/// are walked from both ends, over the sets of pieces used, so nothing is guessed. [Claude Opus 5.6, 2026-12-24]
+pub fn deduced(colours: &State, kind: &Kind) -> State {
+    let (corners, edges) = (possible(&CORNERS, &kind.corners, colours), possible(&EDGES, &kind.edges, colours));
+    // Corners and edges are swapped an even number of times together
+    let both: [bool; 2] = std::array::from_fn(|parity| corners.any[parity] && edges.any[parity]);
+    let mut out = *colours;
+    let mut fill = |sticker: usize, may: [u8; 2]| {
+        let may = (0..2).filter(|&parity| both[parity]).fold(0, |all, parity| all | may[parity]);
+        if out[sticker] == UNSEEN && may.count_ones() == 1 {
+            out[sticker] = may.trailing_zeros() as u8;
         }
-        Some(())
+    };
+    CORNERS.iter().flatten().zip(corners.stickers.iter().flatten()).for_each(|(&sticker, &may)| fill(sticker, may));
+    EDGES.iter().flatten().zip(edges.stickers.iter().flatten()).for_each(|(&sticker, &may)| fill(sticker, may));
+    if both != [false; 2] {
+        // The middles never move
+        (0..6).for_each(|f| out[f * 9 + 4] = kind.look[f * 9 + 4]);
     }
-    place(state, &CORNERS, &mut stickers)?;
-    place(state, &EDGES, &mut stickers)?;
-    Some(Cube::from_stickers(stickers))
+    out
+}
+
+/// The colours each sticker can have, a bit each, for an even and an odd number of swaps
+struct Possible<const K: usize> {
+    stickers: Vec<[[u8; 2]; K]>,
+    any: [bool; 2],
+}
+
+fn possible<const K: usize>(places: &[[usize; K]], pieces: &Pieces<K>, colours: &State) -> Possible<K> {
+    let n = places.len();
+    // The pieces and orientations that agree with what was seen of each place
+    let fits: Vec<Vec<(usize, usize)>> = places
+        .iter()
+        .map(|slot| {
+            let agrees = |&(piece, o): &(usize, usize)| {
+                (0..K).all(|k| colours[slot[k]] == UNSEEN || colours[slot[k]] == pieces.colours[piece][(k + o) % K])
+            };
+            (0..n).flat_map(|piece| (0..K).map(move |o| (piece, o))).filter(agrees).collect()
+        })
+        .collect();
+    // A set of pieces used, the twist so far and the parity so far, as a bit in `sets[used]`
+    let bit = |twist: usize, parity: usize| 1u8 << (twist * 2 + parity);
+    let steps = |used: usize, slot: usize| {
+        fits[slot].iter().filter(move |(piece, _)| used >> piece & 1 == 0).map(move |&(piece, o)| {
+            // Pieces used already that come after this one: each is a swap
+            (piece, o, used | 1 << piece, (used >> piece).count_ones() as usize % 2)
+        })
+    };
+    let moved = |bits: u8, o: usize, swap: usize| {
+        let all = (0..K).flat_map(|twist| (0..2).map(move |parity| (twist, parity)));
+        all.filter(|&(twist, parity)| bits & bit(twist, parity) != 0)
+            .fold(0, |out, (twist, parity)| out | bit((twist + o) % K, (parity + swap) % 2))
+    };
+    let full = (1usize << n) - 1;
+    let mut from_start = vec![0u8; full + 1];
+    from_start[0] = bit(0, 0);
+    for used in 0..full {
+        if from_start[used] != 0 {
+            for (_, o, next, swap) in steps(used, used.count_ones() as usize) {
+                from_start[next] |= moved(from_start[used], o, swap);
+            }
+        }
+    }
+    // What must still be added to end with no twist, and with this parity
+    let ends: [Vec<u8>; 2] = std::array::from_fn(|end| {
+        let mut to_end = vec![0u8; full + 1];
+        to_end[full] = bit(0, end);
+        for used in (0..full).rev() {
+            to_end[used] =
+                steps(used, used.count_ones() as usize).fold(0, |bits, (_, o, next, swap)| bits | moved(to_end[next], (K - o) % K, swap));
+        }
+        to_end
+    });
+    let mut out = Possible { stickers: vec![[[0; 2]; K]; n], any: std::array::from_fn(|end| from_start[full] & bit(0, end) != 0) };
+    for used in (0..full).filter(|&used| from_start[used] != 0) {
+        let slot = used.count_ones() as usize;
+        for (piece, o, next, swap) in steps(used, slot) {
+            let here = moved(from_start[used], o, swap);
+            for (end, to_end) in ends.iter().enumerate() {
+                if here & to_end[next] != 0 {
+                    (0..K).for_each(|k| out.stickers[slot][k][end] |= 1 << pieces.colours[piece][(k + o) % K]);
+                }
+            }
+        }
+    }
+    out
 }

@@ -1,6 +1,7 @@
 //! Mixed cubes worked out from simulated readings. [Claude Opus 5.6, 2026-12-24]
 use cube_core::Cube;
-use cube_decode::scan::{SURE, Scan, UNSEEN, cube_of};
+use cube_decode::kind::Kind;
+use cube_decode::scan::{SURE, Scan, UNSEEN, deduced};
 use cube_decode::state::{MOVES, ROT, apply_move, solved_state, state_of};
 use cube_decode::{FaceReading, State};
 
@@ -184,15 +185,127 @@ fn a_turn_on_the_way_starts_the_scan_again() {
 /// Breaks if the cube drawn from a state is not that state, before and after a turn.
 #[test]
 fn a_state_becomes_a_cube_that_can_be_turned() {
-    let mut dice = Dice(3);
+    let (mut dice, kind) = (Dice(3), Kind::default());
     for _ in 0..20 {
         let state = mixed(&mut dice);
-        let cube = cube_of(&state).unwrap();
+        let cube = kind.cubes(&state, 1).remove(0);
         assert_eq!(state_of(&cube), state);
         assert_eq!(state_of(&cube.apply("R U'")), apply_move(&apply_move(&state, 3), 2));
     }
-    assert_eq!(cube_of(&solved_state()), Some(Cube::solved()));
+    assert_eq!(kind.cubes(&solved_state(), 9), [Cube::solved()]);
     let mut broken = solved_state();
     broken[8] = 3;
-    assert_eq!(cube_of(&broken), None);
+    assert_eq!(kind.cubes(&broken, 1), []);
+    assert_eq!(kind.problem(&broken).unwrap(), "There are 8 white stickers, and your cube has 9.");
+}
+
+/// Breaks if a sticker is filled in wrongly, is not though it follows, or a misread cube is filled in at all.
+#[test]
+fn what_follows_from_the_sides_seen_is_filled_in() {
+    let mut dice = Dice(21);
+    let began = std::time::Instant::now();
+    // Sides seen, how many cubes were whole then, and the stickers known on average
+    for (sides, whole_at_least) in [(&[0usize, 1, 2][..], 0), (&[0, 1, 2, 5], 0), (&[1, 2, 4, 5], 0), (&[0, 1, 2, 4, 5], 0)] {
+        let (mut whole, mut known) = (0, 0);
+        for _ in 0..100 {
+            let state = mixed(&mut dice);
+            let seen: State = std::array::from_fn(|i| if sides.contains(&(i / 9)) { state[i] } else { UNSEEN });
+            let filled = deduced(&seen, &Kind::default());
+            assert!((0..54).all(|i| filled[i] == UNSEEN || filled[i] == state[i]), "a sticker filled in wrongly");
+            whole += usize::from(filled == state);
+            known += filled.iter().filter(|&&c| c != UNSEEN).count();
+        }
+        println!("sides {sides:?}: {whole} of 100 cubes whole, {:.1} stickers known of {} seen", known as f64 / 100.0, sides.len() * 9);
+        assert!(whole >= whole_at_least, "{whole}");
+    }
+    println!("{:.2} ms each", began.elapsed().as_secs_f64() * 1000.0 / 400.0);
+    // One sticker hidden by a finger follows from the others
+    let state = mixed(&mut dice);
+    for hidden in 0..54 {
+        let mut seen = state;
+        seen[hidden] = UNSEEN;
+        assert_eq!(deduced(&seen, &Kind::default()), state, "sticker {hidden}");
+    }
+    let mut broken = solved_state();
+    (broken[8], broken[40]) = (3, UNSEEN);
+    assert_eq!(deduced(&broken, &Kind::default()), broken);
+}
+
+fn count(state: &State, colour: u8) -> usize {
+    state.iter().filter(|&&c| c == colour).count()
+}
+
+/// Breaks if a cube is shown that cannot exist while it is being read: eleven red stickers were seen on a cube with nine.
+#[test]
+fn no_colour_is_shown_more_often_than_the_cube_has_it() {
+    let poor = Noise { flicker: 0.15, wrong: 0.1, hidden: 0.2, slip: 0.2, light: 0.5 };
+    let (mut dice, mut raw) = (Dice(77), 0);
+    for _ in 0..60 {
+        let state = mixed(&mut dice);
+        let last = apply_move(&state, dice.below(18));
+        let mut scan = Scan::default();
+        for view in 0..VIEWS.len() {
+            show(&mut scan, &state, &VIEWS[view..][..1], poor, &mut dice);
+            raw += usize::from((0..6).any(|colour| count(&scan.colours(), colour) > 9));
+            for shown in [scan.completed(None), scan.completed(Some(&last))] {
+                assert!((0..6).all(|colour| count(&shown, colour) <= 9), "{shown:?}");
+            }
+            assert!(!scan.completed(Some(&last)).contains(&UNSEEN));
+        }
+    }
+    assert!(raw > 5, "as read, no colour was ever there too often: the test shows nothing");
+}
+
+/// A cube that looks like the usual one, but for these stickers when it is solved
+fn special(changes: &[(usize, u8)]) -> Kind {
+    let mut look = solved_state();
+    changes.iter().for_each(|&(sticker, colour)| look[sticker] = colour);
+    Kind::painted(&look)
+}
+
+/// Breaks if a cube with stickers of its own is taken for the usual one, is not worked out, or is counted wrongly.
+#[test]
+fn a_cube_with_eleven_reds_is_worked_out() {
+    // A white corner sticker and a blue edge sticker are red; then two edges that look alike; then blue opposite white
+    let kinds = [
+        special(&[(8, 1), (46, 1)]),
+        special(&[(7, 4), (30, 2), (43, 4)]),
+        Kind::painted(&std::array::from_fn(|i| [0, 1, 2, 5, 4, 3][i / 9])),
+    ];
+    assert_eq!(kinds[0].counts(), [8, 11, 9, 9, 9, 8]);
+    assert!(kinds.iter().all(|kind| !kind.is_usual() && kind.told_by_middles));
+    let hand = Noise { flicker: 0.05, wrong: 0.0, hidden: 0.1, slip: 0.0, light: 0.0 };
+    let mut dice = Dice(8);
+    for (n, kind) in kinds.iter().enumerate() {
+        for _ in 0..20 {
+            let state = (0..25).fold(kind.look, |state, _| apply_move(&state, dice.below(18)));
+            let mut scan = Scan::new(std::sync::Arc::new(kind.clone()));
+            for _ in 0..2 {
+                show(&mut scan, &state, &VIEWS, hand, &mut dice);
+            }
+            let found = scan.solve();
+            assert!(found.as_ref().is_some_and(|found| found.state == state && found.margin >= SURE), "kind {n}: {found:?}");
+            let cubes = kind.cubes(&state, 8);
+            assert!(!cubes.is_empty() && cubes.iter().all(|cube| cube.stickers().map(|s| kind.look[s as usize]) == state));
+        }
+    }
+    assert_eq!((kinds[2].own(5), kinds[2].names), (3, [0, 1, 2, 5, 4, 3]));
+}
+
+/// Breaks if a cube no turns can solve is said to be fine, or the reason given is another.
+#[test]
+fn what_is_wrong_with_a_cube_is_told() {
+    let kind = Kind::default();
+    let wrong = |changes: &[(usize, u8)]| {
+        let mut state = solved_state();
+        changes.iter().for_each(|&(sticker, colour)| state[sticker] = colour);
+        kind.problem(&state).unwrap_or_default()
+    };
+    assert_eq!(wrong(&[]), "");
+    assert!(wrong(&[(8, 1), (9, 2), (20, 0)]).starts_with("A corner is twisted"));
+    assert!(wrong(&[(5, 1), (10, 0)]).starts_with("An edge is flipped"));
+    // Two edges changed places
+    assert!(wrong(&[(10, 2), (19, 1)]).starts_with("Two pieces have changed places"));
+    assert!(wrong(&[(10, 2), (25, 1)]).contains("no edge like this one"));
+    assert_eq!(wrong(&[(0, 1), (2, 1)]), "There are 7 white stickers, and your cube has 9.");
 }

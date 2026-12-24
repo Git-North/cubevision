@@ -5,9 +5,12 @@
 //! turn missed puts it wrong for good. The sides tell the cube without a start, but all of them must be shown.
 //! [Claude Opus 5.6, 2026-12-24]
 
+use std::sync::Arc;
+
 use crate::delayed::{DelayedTracker, LAG};
+use crate::kind::Kind;
 use crate::reading::{FaceReading, State};
-use crate::scan::{SURE, Scan, UNSEEN};
+use crate::scan::{SURE, Scan};
 
 /// Share of the stickers seen that must be as the cube followed has them for it to be believed, and under which it is not
 const BELIEVED: f64 = 0.95;
@@ -32,6 +35,7 @@ type Moment = (f64, u32);
 pub struct Watch {
     tracker: DelayedTracker,
     scan: Scan,
+    kind: Arc<Kind>,
     /// What the turns written are counted from: the cube as told, or as worked out
     start: State,
     /// The turns written before the tracker's own: those kept when one was taken back
@@ -51,11 +55,17 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// A cube that should start as `start`
+    /// A cube that should start as `start`, of the usual pieces
     pub fn new(start: State) -> Self {
+        Watch::of(Arc::default(), start)
+    }
+
+    /// The same for a cube made of other pieces
+    pub fn of(kind: Arc<Kind>, start: State) -> Self {
         Watch {
             tracker: DelayedTracker::new(start),
-            scan: Scan::default(),
+            scan: Scan::new(kind.clone()),
+            kind,
             start,
             kept: Vec::new(),
             known: false,
@@ -70,7 +80,7 @@ impl Watch {
 
     /// The cube should be `start` now: everything seen before is forgotten
     pub fn reset(&mut self, start: State) {
-        *self = Watch::new(start);
+        *self = Watch::of(self.kind.clone(), start);
     }
 
     /// Whether the cube followed is the one in front of the camera, as far as can be told
@@ -102,12 +112,11 @@ impl Watch {
         self.scan.seen()
     }
 
-    /// What to show while the cube is not known: the stickers seen, and the others as they were when it last was. Why not grey
-    /// then: a cube does not vanish because it is doubted. [Claude Opus 5.6, 2026-12-24]
+    /// What to show while the cube is not known: a cube that can exist, as far as it was seen or follows from that, and the
+    /// rest as it was when it last was known. Why not grey then: a cube does not vanish because it is doubted.
+    /// [Claude Opus 5.6, 2026-12-24]
     pub fn colours(&self) -> State {
-        let seen = self.scan.colours();
-        let Some(last) = &self.last else { return seen };
-        std::array::from_fn(|i| if seen[i] == UNSEEN { last[i] } else { seen[i] })
+        self.scan.completed(self.last.as_ref())
     }
 
     /// The turns written are these, and the cube is `state` after them: one was taken back
