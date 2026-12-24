@@ -8,6 +8,7 @@ use cube_core::Cube;
 pub use cube_core::{CORNERS, EDGES};
 
 use crate::reading::{FaceReading, State};
+use crate::scan::{UNSEEN, can_exist};
 
 /// The pieces of one sort: the colours of each, in the order of its place's stickers
 #[derive(Clone, Debug, PartialEq)]
@@ -149,21 +150,26 @@ impl Kind {
         (out, all_corners && all_edges)
     }
 
-    /// Why no turns lead to this state, in words; None when some do
+    /// What: why no turns lead to this state, in words; None when some do. A state may have stickers not known yet (`UNSEEN`):
+    /// then it is told only what cannot be right whatever they are. [Claude Opus 5.6, 2026-12-24]
     pub fn problem(&self, state: &State) -> Option<String> {
-        if !self.cubes(state, 1).is_empty() {
+        let whole = !state.contains(&UNSEEN);
+        if if whole { !self.cubes(state, 1).is_empty() } else { can_exist(state, self) } {
             return None;
         }
         let word = |colour: u8| ["white", "red", "green", "yellow", "orange", "blue"][self.names[colour as usize % 6] as usize % 6];
         for colour in 0..6u8 {
             let (has, needs) = (state.iter().filter(|&&c| c == colour).count(), self.counts()[colour as usize]);
-            if has != needs {
-                return Some(format!("There are {has} {} stickers, and your cube has {needs}.", word(colour)));
+            if has > needs || (whole && has != needs) {
+                let stickers = if has == 1 { "is 1".to_owned() } else { format!("are {has}") };
+                let word = word(colour);
+                return Some(format!("There {stickers} {word} sticker{}, and your cube has {needs}.", if has == 1 { "" } else { "s" }));
             }
         }
         fn missing<const K: usize>(pieces: &Pieces<K>, places: &[[usize; K]], state: &State) -> Option<[u8; K]> {
             let mut left: Vec<usize> = (0..pieces.len()).collect();
-            places.iter().map(|place| place.map(|sticker| state[sticker])).find(|shown| {
+            let known = places.iter().map(|place| place.map(|sticker| state[sticker])).filter(|shown| !shown.contains(&UNSEEN));
+            known.into_iter().find(|shown| {
                 let found = left.iter().position(|&piece| (0..K).any(|o| pieces.fits(piece, o, shown)));
                 found.map(|at| left.swap_remove(at)).is_none()
             })
@@ -174,6 +180,9 @@ impl Kind {
         }
         if let Some(edge) = missing(&self.edges, &EDGES, state) {
             return Some(format!("Your cube has no edge like this one, or not another: {}. Check those stickers.", said(&edge)));
+        }
+        if !whole {
+            return Some("These stickers can't all be on your cube at once. Check the ones you painted last.".to_owned());
         }
         let twisted = arrangements(&self.corners, &CORNERS, state).0.is_empty();
         let flipped = arrangements(&self.edges, &EDGES, state).0.is_empty();

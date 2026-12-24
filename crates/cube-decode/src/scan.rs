@@ -603,6 +603,15 @@ pub fn deduced(colours: &State, kind: &Kind) -> State {
     out
 }
 
+/// Whether some cube of this kind that turns lead to has these colours, `UNSEEN` standing for any. [Claude Opus 5.6, 2026-12-24]
+pub fn can_exist(colours: &State, kind: &Kind) -> bool {
+    if (0..6).any(|f| colours[f * 9 + 4] != UNSEEN && colours[f * 9 + 4] != kind.look[f * 9 + 4]) {
+        return false;
+    }
+    let (corners, edges) = (possible(&CORNERS, &kind.corners, colours), possible(&EDGES, &kind.edges, colours));
+    (0..2).any(|parity| corners.any[parity] && edges.any[parity])
+}
+
 /// The colours each sticker can have, a bit each, for an even and an odd number of swaps
 struct Possible<const K: usize> {
     stickers: Vec<[[u8; 2]; K]>,

@@ -494,7 +494,9 @@ impl Guide {
             Does::Algorithm(set, case, _) | Does::Towards(set, case, _) => {
                 let set = &sets()[set];
                 let name = set.cases[case].name.clone();
-                let name = if name.starts_with(&set.name) { name } else { format!("{}: {name}", set.name) };
+                // Some sets have a colon of their own
+                let between = if set.name.contains(':') { "," } else { ":" };
+                let name = if name.starts_with(&set.name) { name } else { format!("{}{between} {name}", set.name) };
                 let does = match (&step.does, set.open, set.goal) {
                     (Does::Towards(..), Some(_), _) => "Takes a piece out of the slot it is stuck in.".to_owned(),
                     (Does::Towards(..), None, _) => "Changes the top into a case you have an algorithm for.".to_owned(),

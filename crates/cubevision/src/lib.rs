@@ -2,6 +2,7 @@
 //! workers do (`worker.ts`, `liveWorker.ts`), and the result written out.
 
 pub mod app;
+pub mod build_window;
 pub mod check;
 pub mod choices;
 pub mod coach;
@@ -19,6 +20,7 @@ pub mod learn_window;
 pub mod live;
 pub mod map_window;
 pub mod needs;
+pub mod painting;
 pub mod platform;
 pub mod progress;
 pub mod read;

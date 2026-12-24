@@ -115,7 +115,11 @@ impl Guide {
         let mut on = allowed.sets.contains(&set.id);
         let used = set.cases.iter().filter(|case| !allowed.without.contains(&Allowed::key(set, case))).count();
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut on, &set.name).on_hover_text(&set.about).changed() {
+            // A ring round the box and a larger tick: on and off looked alike
+            (ui.spacing_mut().icon_width, ui.spacing_mut().icon_width_inner, ui.spacing_mut().icon_spacing) = (22.0, 14.0, 10.0);
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.5_f32, if on { theme::GOOD } else { theme::FAINT });
+            let name = egui::RichText::new(&set.name).color(if on { theme::TEXT } else { theme::MUTED });
+            if ui.checkbox(&mut on, name).on_hover_text(&set.about).changed() {
                 if on {
                     allowed.sets.insert(set.id.clone())
                 } else {

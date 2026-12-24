@@ -1,4 +1,5 @@
 //! The cube in front of a camera: solved, mixed, and mixed further. [Claude Opus 5.6, 2026-12-24]
+use cube_decode::kind::Kind;
 use cube_decode::state::{ROT, apply_move, solved_state};
 use cube_decode::watch::Watch;
 use cube_decode::{FaceReading, State};
@@ -172,4 +173,45 @@ fn a_turn_after_the_whole_cube_was_seen_keeps_the_turns_written() {
 #[test]
 fn a_slow_computer_keeps_the_turns_written_too() {
     none_wiped(6.0, &[(&[0, 2], false), (&[0, 1, 2], false), (&[1, 2], true)]);
+}
+
+/// What: twelve cubes of a kind, mixed and shown all round, told by a reader that may not say how a side lies. How many were
+/// worked out at once, how many after one turn and another look all round, and how many were ever believed to be another cube.
+/// [Claude Opus 5.6, 2026-12-24]
+fn followed(kind: &std::sync::Arc<Kind>, tells_rotation: bool) -> (usize, usize, usize) {
+    let (mut at_once, mut later, mut wrong) = (0, 0, 0);
+    for seed in 0..12usize {
+        let mut state = (0..25).fold(kind.look, |state, i| apply_move(&state, (seed * 31 + i * 7 + i * i * (seed + 3)) % 18));
+        let (mut watch, mut frame) = (Watch::of(kind.clone(), kind.look), 0);
+        for turn in 0..4 {
+            for sides in [[0, 1, 2], [0, 2, 4], [3, 4, 5], [3, 5, 1], [0, 1, 2]] {
+                for _ in 0..15 {
+                    let mut faces = faces(&state, &sides, frame, true);
+                    faces.iter_mut().filter(|_| !tells_rotation).for_each(|face| face.rotation = None);
+                    watch.update(&faces, frame as f64 / 30.0);
+                    frame += 1;
+                }
+            }
+            wrong += usize::from(watch.known() && *watch.state() != state);
+            if watch.known() {
+                *if turn == 0 { &mut at_once } else { &mut later } += 1;
+                break;
+            }
+            state = apply_move(&state, [3, 0, 8][turn % 3]);
+        }
+    }
+    (at_once, later, wrong)
+}
+
+/// Breaks if a cube with eleven red stickers, or one with blue opposite white, is not worked out or is taken for another. Of
+/// the second kind the reader cannot say how a side lies, as it learnt that from usual cubes; two cubes in twelve then show the
+/// same six sides as another one, until a layer is turned. [Claude Opus 5.6, 2026-12-24]
+#[test]
+fn cubes_with_other_stickers_are_followed() {
+    let mut reds = solved_state();
+    (reds[8], reds[46]) = (1, 1);
+    let reds = std::sync::Arc::new(Kind::painted(&reds));
+    let blue_down = std::sync::Arc::new(Kind::painted(&std::array::from_fn(|i| [0, 1, 2, 5, 4, 3][i / 9])));
+    assert_eq!(followed(&reds, true), (12, 0, 0));
+    assert_eq!(followed(&blue_down, false), (10, 2, 0));
 }

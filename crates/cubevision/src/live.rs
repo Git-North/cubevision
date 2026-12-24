@@ -697,6 +697,11 @@ impl Screen for LiveScreen {
                     // words would only flash. [Claude Opus 5.6, 2026-12-24]
                     theme::banner(ui, theme::LIVE, &format!("Reading your cube: {sides} of 6 sides seen"), |ui| {
                         ui.add(egui::Label::new("Turn the whole cube slowly so the camera sees every side.").wrap());
+                        // Then two cubes can show the same six sides (see `Kind::reading`). [Claude Opus 5.6, 2026-12-24]
+                        if sides == 6 && !self.kind.usual_middles() {
+                            let words = "Still reading after a full turn? Turn one layer and show every side again.";
+                            ui.add(egui::Label::new(words).wrap());
+                        }
                     });
                 }
                 ui.add_space(2.0);

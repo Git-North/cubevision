@@ -11,11 +11,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use cube_capture::CameraRequest;
 use cube_core::Cube;
+use cube_decode::kind::Kind;
 use cube_decode::state::MOVES;
 use cube_infer::device::Device;
 use cube_view::CubeView;
 use eframe::egui;
 
+use crate::build_window::{BUILD, BuildScreen};
 use crate::choices::Choices;
 use crate::cubes::Look;
 use crate::label_window::{self, LabelOptions};
@@ -33,6 +35,8 @@ pub enum First {
     Live(LiveOptions),
     /// The live screen as it is with a cube mixed so in front of the camera, to look at it without one. [Claude Opus 5.6, 2026-12-24]
     TryLive(Cube),
+    /// The cube builder with a cube mixed so
+    TryBuild(String),
     Label(LabelOptions),
     Replay(Box<Shown>),
     /// A video read in the window, then its replay
@@ -129,6 +133,8 @@ struct Home {
     download_failed: Option<String>,
     /// What could not be started, said on top
     problem: Option<String>,
+    /// The cube the live mode expects, where it is no usual one. [Claude Opus 5.6, 2026-12-24]
+    painted: Option<Kind>,
 }
 
 /// The kinds of file the video dialog lists. Why more than the common few: GStreamer opens these too, and the dialog
@@ -162,6 +168,11 @@ fn typed_video(typed: &str) -> Option<PathBuf> {
     }
     let typed = typed.trim();
     (!typed.is_empty()).then(|| PathBuf::from(typed))
+}
+
+/// The cube painted in the builder; None: the usual one. [Claude Opus 5.6, 2026-12-24]
+fn painted() -> Option<Kind> {
+    Some(Choices::load(&Choices::file()?).kind()).filter(|kind| !kind.is_usual())
 }
 
 fn now() -> u64 {
@@ -205,6 +216,7 @@ impl Home {
             downloading: Job::Idle,
             download_failed: None,
             problem: None,
+            painted: painted(),
         }
     }
 
@@ -245,6 +257,27 @@ impl Home {
         self.cameras = if self.gstreamer.is_none() { (self.list_cameras)() } else { Vec::new() };
         self.runtime = needs::runtime_problem(self.engine, &self.beside);
         self.have_models = fetch::present(&self.models);
+        self.painted = painted();
+    }
+
+    /// What: which cube the live mode expects, when that is not the usual one, and the way back to that one. Why here: a cube
+    /// painted long ago would make the live mode misread every other one, and nothing would say why. [Claude Opus 5.6, 2026-12-24]
+    fn painted_cube(&mut self, ui: &mut egui::Ui) {
+        let Some(kind) = &self.painted else { return };
+        let words = if kind.told_by_middles {
+            "Live mode expects the cube you painted in the cube builder."
+        } else {
+            "The camera can't follow the cube you painted, because two of its middles look the same. Live mode expects a usual cube."
+        };
+        ui.add(egui::Label::new(theme::muted(words)).wrap());
+        if kind.told_by_middles && ui.button("Use the usual cube").clicked() {
+            if let Some(file) = Choices::file()
+                && let Err(e) = (Choices { look: None, ..Choices::load(&file) }).save(&file)
+            {
+                self.problem = Some(format!("Your choice couldn't be saved: {e:#}"));
+            }
+            self.painted = painted();
+        }
     }
 
     /// The models' runtime set for the engine chosen. False: this process already loaded another one, which it
@@ -390,6 +423,7 @@ impl Home {
                     }
                 });
             }
+            self.painted_cube(ui);
             if theme::primary(ui, ready && camera, "Start live", theme::LIVE).clicked() && self.use_engine(ctx) {
                 self.problem = None;
                 self.save();
@@ -454,6 +488,16 @@ impl Home {
                     self.look.clone(),
                     ctx,
                 )));
+            }
+        });
+
+        theme::card(ui, Some(BUILD), |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title("Solve your cube"));
+            let words = "Paint your cube and get its solution move by move, without a camera. Cubes with unusual stickers work too.";
+            ui.add(egui::Label::new(theme::muted(words)).wrap());
+            if theme::primary(ui, true, "Open the cube builder", BUILD).clicked() {
+                next = Some(Box::new(BuildScreen::new(self.file.as_ref().and_then(|_| Choices::file()))));
             }
         });
 
@@ -840,6 +884,7 @@ pub fn run(start: Start) -> Result<()> {
             None => None,
             Some(First::Live(options)) => Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), ..options }, ctx))),
             Some(First::TryLive(mixed)) => Some(Box::new(LiveScreen::staged(home.look.clone(), Some(&mixed), Choices::file()))),
+            Some(First::TryBuild(mixed)) => Some(Box::new(BuildScreen::mixed(&mixed, Choices::file()))),
             Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, home.look.clone(), ctx))),
             Some(First::Read(request, device)) => {
                 Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), home.look.clone(), ctx)))
@@ -973,6 +1018,21 @@ mod tests {
         for said in ["GStreamer is missing", "The models need ONNX Runtime", "Download the models", "restarts cubevision"] {
             assert!(!whole.contains(said), "{said} is said for nothing:\n{whole}");
         }
+    }
+
+    /// Breaks if nothing says that the live mode expects another cube than the usual one, or that it cannot follow the one
+    /// painted. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn the_cube_expected_is_told() {
+        let nowhere = std::env::temp_dir().join("cubevision-no-models");
+        let with =
+            |look: [u8; 6]| words(&nowhere, |home| home.painted = Some(Kind::painted(&std::array::from_fn(|sticker| look[sticker / 9]))));
+        let followed = with([0, 1, 2, 5, 4, 3]);
+        assert!(followed.contains("expects the cube you painted") && followed.contains("Use the usual cube"), "{followed}");
+        let twins = with([0, 1, 2, 0, 4, 5]);
+        assert!(twins.contains("two of its middles look the same") && !twins.contains("Use the usual cube"), "{twins}");
+        let usual = words(&nowhere, |home| home.painted = None);
+        assert!(usual.contains("Open the cube builder") && !usual.contains("cube you painted"), "{usual}");
     }
 
     /// Breaks if the cube does not follow the scramble typed, half a scramble or a wrong one is shown as if it were whole,

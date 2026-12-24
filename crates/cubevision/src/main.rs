@@ -43,6 +43,9 @@ struct Cli {
     /// Opens the live screen as it is with a cube mixed so in front of the camera (to look at it without one)
     #[arg(long, value_name = "SCRAMBLE", hide = true)]
     try_live: Option<String>,
+    /// Opens the cube builder with a cube mixed so
+    #[arg(long, value_name = "SCRAMBLE", hide = true, conflicts_with = "try_live")]
+    try_build: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -478,6 +481,7 @@ fn run() -> Result<bool> {
             });
             let replay = first.is_some() && !cli.try_reading;
             let first = first.or(cli.try_live.map(|scramble| First::TryLive(cube_core::Cube::solved().apply(&scramble))));
+            let first = first.or(cli.try_build.map(First::TryBuild));
             // The picture of whatever the window shows, or the replay's own
             let (shell, screen) = if !replay { (snapshot, Snapshot::default()) } else { (Snapshot::default(), snapshot) };
             app::run(Start { models: models_dir(&cli.models)?, first, snapshot: shell, screen })?;

@@ -310,6 +310,48 @@ fn what_is_wrong_with_a_cube_is_told() {
     assert_eq!(wrong(&[(0, 1), (2, 1)]), "There are 7 white stickers, and your cube has 9.");
 }
 
+/// Breaks if a cube half painted is called wrong though it can still be made right, or one that cannot is let through: its
+/// cuber would paint the rest for nothing. [Claude Opus 5.6, 2026-12-24]
+#[test]
+fn what_is_wrong_is_told_before_every_sticker_is_known() {
+    let kind = Kind::default();
+    let some = |known: &[(usize, u8)]| {
+        let mut state = [UNSEEN; 54];
+        (0..6).for_each(|f| state[f * 9 + 4] = f as u8);
+        known.iter().for_each(|&(sticker, colour)| state[sticker] = colour);
+        kind.problem(&state)
+    };
+    assert_eq!(some(&[]), None);
+    assert_eq!(some(&[(8, 1), (9, 2), (20, 0), (5, 3)]), None, "a corner and an edge that are there");
+    assert!(some(&[(8, 0), (9, 3)]).unwrap().contains("can't all be"), "no piece is white and yellow");
+    assert!(some(&[(8, 1), (9, 0), (20, 2)]).unwrap().contains("no corner like this one"), "a corner as in a mirror");
+    let nine: Vec<(usize, u8)> = [0, 1, 2, 3, 5, 6, 7, 8, 11].map(|sticker| (sticker, 1)).to_vec();
+    assert_eq!(some(&nine).unwrap(), "There are 10 red stickers, and your cube has 9.");
+    // All but one corner's stickers, and that one can only be twisted
+    let mut state = solved_state();
+    (state[8], state[9], state[20]) = (1, 2, 0);
+    (state[6], state[18], state[38]) = (UNSEEN, UNSEEN, UNSEEN);
+    assert_eq!(kind.problem(&state), None);
+    let filled = deduced(&state, &kind);
+    assert_eq!([filled[6], filled[18], filled[38]], [4, 0, 2], "it follows how the other one is twisted");
+}
+
+/// Breaks if a side read by the camera is not put into the numbers of a cube with other middles: every sticker would be
+/// another colour than it is. [Claude Opus 5.6, 2026-12-24]
+#[test]
+fn a_reading_is_told_in_the_cubes_own_numbers() {
+    let look: State = std::array::from_fn(|i| [0, 1, 2, 5, 4, 3][i / 9]);
+    let kind = Kind::painted(&look);
+    // The blue side, a yellow sticker first
+    let told = |c: u8| Some(std::array::from_fn(|i| if i as u8 == c { 1.0 } else { 0.0 }));
+    let face = FaceReading { center: 5, stickers: std::array::from_fn(|i| told(if i == 0 { 3 } else { 5 })), rotation: Some([1.0; 4]) };
+    let own = kind.reading(face.clone());
+    assert_eq!((own.center, own.rotation), (3, None), "blue is this cube's bottom");
+    assert_eq!((own.stickers[0], own.stickers[1]), (told(5), told(3)));
+    assert_eq!(Kind::default().reading(face.clone()), face);
+    assert_eq!(kind.shown(&kind.look), look);
+}
+
 /// Breaks if some of the cubes a state can be are left out without a word: the solver would call its shortest solution proven
 /// though one of those left out has a shorter one. [Claude Opus 5.6, 2026-12-24]
 #[test]
