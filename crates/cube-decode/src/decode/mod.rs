@@ -5,6 +5,7 @@
 //! gap by up to eight turns, else the moves on either side are kept and the gap told.
 
 mod bridge;
+mod gpu;
 mod pass;
 mod prepare;
 mod sequences;
@@ -46,6 +47,8 @@ pub struct DecodeOptions {
     /// No turn between two readings when nothing moved between them (Reading::moved); decoded without it too when it
     /// leaves the cube unsolved
     pub still: bool,
+    /// Whether the graphics card may do it: the same moves, sooner and with a third of the energy
+    pub gpu: bool,
 }
 
 impl Default for DecodeOptions {
@@ -62,6 +65,7 @@ impl Default for DecodeOptions {
             fresh: 0.5,
             alike_share: 0.5,
             still: true,
+            gpu: true,
         }
     }
 }

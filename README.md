@@ -524,9 +524,10 @@ probabilities a model gives:
 - A cell whose probabilities are not ones (a NaN, an infinity, a negative) counts as not seen, where
   JavaScript carries the NaN along. The live tracker and the mirror check do the same.
 - The decoder leaves out states that cannot enter its beam before scoring them, runs its two passes side by side, and shares
-  each reading's work out among all processors; which states enter the beam is settled in their order by one, so the result is
-  the same to the last bit however many there are. The four test videos take 0.5 to 0.9 s on an M2 Max, against 1.1 to 2.8 s
-  with one processor a pass.
+  each reading's work out among all processors, or gives it to the graphics card (`decode/gpu.rs`). Which states enter the beam
+  is settled in their order by one processor, with 64-bit numbers, so the result is the same to the last bit wherever the rest
+  was done. On an M2 Max the four test videos take 0.5 to 0.9 s and 10 to 20 J on 12 processors, 0.4 to 0.7 s and 4 to 7 J on
+  the graphics card, 0.13 s of that to open it once in a run.
 - Sorts are total: Rust's panic on an order that is not.
 
 ## From a frame to readings
@@ -589,6 +590,7 @@ crates/cube-capture/      frames from a video file or a camera
 crates/cube-view/         the cube drawn in 3D and played move by move, for an egui window
 crates/cube-teach/        the sets of algorithms, the lessons, the cube's map
 crates/cube-solve/        solutions: the fewest moves, or with the algorithms chosen
+crates/cube-gpu/          the graphics card for sums, and what happens when it fails
 crates/cubevision/        the program: its window (first screen, live, video, cube builder, learning, label) and its commands
 training/                 how the models are made: Blender renders, training, export (Python)
 .github/workflows/        CI: the tests on Linux and Windows, format, lint; the training tests
@@ -624,6 +626,7 @@ The apps are a Rust workspace, one crate per job, each knowing nothing of the on
 | `cube-view` | the 3D cube, and the arrows that show a turn |
 | `cube-teach` | the algorithms, each checked on the cube, and the lessons |
 | `cube-solve` | the fewest moves, solutions made of algorithms, and following one |
+| `cube-gpu` | opening the graphics card for sums, and giving it up when it fails |
 | `cubevision` | the program and its commands |
 
 All eight exist.

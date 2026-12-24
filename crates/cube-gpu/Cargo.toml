@@ -1,0 +1,17 @@
+[package]
+name = "cube-gpu"
+description = "The graphics card for sums: opened, watched, and given up when it fails"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# The window's crate turns its backends on
+wgpu = { version = "25", default-features = false, features = ["wgsl"] }
+bytemuck = "1"
+pollster = "0.4"
+
+[dev-dependencies]
+wgpu = { version = "25", default-features = false, features = ["wgsl", "metal", "dx12", "vulkan"] }

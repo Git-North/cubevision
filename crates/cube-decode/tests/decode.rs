@@ -113,10 +113,11 @@ fn readings_ending_before_the_last_decode_as_typescript() {
     }
 }
 
-/// Breaks if the moves depend on how many processors share the work: a video would be read otherwise on another computer. With
-/// a stretch left out as well, which is joined across the gap. [Claude Opus 5.6, 2026-12-25]
+/// Breaks if the moves depend on how many processors share the work, or on whether a graphics card does it (where there is one):
+/// a video would be read otherwise on another computer. With a stretch left out as well, which is joined across the gap.
+/// [Claude Opus 5.6, 2026-12-25]
 #[test]
-fn any_number_of_processors_finds_the_same() {
+fn any_number_of_processors_and_the_graphics_card_find_the_same() {
     let (_, video) = video_fixtures().remove(3);
     let start = cube_decode::state::state_of(&cube_core::Cube::solved().apply(video["scramble"].as_str().unwrap()));
     let whole = readings(&video["readings"]);
@@ -125,10 +126,11 @@ fn any_number_of_processors_finds_the_same() {
     for (name, readings) in [("whole", whole), ("holed", holed)] {
         let with = |threads| {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-            pool.install(|| decode_solve(&start, &readings, &DecodeOptions::default()))
+            pool.install(|| decode_solve(&start, &readings, &DecodeOptions { gpu: false, ..DecodeOptions::default() }))
         };
         let alone = with(1);
         assert!(!alone.search.moves.is_empty(), "{name}");
         [2, 5].into_iter().for_each(|threads| assert_eq!(with(threads), alone, "{name}, {threads} processors"));
+        assert_eq!(decode_solve(&start, &readings, &DecodeOptions::default()), alone, "{name}, the graphics card");
     }
 }

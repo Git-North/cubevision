@@ -10,10 +10,8 @@ repository.workspace = true
 [dependencies]
 cube-core = { path = "../cube-core" }
 cube-teach = { path = "../cube-teach" }
-# The search on the graphics card. The window's crate turns its backends on
-wgpu = { version = "25", default-features = false, features = ["wgsl"] }
+cube-gpu = { path = "../cube-gpu" }
 bytemuck = "1"
-pollster = "0.4"
 
 [dev-dependencies]
 naga = { version = "25", features = ["wgsl-in"] }

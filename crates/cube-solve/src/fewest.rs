@@ -1,7 +1,6 @@
 //! The fewest turns there are: a short solution first (`quick`), then every shorter one looked for, length by length, until
 //! one is found or none is left. Only then is it told as proven. [Claude Opus 5.6, 2026-12-24]
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -256,8 +255,7 @@ impl Lengths<'_> {
         let since = Instant::now();
         if let Some(gpu) = &self.gpu {
             let search = || gpu.of_length(&self.ask.cubes, length, self.table, self.stop, self.gentle);
-            // A panic in a driver's code is one more way to fail
-            match catch_unwind(AssertUnwindSafe(search)).unwrap_or_else(|_| Err("its driver failed".into())) {
+            match cube_gpu::guarded(search) {
                 Ok(found) => {
                     if slower(length, since.elapsed().as_secs_f64(), self.processors) {
                         self.gpu = None;

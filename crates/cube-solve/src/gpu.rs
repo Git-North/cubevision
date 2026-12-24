@@ -5,12 +5,11 @@
 //! "there is none": the processors then search the length anew. [Claude Opus 5.6, 2026-12-25]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wgpu::BufferUsages as Use;
-use wgpu::util::DeviceExt;
+use cube_gpu::wgpu::{self, BufferUsages as Use};
+use cube_gpu::{Card, Kept};
 
 use crate::fewest::{Along, after, along, seen_along, short};
 use crate::pieces::{ORDERS, Pieces, follows, rank, turns, turns_seen, unrank};
@@ -39,60 +38,27 @@ const ALONE: f64 = 40.0;
 /// Steps of a lane in the first job, and the fewest and most in any
 const FIRST: f64 = 400.0;
 const STEPS: [f64; 2] = [50.0, 50_000.0];
-/// A job that takes this long will not end
-const STUCK: Duration = Duration::from_secs(20);
+/// How often a job is asked whether it is done
+const NAP: Duration = Duration::from_micros(200);
 
 pub struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    card: Card,
     pipeline: wgpu::ComputePipeline,
     tables: [wgpu::Buffer; 4],
     /// What each turn makes of the corners' order
     corners: Vec<[u16; 18]>,
-    /// What wgpu said went wrong
-    broken: Arc<Mutex<Option<String>>>,
 }
 
-/// The graphics card of this run
-enum Kept {
-    NotTried,
-    Open(Arc<Gpu>),
-    /// There is none to use, or it failed: not tried again
-    Without,
-}
+static KEPT: Mutex<Kept<Gpu>> = Mutex::new(Kept::NotTried);
 
-static KEPT: Mutex<Kept> = Mutex::new(Kept::NotTried);
-
-/// What: the graphics card, opened at the first call and kept. None: the processors have to do it. Why a panic is caught: a
-/// driver's fault would end the thread that searches, and the window wait for it for ever. [Claude Opus 5.6, 2026-12-25]
+/// The graphics card, opened at the first call and kept. None: the processors have to do it. [Claude Opus 5.6, 2026-12-25]
 pub fn get(table: &Table) -> Option<Arc<Gpu>> {
-    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Kept::NotTried = *kept {
-        let opened = std::panic::catch_unwind(|| Gpu::open(table, false)).unwrap_or_else(|_| Err("its driver failed".into()));
-        *kept = match opened {
-            Ok(gpu) => Kept::Open(Arc::new(gpu)),
-            Err(why) => {
-                eprintln!("note: the fewest moves are looked for without the graphics card. ({why})");
-                Kept::Without
-            }
-        };
-    }
-    match &*kept {
-        Kept::Open(gpu) => Some(gpu.clone()),
-        _ => None,
-    }
+    Kept::get(&KEPT, "the fewest moves are looked for", || Gpu::open(table))
 }
 
 /// It failed: the processors search for the rest of this run. [Claude Opus 5.6, 2026-12-25]
 pub fn give_up() {
-    *KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Kept::Without;
-}
-
-/// Whether a card with these limits takes buffers of these sizes. [Claude Opus 5.6, 2026-12-25]
-fn fits(limits: &wgpu::Limits, largest: u64) -> bool {
-    u64::from(limits.max_storage_buffer_binding_size) >= largest
-        && limits.max_buffer_size >= largest
-        && limits.max_storage_buffers_per_shader_stage >= 8
+    Kept::give_up(&KEPT);
 }
 
 /// Coordinates along one axis in one number, as the shader takes them: twist, flip and slice in 12, 11 and 9 bits
@@ -150,31 +116,11 @@ struct Work {
 }
 
 impl Gpu {
-    /// What: the graphics card with the tables on it, tried on a small cube. `software`: a card that is a program is taken too
-    /// (a test's; it is slower than the processors it runs on). Why not OpenGL: without a driver behind it trying it can end the
-    /// program, and what draws with OpenGL alone is too old to be faster. [Claude Opus 5.6, 2026-12-25]
-    fn open(table: &Table, software: bool) -> Result<Gpu, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
-        let wish = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
-        let adapter = pollster::block_on(instance.request_adapter(&wish)).map_err(|e| format!("there is none to use: {e}"))?;
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu && !software {
-            return Err("there is none, only a program that stands in for one".into());
-        }
-        if !fits(&adapter.limits(), table.far.len() as u64 + 4) {
-            return Err("it can't hold the solver's table".into());
-        }
-        let asked = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
-        let (device, queue) = pollster::block_on(adapter.request_device(&asked)).map_err(|e| e.to_string())?;
-        let broken: Arc<Mutex<Option<String>>> = Arc::default();
-        let (first, lost) = (broken.clone(), broken.clone());
-        device.on_uncaptured_error(Box::new(move |e: wgpu::Error| {
-            first.lock().unwrap().get_or_insert(e.to_string());
-        }));
-        device.set_device_lost_callback(move |_, why| {
-            lost.lock().unwrap().get_or_insert(format!("it was lost: {why}"));
-        });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("search.wgsl"));
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    /// The graphics card with the tables on it, tried on a small cube. [Claude Opus 5.6, 2026-12-25]
+    fn open(table: &Table) -> Result<Gpu, String> {
+        let card = Card::open(table.far.len() as u64 + 4)?;
+        let shader = card.device.create_shader_module(wgpu::include_wgsl!("search.wgsl"));
+        let pipeline = card.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &shader,
@@ -195,11 +141,9 @@ impl Gpu {
         let seen = [0, 16, 32].map(|way: usize| turns_seen()[way].map(u16::from));
         let each = turned.twist.iter().chain(&turned.flip).chain(&turned.slice).chain(&seen).chain(&corners);
         let turned: Vec<u32> = each.flatten().map(|&to| u32::from(to)).collect();
-        let buffer =
-            |contents: &[u8]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage: Use::STORAGE });
-        let words = |words: &[u32]| buffer(bytemuck::cast_slice(words));
-        let tables = [buffer(&far), words(&table.class), words(&twist), words(&turned)];
-        let gpu = Gpu { device, queue, pipeline, tables, corners, broken };
+        let words = |words: &[u32]| card.filled(bytemuck::cast_slice(words));
+        let tables = [card.filled(&far), words(&table.class), words(&twist), words(&turned)];
+        let gpu = Gpu { card, pipeline, tables, corners };
         gpu.tried(table)?;
         Ok(gpu)
     }
@@ -213,11 +157,6 @@ impl Gpu {
             (None, Some(_)) => Ok(()),
             _ => Err("it counts wrong".into()),
         }
-    }
-
-    /// What wgpu said went wrong, if anything did
-    fn sound(&self) -> Result<(), String> {
-        self.broken.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 
     /// What: a solution of exactly `length` turns of one of the cubes. None: every beginning was gone through to its end and there
@@ -252,7 +191,7 @@ impl Gpu {
                 (cube.turned(&turns) == Pieces::solved()).then_some(turns)
             };
             // A lost card panics where a buffer is filled
-            self.sound()?;
+            self.card.sound()?;
             if !all.is_empty()
                 && let Some(turns) = self.search(&all, length - begin, &mut steps, (stop, gentle), &there)?
             {
@@ -277,7 +216,7 @@ impl Gpu {
         let work = self.work(all);
         loop {
             let since = Instant::now();
-            self.queue.write_buffer(&work.ask, 0, bytemuck::cast_slice(&[all.len() as u32, left as u32, *steps as u32, LANES]));
+            self.card.queue.write_buffer(&work.ask, 0, bytemuck::cast_slice(&[all.len() as u32, left as u32, *steps as u32, LANES]));
             let Some(answer) = self.job(&work, stop, there)? else { return Ok(None) };
             if answer.solution.is_some() || answer.ended as usize == all.len() {
                 return Ok(answer.solution);
@@ -291,10 +230,8 @@ impl Gpu {
 
     fn work(&self, all: &[Beginning]) -> Work {
         let cubes: Vec<[u32; 4]> = all.iter().map(|begin| begin.cube).collect();
-        let made = wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&cubes), usage: Use::STORAGE };
-        let begin = self.device.create_buffer_init(&made);
-        let empty =
-            |size, usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        let begin = self.card.filled(bytemuck::cast_slice(&cubes));
+        let empty = |size, usage| self.card.empty(size, usage);
         let ask = empty(16, Use::UNIFORM | Use::COPY_DST);
         // wgpu gives buffers full of zeros: no lane has a beginning yet
         let lanes = empty(LANE * u64::from(LANES), Use::STORAGE);
@@ -307,14 +244,13 @@ impl Gpu {
             .map(|(i, buffer)| wgpu::BindGroupEntry { binding: i as u32, resource: buffer.as_entire_binding() })
             .collect();
         let layout = self.pipeline.get_bind_group_layout(0);
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &entries });
+        let group = self.card.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &entries });
         Work { ask, shared, found, back, group }
     }
 
-    /// What: one job. None: `stop` was set, and the job is left to itself. Why it looks and sleeps instead of waiting: a card that hangs would hold the thread for ever.
-    /// [Claude Opus 5.6, 2026-12-25]
+    /// One job. None: `stop` was set, and the job is left to itself. [Claude Opus 5.6, 2026-12-25]
     fn job(&self, work: &Work, stop: &AtomicBool, there: &dyn Fn(&[u32]) -> Option<Vec<u8>>) -> Result<Option<Answer>, String> {
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = self.card.device.create_command_encoder(&Default::default());
         // The room for solutions is free again
         encoder.clear_buffer(&work.shared, 8, Some(4));
         {
@@ -325,35 +261,12 @@ impl Gpu {
         }
         encoder.copy_buffer_to_buffer(&work.shared, 0, &work.back, 0, SHARED as u64 * 4);
         encoder.copy_buffer_to_buffer(&work.found, 0, &work.back, SHARED as u64 * 4, (ROOM * NUMBERS) as u64 * 4);
-        self.queue.submit([encoder.finish()]);
-        let (to, done) = channel();
-        work.back.slice(..).map_async(wgpu::MapMode::Read, move |mapped| drop(to.send(mapped)));
-        let since = Instant::now();
-        loop {
-            self.device.poll(wgpu::PollType::Poll).map_err(|e| e.to_string())?;
-            self.sound()?;
-            match done.try_recv() {
-                Ok(Ok(())) => break,
-                Ok(Err(e)) => return Err(e.to_string()),
-                Err(TryRecvError::Disconnected) => return Err("a job was dropped".into()),
-                Err(TryRecvError::Empty) => {}
-            }
-            if stop.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            if since.elapsed() > STUCK {
-                return Err(format!("a job didn't end within {} s", STUCK.as_secs()));
-            }
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        let answer = {
-            let mapped = work.back.slice(..).get_mapped_range();
-            let numbers: &[u32] = bytemuck::cast_slice(&mapped);
+        let size = (SHARED + ROOM * NUMBERS) as u64 * 4;
+        self.card.job(encoder, (&work.back, size), NAP, stop, |mapped| {
+            let numbers: &[u32] = bytemuck::cast_slice(mapped);
             let found = (numbers[2] as usize).min(ROOM);
             Answer { ended: numbers[1], solution: numbers[SHARED..].chunks(NUMBERS).take(found).find_map(there) }
-        };
-        work.back.unmap();
-        Ok(Some(answer))
+        })
     }
 }
 
@@ -365,9 +278,10 @@ pub(crate) mod tests {
     /// What: the graphics card, or a program that stands in for one, as on the computers that run the tests. None, and a line
     /// that says so: there is neither. [Claude Opus 5.6, 2026-12-25]
     pub(crate) fn card(table: &Table) -> Option<Arc<Gpu>> {
-        match Gpu::open(table, true) {
+        cube_gpu::take_a_stand_in();
+        match Gpu::open(table) {
             Ok(gpu) => Some(Arc::new(gpu)),
-            Err(why) if why.starts_with("there is none to use") => {
+            Err(why) if why.starts_with(cube_gpu::NONE) => {
                 eprintln!("SKIPPED: no graphics card here, the search on it is not tried ({why})");
                 None
             }
@@ -391,16 +305,6 @@ pub(crate) mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .expect("the shader is valid");
-    }
-
-    /// Breaks if a card too small for the table is used. [Claude Opus 5.6, 2026-12-25]
-    #[test]
-    fn a_card_too_small_is_not_used() {
-        let enough = wgpu::Limits::default();
-        assert!(fits(&enough, 71 << 20));
-        assert!(!fits(&wgpu::Limits { max_storage_buffer_binding_size: 64 << 20, ..enough.clone() }, 71 << 20));
-        assert!(!fits(&wgpu::Limits { max_buffer_size: 64 << 20, ..enough.clone() }, 71 << 20));
-        assert!(!fits(&wgpu::Limits { max_storage_buffers_per_shader_stage: 4, ..enough }, 71 << 20));
     }
 
     /// Breaks if a solution is missed or made up, with short jobs and long ones, with several cubes, or where a job finds more
@@ -464,7 +368,7 @@ pub(crate) mod tests {
     impl Gpu {
         /// The card is gone from now on, as when a driver is started anew
         pub(crate) fn lose(&self) {
-            self.device.destroy();
+            self.card.device.destroy();
         }
     }
 }

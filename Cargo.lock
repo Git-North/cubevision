@@ -801,9 +801,22 @@ dependencies = [
 name = "cube-decode"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "cube-core",
+ "cube-gpu",
+ "naga",
  "rayon",
  "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "cube-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -824,9 +837,9 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cube-core",
+ "cube-gpu",
  "cube-teach",
  "naga",
- "pollster",
  "wgpu",
 ]
 
