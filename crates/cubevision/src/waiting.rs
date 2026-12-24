@@ -143,6 +143,16 @@ impl From<Image> for Kept {
 }
 
 impl Kept {
+    /// What: the frame as it is, not made a picture, its place given back. One out of the file is made one, so that it no longer
+    /// needs its place there; None: it was broken. [Claude Opus 5.6, 2026-12-25]
+    pub fn shot(self) -> Option<Shot> {
+        match self {
+            Kept::Given(image) => Some(image.into()),
+            Kept::Memory(shot, _) => Some(shot),
+            Kept::Disk(..) => self.image().ok().flatten().map(Shot::from),
+        }
+    }
+
     /// The picture of the frame, its place given back; None: the camera sent a broken one
     pub fn image(self) -> Result<Option<Image>> {
         match self {

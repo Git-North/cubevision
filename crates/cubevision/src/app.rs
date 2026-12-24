@@ -58,6 +58,9 @@ const EXAMPLE: &str = "Watch an example solve";
 /// Said under the cube that shows the scramble
 const SCRAMBLED: &str = "Your cube should look like this after the scramble, with white on top and green in front.";
 
+/// How long the first screen's cube goes on turning, seconds, after the mouse or a key was last used
+const WATCHED: f64 = 60.0;
+
 /// Something run aside, and what it gave or why it failed
 enum Job<T> {
     Idle,
@@ -115,6 +118,8 @@ struct Home {
     /// The cube that turns on the first screen, and when it next does
     cube: CubeView,
     turn_at: f64,
+    /// When the mouse or a key was last used on it
+    touched: f64,
     seed: u64,
     video: Option<PathBuf>,
     /// The path typed or pasted, or the one the dialog or a drop gave
@@ -206,6 +211,7 @@ impl Home {
             list_cameras,
             cube,
             turn_at: 1.0,
+            touched: 0.0,
             seed: now() | 1,
             video: None,
             gstreamer: needs::gstreamer_problem(),
@@ -333,14 +339,20 @@ impl Home {
             self.video = Some(path);
         }
         self.follow_scramble();
-        // The cube of the first screen turns on its own, slowly, until it has a scramble to show
-        let time = ctx.input(|i| i.time);
-        if self.scrambled.is_none() && time >= self.turn_at && !self.cube.busy() {
-            let m = self.next_random(18) as usize;
-            self.cube.play(MOVES[m]);
-            self.turn_at = time + 1.6;
+        // The cube of the first screen turns on its own, slowly, until it has a scramble to show. Why only while someone is at
+        // the window: it was drawn all day behind other windows. [Claude Opus 5.6, 2026-12-25]
+        let (time, focused, touched) = ctx.input(|i| (i.time, i.focused, !i.events.is_empty()));
+        if touched {
+            self.touched = time;
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if self.scrambled.is_none() && focused && time - self.touched < WATCHED {
+            if time >= self.turn_at && !self.cube.busy() {
+                let m = self.next_random(18) as usize;
+                self.cube.play(MOVES[m]);
+                self.turn_at = time + 1.6;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((self.turn_at - time).max(0.05)));
+        }
 
         let mut next: Option<Box<dyn Screen>> = None;
         let frame = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin::symmetric(30, 22));

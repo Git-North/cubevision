@@ -27,6 +27,7 @@ use eframe::egui;
 
 use crate::cubes::{self, Glide, Look};
 use crate::guide::Guide;
+use crate::rest::Rest;
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -245,6 +246,8 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     let mut watch = Watch::of(kind.clone(), start);
     let mut agreement = Agreement::default();
     let mut spin = Spin::default();
+    // What need not be read again, and what need not be drawn again
+    let (mut rest, mut view, mut in_sight) = (Rest::default(), Rest::default(), false);
     let (began, mut last) = (Instant::now(), Instant::now());
     while !asked.stop.load(Ordering::Relaxed) {
         let Some(image) = frames.next()? else { continue };
@@ -259,17 +262,33 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             agreement.reset();
             follower.boxes.reset();
             spin.reset();
+            rest = Rest::default();
         }
         if asked.undo.swap(false, Ordering::Relaxed)
             && let Some((fewer, state)) = take_back(watch.start(), &watch.written())
         {
             watch.rewrite(fewer, state);
             agreement.reset();
+            rest = Rest::default();
         }
         let mirror = options.mirror.load(Ordering::Relaxed);
         let started = Instant::now();
         let frame = Frame { data: &image.data, width: image.width, height: image.height };
+        // The cube did not move, no turn is waiting to be settled, and the cube is known or out of sight: not read again. Drawn
+        // again only if something else in the picture moved. [Claude Opus 5.6, 2026-12-25]
+        let settled = watch.pending().is_empty() && (watch.known() || !in_sight);
+        if rest.skips(&frame, settled) {
+            last = Instant::now();
+            if !view.skips(&frame, true) {
+                view.read(&frame, None);
+                shared.lock().unwrap().preview = Some(preview(&image, mirror));
+                ctx.request_repaint();
+            }
+            continue;
+        }
         let boxed = follower.crop(&frame)?;
+        in_sight = boxed.is_some();
+        rest.read(&frame, boxed.as_ref());
         let (mut faces, mut turning, mut tells_hold) = (Vec::new(), false, None);
         if let Some(boxed) = &boxed {
             let out = reader.read(&[&square_crop(&frame, boxed, reader.size())])?.remove(0);

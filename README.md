@@ -209,7 +209,9 @@ holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew i
 `/usr/local` on an Intel Mac) does. `--device coreml|coreml-gpu|coreml-ane` picks the
 processor with all units, the GPU or the Neural Engine, and the settings offer the first. On an M2 Max both models
 together take 7.4 ms a frame on the GPU against 18.2 ms on the processor, and 15 ms against 115 ms for a batch of 8,
-with the same answers. An Intel Mac was not measured: the window shows the device and the time per frame, to compare
+with the same answers. Live reading, 30 pictures of 1280×720 a second, has the whole Mac draw 14 W on the GPU, 22 W on the
+Neural Engine and 65 W on the processor, against 9 W without it. While neither the cube nor the picture moves, only every
+fifth picture is read. An Intel Mac was not measured: the window shows the device and the time per frame, to compare
 the two on your own Mac. The compiled models are kept in `~/.cache/cubevision-coreml` (about 220 MB), which you can
 delete at any time.
 

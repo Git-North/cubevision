@@ -351,7 +351,8 @@ fn work<D: Detector, R: Reader>(
     let mut camera: Option<Camera> = None;
     let mut camera_error: Option<String> = None;
     let mut armed: Option<Armed> = None;
-    let mut ring: VecDeque<(Instant, Image)> = VecDeque::new();
+    // As the camera sent them: most are dropped a second later, and need no picture made of them. [Claude Opus 5.6, 2026-12-25]
+    let mut ring: VecDeque<(Instant, Shot)> = VecDeque::new();
     let mut heard = Instant::now();
 
     struct Solve<'m, D: Detector, R: Reader> {
@@ -466,8 +467,8 @@ fn work<D: Detector, R: Reader>(
                     }
                 }
                 _ => {
-                    if let Ok(Some(image)) = kept.image() {
-                        ring.push_back((at, image));
+                    if let Some(shot) = kept.shot() {
+                        ring.push_back((at, shot));
                     }
                     while ring.front().is_some_and(|(t, _)| at.duration_since(*t) > PREROLL * 2) {
                         ring.pop_front();
@@ -515,12 +516,16 @@ fn work<D: Detector, R: Reader>(
                             stop: None,
                             error: None,
                         };
-                        for (t, mut image) in ring.drain(..) {
+                        for (t, shot) in ring.drain(..) {
                             if t < origin {
                                 continue;
                             }
-                            image.t = t.duration_since(origin).as_secs_f64() * 1000.0;
-                            if let Err(e) = s.frames.push(&image) {
+                            let read = shot.image().and_then(|image| {
+                                let Some(mut image) = image else { return Ok(()) };
+                                image.t = t.duration_since(origin).as_secs_f64() * 1000.0;
+                                s.frames.push(&image).map(drop)
+                            });
+                            if let Err(e) = read {
                                 s.error = Some(e);
                                 break;
                             }

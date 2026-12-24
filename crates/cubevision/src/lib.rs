@@ -26,6 +26,7 @@ pub mod progress;
 pub mod read;
 pub mod replay;
 pub mod replay_window;
+pub mod rest;
 pub mod serve;
 pub mod settings;
 pub mod solve;
