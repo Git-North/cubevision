@@ -1,8 +1,9 @@
 //! How many turns every way the corners are twisted, the edges flipped and the middle layer's edges placed is from none of
 //! that: 2,217,093,120 ways, kept as 140,908,410 because sixteen ways to look at the cube make them alike. Half a byte each,
 //! so 70 MB. Why this table: along each of the three axes it says how many turns are needed at least, and the exhaustive search
-//! needs that to pass over nearly everything. It is made anew in each run, in a few seconds, and never written to the disk.
-//! [Claude Opus 5.6, 2026-12-24]
+//! needs that to pass over nearly everything. Why it is made anew in each run and never kept on the disk: on an M2 Max it takes
+//! 0.56 s with 11 threads (1.2 s with 4, 4.1 s with one) against 0.1 s to load and check a file, and that once in a run, while a
+//! first solution is shown already. [Claude Opus 5.6, 2026-12-24]
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
