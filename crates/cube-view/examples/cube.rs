@@ -1,6 +1,8 @@
 //! A window with one cube, to see the GPU renderer and the painter side by side and to take a picture of either.
 //!
-//!   cargo run -p cube-view --example cube --release -- [--painter] [--moves "R U R' U'"] [--shot out.png] [--bench | --cpu]
+//!   cargo run -p cube-view --example cube --release -- [--painter] [--moves "R U R' U'"] [--hints "U R2 M'"] [--shot out.png] [--bench | --cpu]
+//!
+//! With --hints, one cube for each turn, with the arrows that show it.
 //!
 //! Why it exists: the cube widget only runs inside the full app, which needs models and a camera.
 //! [Claude Sonnet 5.5, 2026-12-18]
@@ -12,6 +14,8 @@ use eframe::egui;
 struct Demo {
     cube: CubeView,
     moves: Vec<String>,
+    /// Turns to show as arrows, a cube each. [Claude Opus 5.6, 2026-12-24]
+    hints: Vec<String>,
     next: usize,
     shot: Option<std::path::PathBuf>,
     asked: bool,
@@ -28,7 +32,17 @@ impl eframe::App for Demo {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(egui::Color32::from_rgb(24, 26, 30))).show(ctx, |ui| {
             let side = ui.available_width().min(ui.available_height());
-            ui.vertical_centered(|ui| self.cube.show(ui, side));
+            if self.hints.is_empty() {
+                ui.vertical_centered(|ui| self.cube.show(ui, side));
+                return;
+            }
+            let side = side / (self.hints.len() as f32).sqrt().ceil() - 8.0;
+            ui.horizontal_wrapped(|ui| {
+                for hint in &self.hints {
+                    self.cube.hint = cube_view::widget::sliding(hint);
+                    self.cube.show(ui, side);
+                }
+            });
         });
         self.frames += 1;
         if self.bench {
@@ -124,7 +138,9 @@ fn main() -> eframe::Result {
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let painter = args.iter().any(|a| a == "--painter");
-    let moves: Vec<String> = value("--moves").unwrap_or_else(|| "R U R' U' F".into()).split_whitespace().map(String::from).collect();
+    let words = |text: String| text.split_whitespace().map(String::from).collect::<Vec<_>>();
+    let hints = value("--hints").map(words).unwrap_or_default();
+    let moves = if hints.is_empty() { words(value("--moves").unwrap_or_else(|| "R U R' U' F".into())) } else { Vec::new() };
     let (shot, bench) = (value("--shot").map(Into::into), args.iter().any(|a| a == "--bench"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 640.0]).with_title("cube"),
@@ -141,7 +157,7 @@ fn main() -> eframe::Result {
             }
             let mut cube = CubeView::new(Cube::solved().apply("R U2 F' L D2 B"));
             cube.gpu = !painter;
-            Ok(Box::new(Demo { cube, moves, next: 0, shot, asked: false, bench, frames: 0, started: std::time::Instant::now() }))
+            Ok(Box::new(Demo { cube, moves, hints, next: 0, shot, asked: false, bench, frames: 0, started: std::time::Instant::now() }))
         }),
     )
 }

@@ -13,6 +13,7 @@ cube-decode = { path = "../cube-decode" }
 cube-infer = { path = "../cube-infer" }
 cube-capture = { path = "../cube-capture" }
 cube-teach = { path = "../cube-teach" }
+cube-solve = { path = "../cube-solve" }
 anyhow = "1"
 cube-view = { path = "../cube-view" }
 eframe = { version = "0.32", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }

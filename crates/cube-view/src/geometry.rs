@@ -42,8 +42,13 @@ pub fn sticker(index: usize) -> Sticker {
     Sticker { centre, normal: FACE_NORMALS[face] }
 }
 
-fn dot(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+pub(crate) fn dot(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The direction at right angles to two, by the right hand. [Claude Opus 5.6, 2026-12-24]
+pub(crate) fn cross(a: &[f32; 3], b: &[f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 pub fn apply(m: &Mat3, v: &[f32; 3]) -> [f32; 3] {
@@ -129,8 +134,8 @@ pub struct Quad {
 }
 
 /// How far the eye is from the cube's centre, and the share of the screen's half-side a unit takes
-const EYE: f32 = 11.0;
-const UNIT: f32 = 1.0 / 3.7;
+pub(crate) const EYE: f32 = 11.0;
+pub(crate) const UNIT: f32 = 1.0 / 3.7;
 /// Half-side of a sticker, in cubies: the rest of its cell is the black plastic
 const STICKER: f32 = 0.44;
 

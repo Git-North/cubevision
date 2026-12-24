@@ -142,9 +142,20 @@ pub enum Chip {
     Unsettled,
 }
 
+/// A side's or a sticker's colour by its number (white, red, green, yellow, orange, blue); grey for any other.
+/// [Claude Opus 5.6, 2026-12-24]
+pub fn sticker_colour(number: u8) -> Color32 {
+    [WHITE, RED, GREEN, YELLOW, ORANGE, BLUE].get(number as usize).copied().unwrap_or(FAINT)
+}
+
 /// A move as a chip: its face's colour as a small sticker, then the move
 pub fn chip(ui: &mut Ui, token: &str, kind: Chip) -> Response {
-    let face = face_colour(token);
+    chip_in(ui, token, face_colour(token), kind)
+}
+
+/// What: the same with the colour told. Why: on a cube held another way, or one with other stickers, the letter does not say
+/// which colour turns. [Claude Opus 5.6, 2026-12-24]
+pub fn chip_in(ui: &mut Ui, token: &str, face: Color32, kind: Chip) -> Response {
     let (fill, edge, text, pip) = match kind {
         Chip::Done => (RAISED, Color32::TRANSPARENT, TEXT, face),
         Chip::Now => (face, Color32::TRANSPARENT, PLASTIC, PLASTIC.gamma_multiply(0.55)),

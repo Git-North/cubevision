@@ -858,6 +858,7 @@ dependencies = [
  "cube-core",
  "cube-decode",
  "cube-infer",
+ "cube-solve",
  "cube-teach",
  "cube-view",
  "eframe",

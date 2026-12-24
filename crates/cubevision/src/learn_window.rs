@@ -90,7 +90,7 @@ pub fn in_hand(setup: &str) -> Cube {
 }
 
 /// A case, small: the top from above for the last layer's sets, the whole cube where a slot is open
-fn picture(ui: &mut egui::Ui, set: &Set, case: &Case, side: f32, sense: egui::Sense) -> egui::Response {
+pub(crate) fn picture(ui: &mut egui::Ui, set: &Set, case: &Case, side: f32, sense: egui::Sense) -> egui::Response {
     let colours = drawn(set, &case.cube());
     if set.open.is_none() { top(ui, side, &colours, sense) } else { still(ui, side, &colours, sense) }
 }

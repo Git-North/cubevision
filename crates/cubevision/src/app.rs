@@ -16,6 +16,7 @@ use cube_infer::device::Device;
 use cube_view::CubeView;
 use eframe::egui;
 
+use crate::choices::Choices;
 use crate::cubes::Look;
 use crate::label_window::{self, LabelOptions};
 use crate::learn_window::{LEARN, LearnScreen};
@@ -30,6 +31,8 @@ use crate::{fetch, needs, theme};
 /// The screen the window opens on, when the command line asked for a mode
 pub enum First {
     Live(LiveOptions),
+    /// The live screen as it is with a cube mixed so in front of the camera, to look at it without one. [Claude Opus 5.6, 2026-12-24]
+    TryLive(Cube),
     Label(LabelOptions),
     Replay(Box<Shown>),
     /// A video read in the window, then its replay
@@ -398,6 +401,7 @@ impl Home {
                         mirror: self.mirror.clone(),
                         look: self.look.clone(),
                         start: None,
+                        choices: self.file.as_ref().and_then(|_| Choices::file()),
                         snapshot: Snapshot::default(),
                     },
                     ctx,
@@ -835,6 +839,7 @@ pub fn run(start: Start) -> Result<()> {
         let screen: Option<Box<dyn Screen>> = match start.first {
             None => None,
             Some(First::Live(options)) => Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), ..options }, ctx))),
+            Some(First::TryLive(mixed)) => Some(Box::new(LiveScreen::staged(home.look.clone(), Some(&mixed), Choices::file()))),
             Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, home.look.clone(), ctx))),
             Some(First::Read(request, device)) => {
                 Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), home.look.clone(), ctx)))

@@ -173,11 +173,10 @@ impl Grown<'_> {
     /// What: where to begin: each cube, held with the cross's colour at the bottom, after each of its shortest crosses and those
     /// a turn longer. [Claude Opus 5.6, 2026-12-24]
     fn crosses(&mut self, cubes: &[Pieces], colour: Option<u8>) -> Vec<u32> {
-        let holds = Cross::get().each_colour(&Cube::solved()).map(|found| found.map_or("", |(_, hold)| hold));
         let colours = colour.map_or(0..6, |colour| colour..colour + 1);
         let mut out = Vec::new();
         for (i, cube) in cubes.iter().enumerate().take(ALIKE) {
-            for hold in colours.clone().map(|colour| hold_of(holds[usize::from(colour)])) {
+            for hold in colours.clone().map(cross_down) {
                 let Some(held) = held(&Cube::from_stickers(cube.stickers()), hold) else { continue };
                 let Some(cube) = Pieces::of(held.stickers()) else { continue };
                 let start = self.points.len() as u32;
@@ -384,6 +383,17 @@ impl Grown<'_> {
         }
         plan
     }
+}
+
+/// The hold with a colour at the bottom and green in front, or white in front where green is the bottom or the top.
+/// [Claude Opus 5.6, 2026-12-24]
+fn cross_down(colour: u8) -> &'static str {
+    let sides = |hold: &str| {
+        let held = Cube::solved().apply(hold);
+        (held.color(3, 1, 1), held.color(2, 1, 1))
+    };
+    let front = if colour % 3 == 2 { 0 } else { 2 };
+    ORIENTATIONS.into_iter().find(|hold| sides(hold) == (colour, front)).unwrap_or("")
 }
 
 /// The one of the 24 names of a hold that a turn of the whole cube leads to. [Claude Opus 5.6, 2026-12-24]
@@ -599,6 +609,18 @@ mod tests {
         assert_eq!(plan(&mixed(1), &allowed, &AtomicBool::new(true)), Planned::default());
         let fewest = Plan::of_turns(0, &[3, 0]);
         assert_eq!((fewest.turns(), fewest.steps[0].turns[0].written.as_str(), Plan::of_turns(0, &[]).steps.len()), (2, "R", 0));
+    }
+
+    /// Breaks if the cross is not at the bottom of its hold, or the usual one is not held green in front.
+    /// [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn the_cross_is_held_down() {
+        for colour in 0..6 {
+            assert_eq!(Cube::solved().apply(cross_down(colour)).color(3, 1, 1), colour);
+        }
+        assert_eq!(Cube::solved().apply(cross_down(0)).color(2, 1, 1), 2);
+        let plan = plan(&mixed(1), &Allowed::default(), &AtomicBool::new(false)).plan.unwrap();
+        assert_eq!((plan.steps[0].does.clone(), plan.steps[0].sides()), (Does::Cross, (3, 2)));
     }
 
     /// Breaks if a pair put in by hand is not in its slot after it, or something else was moved. [Claude Opus 5.6, 2026-12-24]

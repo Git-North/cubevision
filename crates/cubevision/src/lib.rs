@@ -3,12 +3,15 @@
 
 pub mod app;
 pub mod check;
+pub mod choices;
 pub mod coach;
 pub mod colours;
 pub mod cubes;
 pub mod demo;
 pub mod example;
 pub mod fetch;
+pub mod guide;
+pub mod guide_view;
 pub mod json;
 pub mod label;
 pub mod label_window;

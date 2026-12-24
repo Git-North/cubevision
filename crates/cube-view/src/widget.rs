@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use cube_core::{Cube, Family, layers, parse_move};
 use egui::{Color32, Pos2, Response, Sense, Shape, Stroke, Ui, Vec2};
 
+use crate::arrows::{Arrow, Hint, arrows};
 use crate::circles::{circle, circles_of, places, turning_circles};
 use crate::geometry::{IDENTITY, Mat3, Quad, Turning, mul, quads, view};
 use crate::gpu::{self, CubeCallback};
@@ -41,6 +42,11 @@ pub struct CubeView {
     pub camera: Option<bool>,
     /// Colour numbers drawn in place of the cube's own (`ANY`: not known), for a cube not worked out yet. [Claude Opus 5.6, 2026-12-24]
     pub read: Option<[u8; 54]>,
+    /// The colour number of each sticker of the solved cube: a cube may have other stickers than the usual ones.
+    /// [Claude Opus 5.6, 2026-12-24]
+    pub look: [u8; 54],
+    /// A turn to be made, shown as arrows while nothing moves. [Claude Opus 5.6, 2026-12-24]
+    pub hint: Option<Hint>,
     /// The layers turning as last drawn, for a second view of the same moment
     turning: Option<Turning>,
 }
@@ -62,6 +68,17 @@ pub fn sliding(token: &str) -> Option<(usize, [bool; 3], f32)> {
     }
     Some((face, layers, if turn.turns == 3 { -1.0 } else { f32::from(turn.turns) }))
 }
+
+/// The usual cube's stickers: each side of its own colour. [Claude Opus 5.6, 2026-12-24]
+pub const USUAL: [u8; 54] = {
+    let mut look = [0; 54];
+    let mut i = 0;
+    while i < 54 {
+        look[i] = (i / 9) as u8;
+        i += 1;
+    }
+    look
+};
 
 /// The eye's yaw and pitch (degrees) a new view starts at, and `reset_view` returns to.
 /// What: one pair of numbers. Why: `new` and `reset_view` must agree, so both read these. [Claude Sonnet 5.5, 2026-12-22]
@@ -87,6 +104,8 @@ impl CubeView {
             gpu: true,
             camera: None,
             read: None,
+            look: USUAL,
+            hint: None,
             turning: None,
         }
     }
@@ -227,7 +246,7 @@ impl CubeView {
 
     /// The colour numbers drawn
     fn colours(&self) -> [u8; 54] {
-        self.read.unwrap_or_else(|| self.cube.colors())
+        self.read.unwrap_or_else(|| self.cube.stickers().map(|sticker| self.look[sticker as usize]))
     }
 
     /// The cube as it stands, turned by `placed`, in a square of the screen; `flipped`: left and right swapped, as in a mirror
@@ -247,6 +266,29 @@ impl CubeView {
         } else {
             paint(&ui.painter_at(rect), rect, &pieces);
         }
+        if let Some(hint) = self.hint.filter(|_| !self.busy()) {
+            point(&ui.painter_at(rect), rect, &arrows(hint, placed), flipped);
+        }
+    }
+}
+
+/// What: arrows drawn on the cube, violet with a white edge. Why that colour: no sticker has it, and the edge keeps it apart
+/// from all six. [Claude Opus 5.6, 2026-12-24]
+fn point(painter: &egui::Painter, rect: egui::Rect, arrows: &[Arrow], flipped: bool) {
+    let half = rect.width() / 2.0;
+    let on = |[x, y]: [f32; 2]| rect.center() + Vec2::new(if flipped { -x } else { x }, y) * half;
+    let width = (half * 0.05).max(2.5);
+    let violet = Color32::from_rgb(0x7A, 0x2F, 0xF2);
+    for (grown, colour) in [(width * 0.8, Color32::WHITE), (0.0, violet)] {
+        for arrow in arrows {
+            painter.add(Shape::line(arrow.points.iter().map(|&p| on(p)).collect(), Stroke::new(width + grown, colour)));
+            painter.add(Shape::convex_polygon(arrow.head.map(on).to_vec(), colour, Stroke::new(grown, colour)));
+        }
+    }
+    for at in arrows.iter().filter_map(|arrow| arrow.twice).map(on) {
+        let radius = (half * 0.085).max(8.0);
+        painter.circle(at, radius, violet, Stroke::new(width * 0.5, Color32::WHITE));
+        painter.text(at, egui::Align2::CENTER_CENTER, "2", egui::FontId::proportional(radius * 1.5), Color32::WHITE);
     }
 }
 
@@ -370,6 +412,26 @@ mod tests {
         assert!(orange > green, "mirrored: orange at {orange}, green at {green}");
         assert_eq!(across(Some(false), Some([ANY; 54]), 2), None);
         assert!(across(Some(false), Some([ANY; 54]), ANY as usize).is_some());
+    }
+
+    /// Breaks if a cube with stickers of its own is drawn as the usual one, or the next turn is not shown, or is shown over a
+    /// layer that moves. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn a_cube_shows_its_own_stickers_and_the_turn_to_make() {
+        let ctx = egui::Context::default();
+        let mut shown = CubeView::new(Cube::solved().apply("U"));
+        shown.gpu = false;
+        shown.look = std::array::from_fn(|i| [0, 1, 2, 5, 4, 3][i / 9]);
+        assert_eq!(shown.colours()[27..36], [5; 9], "blue opposite white");
+        shown.look[8] = 1;
+        assert_eq!(shown.colours().iter().filter(|&&c| c == 1).count(), 10);
+        let plain = frame(&mut shown, &ctx).len();
+        shown.hint = sliding("R");
+        assert!(frame(&mut shown, &ctx).len() > plain);
+        shown.play("R");
+        let moving = frame(&mut shown, &ctx).len();
+        shown.hint = None;
+        assert_eq!(frame(&mut shown, &ctx).len(), moving);
     }
 
     /// Breaks if a sticker of the flat top is drawn on the wrong side: each must lie next to the sticker of the top it

@@ -7,7 +7,7 @@
 use cube_core::Cube;
 pub use cube_core::{CORNERS, EDGES};
 
-use crate::reading::State;
+use crate::reading::{FaceReading, State};
 
 /// The pieces of one sort: the colours of each, in the order of its place's stickers
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +89,30 @@ impl Kind {
     /// Its own number for a reader's colour
     pub fn own(&self, colour: u8) -> u8 {
         self.names.iter().position(|&name| name == colour).unwrap_or(colour as usize) as u8
+    }
+
+    /// A state of it in the reader's colour numbers, as it is drawn; a sticker not known stays one. [Claude Opus 5.6, 2026-12-24]
+    pub fn shown(&self, state: &State) -> State {
+        state.map(|colour| self.names.get(colour as usize).copied().unwrap_or(colour))
+    }
+
+    /// Whether its middles are where the usual cube has them. [Claude Opus 5.6, 2026-12-24]
+    pub fn usual_middles(&self) -> bool {
+        self.names == [0, 1, 2, 3, 4, 5]
+    }
+
+    /// What: a side as a reader tells it, in this cube's own numbers. Why its word on how the side lies is left out where the
+    /// middles are not the usual ones: it learnt that from usual cubes, by which colour is beside which, and would tell it
+    /// wrongly. [Claude Opus 5.6, 2026-12-24]
+    pub fn reading(&self, face: FaceReading) -> FaceReading {
+        if self.usual_middles() {
+            return face;
+        }
+        FaceReading {
+            center: self.own(face.center),
+            stickers: face.stickers.map(|cell| cell.map(|told| std::array::from_fn(|own| told[self.names[own] as usize]))),
+            rotation: None,
+        }
     }
 
     /// What: the cubes that look like this state, as cube-core keeps them (which sticker sits where), `most` of them at most;

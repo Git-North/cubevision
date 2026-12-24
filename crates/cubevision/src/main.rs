@@ -40,6 +40,9 @@ struct Cli {
     /// With --try-video: the screenshot is of the reading, not of the replay
     #[arg(long, hide = true)]
     try_reading: bool,
+    /// Opens the live screen as it is with a cube mixed so in front of the camera (to look at it without one)
+    #[arg(long, value_name = "SCRAMBLE", hide = true)]
+    try_live: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -375,6 +378,7 @@ fn live(args: &LiveArgs) -> Result<bool> {
         // The window gives its own, as saved
         look: Arc::default(),
         start: args.from.clone(),
+        choices: cubevision::choices::Choices::file(),
         snapshot: Snapshot::new(args.shared.screenshot.clone(), args.shared.after),
     };
     app::run(Start { models, first: Some(First::Live(options)), snapshot: Snapshot::default(), screen: Snapshot::default() })?;
@@ -472,9 +476,10 @@ fn run() -> Result<bool> {
                 point_at_runtime(None);
                 First::Read(Request::new(video, scramble), None)
             });
-            // The first screen's picture, or the reading's; the replay's own otherwise
-            let (shell, screen) =
-                if first.is_none() || cli.try_reading { (snapshot, Snapshot::default()) } else { (Snapshot::default(), snapshot) };
+            let replay = first.is_some() && !cli.try_reading;
+            let first = first.or(cli.try_live.map(|scramble| First::TryLive(cube_core::Cube::solved().apply(&scramble))));
+            // The picture of whatever the window shows, or the replay's own
+            let (shell, screen) = if !replay { (snapshot, Snapshot::default()) } else { (Snapshot::default(), snapshot) };
             app::run(Start { models: models_dir(&cli.models)?, first, snapshot: shell, screen })?;
             Ok(true)
         }
