@@ -1,7 +1,8 @@
 //! The frames of a solve that wait to be read, on a computer slower than its camera: in memory first, then in a file.
 //! Why every one is kept: a frame left out may be the one a turn is seen in. The solve is then read whole, later.
-//! Why raw pixels and not pictures: packing them would cost the slow computer the time it lacks, or change what is read.
-//! [Claude Opus 5.6, 2026-12-23]
+//! Why as the camera sent them (`Shot`): they come packed or half packed already, take 1.4 MB as NV12 and less as JPEG instead
+//! of the 3.7 MB of their pixels, and the work of making pictures of them waits too. Packing them here would cost a slow computer
+//! the time it lacks. [Claude Opus 5.6, 2026-12-24]
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -12,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use cube_capture::Image;
+use cube_capture::shot::Rest;
+use cube_capture::{Image, Shot};
 
 use crate::platform;
 
@@ -25,8 +27,10 @@ pub struct Limits {
     pub leave: u64,
 }
 
-/// About ten seconds of a 1280×720 camera in memory, then four minutes of it on the disk
-pub const LIMITS: Limits = Limits { memory: 1 << 30, disk: 20 << 30, leave: 2 << 30 };
+/// What: about ten seconds of a 1280×720 camera that sends NV12 in memory, then eight minutes of it on the disk; far more of
+/// one that sends JPEG. Why less memory than the 1 GB there was: it holds the same ten seconds now that the frames are smaller.
+/// [Claude Opus 5.6, 2026-12-24]
+pub const LIMITS: Limits = Limits { memory: 400 << 20, disk: 20 << 30, leave: 2 << 30 };
 
 /// What became of a solve while its frames were still waiting
 #[derive(Clone, Debug, PartialEq)]
@@ -45,14 +49,43 @@ struct Solve {
     until: Option<Instant>,
 }
 
-/// The file, in places of one frame each, used again once read
+/// What: the file, and what of it is free again. Why places of any length: JPEG frames all differ in size.
+/// [Claude Opus 5.6, 2026-12-24]
 struct Disk {
     file: File,
     folder: PathBuf,
-    place: usize,
-    /// Places made so far, and those free again
-    made: u64,
-    free: Vec<u64>,
+    end: u64,
+    /// Where each free piece before the end starts, and its length; two that touch are one
+    free: BTreeMap<u64, u64>,
+}
+
+impl Disk {
+    /// A free piece of `length` bytes, the first that is long enough
+    fn reuse(&mut self, length: u64) -> Option<u64> {
+        let (&start, &found) = self.free.iter().find(|(_, found)| **found >= length)?;
+        self.free.remove(&start);
+        if found > length {
+            self.free.insert(start + length, found - length);
+        }
+        Some(start)
+    }
+
+    /// Gives a piece back; free pieces at the end are cut off the file
+    fn give_back(&mut self, mut start: u64, mut length: u64) {
+        if let Some(after) = self.free.remove(&(start + length)) {
+            length += after;
+        }
+        if let Some((&before, &found)) = self.free.range(..start).next_back().filter(|(before, found)| **before + **found == start) {
+            self.free.remove(&before);
+            (start, length) = (before, found + length);
+        }
+        if start + length == self.end {
+            self.end = start;
+            let _ = self.file.set_len(start);
+        } else {
+            self.free.insert(start, length);
+        }
+    }
 }
 
 struct Inner {
@@ -78,21 +111,16 @@ pub struct Waiting(Arc<Inner>);
 pub enum Kept {
     /// Handed over as it is, counted nowhere (a test's)
     Given(Image),
-    Memory(Image, Place),
-    Disk {
-        place: u64,
-        width: usize,
-        height: usize,
-        t: f64,
-        waiting: Place,
-    },
+    Memory(Shot, Place),
+    Disk(Rest, Place),
 }
 
 /// A place taken, given back when dropped
 pub struct Place {
     waiting: Waiting,
     memory: u64,
-    disk: Option<u64>,
+    /// Where it starts in the file, and its length
+    disk: Option<(u64, u64)>,
 }
 
 impl Drop for Place {
@@ -100,16 +128,10 @@ impl Drop for Place {
         let inner = &self.waiting.0;
         inner.memory.fetch_sub(self.memory, Ordering::Relaxed);
         inner.left.fetch_sub(1, Ordering::Relaxed);
-        if let Some(place) = self.disk
+        if let Some((start, length)) = self.disk
             && let Some(disk) = inner.disk.lock().unwrap().as_mut()
         {
-            disk.free.push(place);
-            // All read: the disk gets its space back at once
-            if disk.free.len() as u64 == disk.made {
-                disk.free.clear();
-                disk.made = 0;
-                let _ = disk.file.set_len(0);
-            }
+            disk.give_back(start, length);
         }
     }
 }
@@ -121,23 +143,23 @@ impl From<Image> for Kept {
 }
 
 impl Kept {
-    /// The frame itself, its place given back
-    pub fn image(self) -> Result<Image> {
+    /// The picture of the frame, its place given back; None: the camera sent a broken one
+    pub fn image(self) -> Result<Option<Image>> {
         match self {
-            Kept::Given(image) | Kept::Memory(image, _) => Ok(image),
-            Kept::Disk { place, width, height, t, waiting } => {
-                let mut rgb = vec![0; width * height * 3];
+            Kept::Given(image) => Ok(Some(image)),
+            Kept::Memory(shot, _) => shot.image(),
+            Kept::Disk(rest, place) => {
+                let (start, length) = place.disk.context("a waiting frame without a place")?;
+                let mut bytes = vec![0; length as usize];
                 {
-                    let mut disk = waiting.waiting.0.disk.lock().unwrap();
+                    let mut disk = place.waiting.0.disk.lock().unwrap();
                     let disk = disk.as_mut().context("the file of the waiting frames is gone")?;
                     disk.file
-                        .seek(SeekFrom::Start(place * disk.place as u64))
-                        .and_then(|_| disk.file.read_exact(&mut rgb))
+                        .seek(SeekFrom::Start(start))
+                        .and_then(|_| disk.file.read_exact(&mut bytes))
                         .context("reading a waiting frame back")?;
                 }
-                let mut data = Vec::with_capacity(width * height * 4);
-                rgb.as_chunks::<3>().0.iter().for_each(|&[r, g, b]| data.extend([r, g, b, 255]));
-                Ok(Image { data, width, height, t })
+                rest.whole(bytes)?.image()
             }
         }
     }
@@ -229,68 +251,60 @@ impl Waiting {
     /// What: a place for a frame: in memory while there is room, in the file for a frame of a solve. Gives the frame back
     /// when it belongs to no solve and memory is full. Why a frame that cannot be kept ends the solve: read without it, the
     /// solve could come out wrong and nobody would know; its fate says why instead.
-    pub fn keep(&self, image: Image, at: Instant) -> std::result::Result<Kept, Image> {
+    pub fn keep(&self, shot: Shot, at: Instant) -> std::result::Result<Kept, Shot> {
         let inner = &self.0;
-        let bytes = image.data.len() as u64;
+        let bytes = shot.size() as u64;
         let place = |memory, disk| Place { waiting: self.clone(), memory, disk };
         if inner.memory.fetch_add(bytes, Ordering::Relaxed) + bytes <= inner.limits.memory {
             inner.left.fetch_add(1, Ordering::Relaxed);
-            return Ok(Kept::Memory(image, place(bytes, None)));
+            return Ok(Kept::Memory(shot, place(bytes, None)));
         }
         inner.memory.fetch_sub(bytes, Ordering::Relaxed);
-        let Some(number) = self.solving(at).and(inner.solve.lock().unwrap().map(|solve| solve.number)) else { return Err(image) };
+        let Some(number) = self.solving(at).and(inner.solve.lock().unwrap().map(|solve| solve.number)) else { return Err(shot) };
         if self.fate(number).is_some() {
-            return Err(image);
+            return Err(shot);
         }
-        match self.write(&image) {
-            Ok(there) => {
+        match self.write(&shot) {
+            Ok((rest, there)) => {
                 inner.left.fetch_add(1, Ordering::Relaxed);
-                Ok(Kept::Disk { place: there, width: image.width, height: image.height, t: image.t, waiting: place(0, Some(there)) })
+                Ok(Kept::Disk(rest, place(0, Some(there))))
             }
             Err(why) => {
                 let why = format!("this computer reads slower than the camera films, and the frames that wait cannot be kept: {why:#}");
                 eprintln!("the solve is stopped: {why}");
                 inner.fates.lock().unwrap().insert(number, Fate::Failed(why));
-                Err(image)
+                Err(shot)
             }
         }
     }
 
-    /// The frame in the file, without its alpha: its place there
-    fn write(&self, image: &Image) -> Result<u64> {
+    /// The frame's bytes put in the file: the rest of it, and where they are
+    fn write(&self, shot: &Shot) -> Result<(Rest, (u64, u64))> {
         let inner = &self.0;
-        let size = image.width * image.height * 3;
+        let (rest, bytes) = shot.apart()?;
+        let length = bytes.len() as u64;
         let mut disk = inner.disk.lock().unwrap();
-        // Another frame size (another camera): a file of its own, once the first is all read
-        if disk.as_ref().is_some_and(|disk| disk.place != size && disk.made == 0) {
-            *disk = None;
-        }
         if disk.is_none() {
             let folder = inner.folder.clone().context("there is no folder for them")?;
             let file =
                 platform::own_temporary(&folder, "waiting").with_context(|| format!("no file can be made in {}", folder.display()))?;
             eprintln!("note: reading is behind the camera: frames wait in {} until they are read", folder.display());
-            *disk = Some(Disk { file, folder, place: size, made: 0, free: Vec::new() });
+            *disk = Some(Disk { file, folder, end: 0, free: BTreeMap::new() });
         }
         let disk = disk.as_mut().expect("made above");
-        if disk.place != size {
-            bail!("the camera's frames changed their size");
-        }
-        let there = match disk.free.pop() {
-            Some(there) => there,
+        let start = match disk.reuse(length) {
+            Some(start) => start,
             None => {
-                room(&disk.folder, (disk.made + 1) * size as u64, size as u64, inner.limits)?;
-                disk.made += 1;
-                disk.made - 1
+                room(&disk.folder, disk.end + length, length, inner.limits)?;
+                disk.end += length;
+                disk.end - length
             }
         };
-        let rgb: Vec<u8> = image.data.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
-        let written = disk.file.seek(SeekFrom::Start(there * size as u64)).and_then(|_| disk.file.write_all(&rgb));
-        if let Err(e) = written {
-            disk.free.push(there);
+        if let Err(e) = disk.file.seek(SeekFrom::Start(start)).and_then(|_| disk.file.write_all(&bytes)) {
+            disk.give_back(start, length);
             return Err(e).context("writing them to the disk");
         }
-        Ok(there)
+        Ok((rest, (start, length)))
     }
 }
 
@@ -318,6 +332,10 @@ mod tests {
         Image { data, width: 16, height: 8, t: i as f64 }
     }
 
+    fn shot(i: usize) -> Shot {
+        frame(i).into()
+    }
+
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cubevision-waiting-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -337,25 +355,56 @@ mod tests {
         let now = Instant::now();
         let number = waiting.start(now);
         let mut kept: std::collections::VecDeque<Kept> =
-            (0..20).map(|i| waiting.keep(frame(i), now).unwrap_or_else(|_| panic!("frame {i} was not kept"))).collect();
-        assert_eq!(kept.iter().filter(|kept| matches!(kept, Kept::Disk { .. })).count(), 17);
+            (0..20).map(|i| waiting.keep(shot(i), now).unwrap_or_else(|_| panic!("frame {i} was not kept"))).collect();
+        assert_eq!(kept.iter().filter(|kept| matches!(kept, Kept::Disk(..))).count(), 17);
         assert_eq!(waiting.left(), 20);
         // Read one, film one: places are used again, and the order stays
         for i in 0..40 {
-            assert_eq!(kept.pop_front().unwrap().image().unwrap(), frame(i), "frame {i}");
-            kept.push_back(waiting.keep(frame(20 + i), now).unwrap_or_else(|_| panic!("frame {} was not kept", 20 + i)));
+            assert_eq!(kept.pop_front().unwrap().image().unwrap(), Some(frame(i)), "frame {i}");
+            kept.push_back(waiting.keep(shot(20 + i), now).unwrap_or_else(|_| panic!("frame {} was not kept", 20 + i)));
         }
-        assert!(waiting.0.disk.lock().unwrap().as_ref().unwrap().made <= 18, "places are used again");
+        assert!(waiting.0.disk.lock().unwrap().as_ref().unwrap().end <= 18 * FRAME, "places are used again");
         for (i, kept) in kept.into_iter().enumerate() {
-            assert_eq!(kept.image().unwrap(), frame(40 + i));
+            assert_eq!(kept.image().unwrap(), Some(frame(40 + i)));
         }
         let disk = waiting.0.disk.lock().unwrap();
-        assert_eq!((waiting.left(), disk.as_ref().unwrap().made, disk.as_ref().unwrap().file.metadata().unwrap().len()), (0, 0, 0));
+        assert_eq!((waiting.left(), disk.as_ref().unwrap().end, disk.as_ref().unwrap().file.metadata().unwrap().len()), (0, 0, 0));
         assert_eq!(waiting.fate(number), None);
         drop(disk);
         drop(waiting);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing stays behind");
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// Breaks if frames of different sizes (a JPEG camera's) overwrite each other in the file, or leave it growing or in pieces.
+    /// [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn frames_of_any_size_share_the_file() {
+        let dir = folder("sizes");
+        let waiting = Waiting::new(few(0), Some(dir.clone()));
+        let now = Instant::now();
+        waiting.start(now);
+        let sized = |i: usize| {
+            let width = 1 + i * 37 % 50;
+            let data = (0..width * 8).flat_map(|p| [(p + i) as u8, (p * 3) as u8, i as u8, 255]).collect();
+            Image { data, width, height: 8, t: i as f64 }
+        };
+        let mut kept: Vec<(usize, Kept)> = Vec::new();
+        for i in 0..400 {
+            kept.push((i, waiting.keep(sized(i).into(), now).unwrap_or_else(|_| panic!("frame {i} was not kept"))));
+            // Read in no order, so the free pieces lie anywhere
+            if kept.len() > 10 {
+                let (i, frame) = kept.swap_remove(i * 7 % 10);
+                assert_eq!(frame.image().unwrap(), Some(sized(i)), "frame {i}");
+            }
+        }
+        // At most 10 to 11 frames of 1,200 bytes at once
+        assert!(waiting.0.disk.lock().unwrap().as_ref().unwrap().end < 3 * 11 * 1200, "the file grows");
+        kept.into_iter().for_each(|(i, frame)| assert_eq!(frame.image().unwrap(), Some(sized(i)), "frame {i}"));
+        let disk = waiting.0.disk.lock().unwrap();
+        assert_eq!((disk.as_ref().unwrap().end, disk.as_ref().unwrap().free.len()), (0, 0));
+        drop(disk);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Breaks if a full disk, a limit reached or no folder loses frames without a word, or the solve after it is lost too.
@@ -371,13 +420,13 @@ mod tests {
             let waiting = Waiting::new(limits, folder);
             let now = Instant::now();
             let number = waiting.start(now);
-            let kept: Vec<_> = (0..6).map(|i| waiting.keep(frame(i), now)).collect();
+            let kept: Vec<_> = (0..6).map(|i| waiting.keep(shot(i), now)).collect();
             assert!(kept.iter().any(std::result::Result::is_err));
             let Some(Fate::Failed(told)) = waiting.fate(number) else { panic!("{why}: nothing is told") };
             assert!(told.contains(why), "{told}");
             drop(kept);
             let next = waiting.start(now);
-            assert!(waiting.keep(frame(0), now).is_ok());
+            assert!(waiting.keep(shot(0), now).is_ok());
             assert_eq!(waiting.fate(next), None, "the next one starts afresh");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -389,13 +438,13 @@ mod tests {
         let dir = folder("only");
         let waiting = Waiting::new(few(1), Some(dir.clone()));
         let now = Instant::now();
-        let _first = waiting.keep(frame(0), now);
-        assert!(waiting.keep(frame(1), now).is_err() && !dir.exists());
+        let _first = waiting.keep(shot(0), now);
+        assert!(waiting.keep(shot(1), now).is_err() && !dir.exists());
         let number = waiting.start(now);
         waiting.stop(now + Duration::from_millis(400));
         assert_eq!(waiting.solving(now), Some(now));
-        assert!(matches!(waiting.keep(frame(2), now), Ok(Kept::Disk { .. })));
-        assert!(waiting.keep(frame(3), now + Duration::from_secs(1)).is_err(), "after its end");
+        assert!(matches!(waiting.keep(shot(2), now), Ok(Kept::Disk(..))));
+        assert!(waiting.keep(shot(3), now + Duration::from_secs(1)).is_err(), "after its end");
         waiting.cancel();
         assert_eq!((waiting.fate(number), waiting.solving(now)), (Some(Fate::Cancelled), None));
         waiting.over(number);

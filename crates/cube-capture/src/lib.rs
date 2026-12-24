@@ -5,11 +5,13 @@ pub mod camera;
 pub mod latest;
 mod libs;
 mod media;
+pub mod shot;
 pub mod video;
 
 pub use camera::{Camera, CameraFormat, CameraRequest, CameraShape, cameras};
 pub use latest::Latest;
 pub use media::{check, init};
+pub use shot::Shot;
 pub use video::{VideoInfo, VideoOptions, VideoReader};
 
 /// A frame: RGBA, four bytes a pixel, row by row

@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use cube_capture::{Camera as Capture, CameraRequest, CameraShape, Image, VideoOptions, VideoReader};
+use cube_capture::{Camera as Capture, CameraRequest, CameraShape, Image, Shot, VideoOptions, VideoReader};
 use cube_decode::pipeline::{AnalyzeOptions, VisionResult, analyze_readings};
 use cube_infer::follow::Detector;
 use cube_infer::models::Models;
@@ -113,7 +113,7 @@ enum Msg {
 }
 
 /// The camera's latest frame, for the preview
-type Latest = Arc<Mutex<Option<Image>>>;
+type Latest = Arc<Mutex<Option<Shot>>>;
 
 /// What: the camera that is open: the thread that reads its frames, or none in a test's stand-in. Why a flag and
 /// a join: dropping it must let the camera go before the next one is opened, and the thread looks at the flag
@@ -142,7 +142,7 @@ impl Drop for Camera {
 
 /// What a frame source gives the pump
 enum Next {
-    Frame(Image),
+    Frame(Shot),
     /// Nothing yet: the source is asked again
     Idle,
     /// The source is over
@@ -166,22 +166,22 @@ enum Pumped {
 /// one solve are still being read, those after it belong to none, and only the last second of them may matter, to a solve
 /// that starts next. [Claude Opus 5.6, 2026-12-23]
 fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Latest, stop: &AtomicBool, waiting: &Waiting) -> Pumped {
-    let mut held: VecDeque<(Instant, Image)> = VecDeque::new();
+    let mut held: VecDeque<(Instant, Shot)> = VecDeque::new();
     while !stop.load(Ordering::Relaxed) {
         match next() {
-            Ok(Next::Frame(image)) => {
-                *latest.lock().unwrap() = Some(image.clone());
+            Ok(Next::Frame(shot)) => {
+                *latest.lock().unwrap() = Some(shot.clone());
                 let at = Instant::now();
-                held.push_back((at, image));
+                held.push_back((at, shot));
                 let mut again = VecDeque::new();
-                for (at, image) in held.drain(..) {
-                    match if again.is_empty() { waiting.keep(image, at) } else { Err(image) } {
+                for (at, shot) in held.drain(..) {
+                    match if again.is_empty() { waiting.keep(shot, at) } else { Err(shot) } {
                         Ok(kept) => {
                             if to.send(Msg::Frame(at, kept)).is_err() {
                                 return Pumped::Deaf;
                             }
                         }
-                        Err(image) => again.push_back((at, image)),
+                        Err(shot) => again.push_back((at, shot)),
                     }
                 }
                 again.retain(|(then, _)| at.duration_since(*then) <= PREROLL * 2);
@@ -255,7 +255,7 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest, waiting: 
             reader.stop_when(stop.clone());
             let (crop, flag) = (config.crop, stop.clone());
             let thread = std::thread::spawn(move || {
-                let next = || Ok(reader.next_image()?.map_or(Next::End, |image| Next::Frame(cut(&image, crop, out))));
+                let next = || Ok(reader.next_image()?.map_or(Next::End, |image| Next::Frame(cut(&image, crop, out).into())));
                 let ended = pump(next, &to, &latest, &flag, &waiting);
                 said(ended, &to);
             });
@@ -268,7 +268,7 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest, waiting: 
             let name = camera.format().name.clone();
             let flag = stop.clone();
             let thread = std::thread::spawn(move || {
-                let next = || Ok(camera.wait(Duration::from_millis(250))?.map_or(Next::Idle, Next::Frame));
+                let next = || Ok(camera.shot(Duration::from_millis(250))?.map_or(Next::Idle, Next::Frame));
                 let ended = pump(next, &to, &latest, &flag, &waiting);
                 said(ended, &to);
             });
@@ -450,9 +450,11 @@ fn work<D: Detector, R: Reader>(
                     }
                     if s.error.is_none() {
                         let reading = Instant::now();
-                        let read = kept.image().and_then(|mut image| {
+                        // A broken picture is no reason to lose the solve: the frames beside it show the same turn
+                        let read = kept.image().and_then(|image| {
+                            let Some(mut image) = image else { return Ok(()) };
                             image.t = at.duration_since(s.origin).as_secs_f64() * 1000.0;
-                            s.frames.push(&image)
+                            s.frames.push(&image).map(drop)
                         });
                         waiting.read_in(reading.elapsed());
                         s.error = read.err();
@@ -464,7 +466,7 @@ fn work<D: Detector, R: Reader>(
                     }
                 }
                 _ => {
-                    if let Ok(image) = kept.image() {
+                    if let Ok(Some(image)) = kept.image() {
                         ring.push_back((at, image));
                     }
                     while ring.front().is_some_and(|(t, _)| at.duration_since(*t) > PREROLL * 2) {
@@ -689,8 +691,8 @@ impl std::io::Read for Mjpeg {
             let wait = MJPEG_EVERY.saturating_sub(self.sent.elapsed());
             std::thread::sleep(wait);
             self.sent = Instant::now();
-            let image = self.latest.lock().unwrap().clone();
-            let Some(image) = image else {
+            let shot = self.latest.lock().unwrap().clone();
+            let Some(image) = shot.and_then(|shot| shot.image().ok().flatten()) else {
                 if self.shown.elapsed() > Duration::from_secs(5) {
                     return Ok(0);
                 }
@@ -741,8 +743,8 @@ fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>,
     match (method, path.as_str()) {
         (tiny_http::Method::Get, "/status") => reply_json(request, origin, status(to, waiting, quick)),
         (tiny_http::Method::Get, "/frame.jpg") => {
-            let image = latest.lock().unwrap().clone();
-            match image.map(|i| jpeg(&i)) {
+            let shot = latest.lock().unwrap().clone();
+            match shot.and_then(|shot| shot.image().ok().flatten()).map(|i| jpeg(&i)) {
                 Some(Ok(bytes)) => respond(request, origin, 200, bytes, "image/jpeg"),
                 _ => respond(request, origin, 404, b"{\"error\":\"the camera is not open\"}".to_vec(), "application/json"),
             }
@@ -893,6 +895,11 @@ mod tests {
         }
     }
 
+    /// The picture the preview would show
+    fn shown(latest: &Latest) -> Option<Image> {
+        latest.lock().unwrap().clone().and_then(|shot| shot.image().unwrap())
+    }
+
     /// A frame of 64×48 that differs a little from the one before; `mark` goes in the first byte (see `Middle`)
     fn frame(i: usize, mark: u8) -> Image {
         let (width, height) = (64, 48);
@@ -1007,21 +1014,21 @@ mod tests {
         let (to, inbox) = channel();
         let latest: Latest = Arc::new(Mutex::new(None));
         let stop = AtomicBool::new(false);
-        let mut left = vec![Next::Frame(frame(1, 5)), Next::Idle, Next::Frame(frame(2, 5)), Next::End];
+        let mut left = vec![Next::Frame(frame(1, 5).into()), Next::Idle, Next::Frame(frame(2, 5).into()), Next::End];
         left.reverse();
         let waiting = Waiting::new(LIMITS, None);
         let ended = pump(|| Ok(left.pop().expect("asked again after the end")), &to, &latest, &stop, &waiting);
         assert_eq!(ended, Pumped::Source("the video ended".into()));
         let frames: Vec<Image> =
-            inbox.try_iter().filter_map(|m| if let Msg::Frame(_, kept) = m { kept.image().ok() } else { None }).collect();
+            inbox.try_iter().filter_map(|m| if let Msg::Frame(_, kept) = m { kept.image().ok().flatten() } else { None }).collect();
         assert_eq!(frames.len(), 2);
-        assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.t), Some(frames[1].t));
+        assert_eq!(shown(&latest).map(|i| i.t), Some(frames[1].t));
         // A failing source: its words are kept
         let failed = pump(|| bail!("unplugged"), &to, &latest, &stop, &waiting);
         assert_eq!(failed, Pumped::Source("unplugged".into()));
         // Nobody listens: it stops at the first frame
         drop(inbox);
-        assert_eq!(pump(|| Ok(Next::Frame(frame(3, 5))), &to, &latest, &stop, &waiting), Pumped::Deaf);
+        assert_eq!(pump(|| Ok(Next::Frame(frame(3, 5).into())), &to, &latest, &stop, &waiting), Pumped::Deaf);
         // Asked to stop: not even asked for a frame
         stop.store(true, Ordering::Relaxed);
         assert_eq!(pump(|| bail!("not asked"), &to, &latest, &stop, &waiting), Pumped::Stopped);
@@ -1037,7 +1044,7 @@ mod tests {
             let next = || {
                 std::thread::sleep(Duration::from_millis(2));
                 let n = FILMED.fetch_add(1, Ordering::Relaxed);
-                Ok(Next::Frame(frame(n, 200)))
+                Ok(Next::Frame(frame(n, 200).into()))
             };
             pump(next, &to, &latest, &flag, &waiting);
         });
@@ -1201,7 +1208,7 @@ mod tests {
         let ended = loop {
             match inbox.recv_timeout(LONG).expect("the video ends with a word") {
                 Msg::Frame(_, kept) => {
-                    let image = kept.image().unwrap();
+                    let image = kept.image().unwrap().unwrap();
                     assert_eq!((image.width, image.height, image.data.len()), (64, 48, 64 * 48 * 4));
                     frames += 1;
                 }
@@ -1212,7 +1219,7 @@ mod tests {
         assert_eq!(frames, 20);
         assert!(started.elapsed() > Duration::from_millis(400), "twenty frames at 30 fps took {:?}", started.elapsed());
         assert_eq!(ended, "the camera stopped (the video ended)");
-        assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.width), Some(64));
+        assert_eq!(shown(&latest).map(|i| i.width), Some(64));
         drop(camera);
     }
 
@@ -1274,7 +1281,7 @@ mod tests {
     /// has been quiet for long. [Claude Sonnet 5.5, 2026-12-18]
     #[test]
     fn the_live_stream_gives_parts_and_ends_when_quiet() {
-        let latest: Latest = Arc::new(Mutex::new(Some(frame(0, 200))));
+        let latest: Latest = Arc::new(Mutex::new(Some(frame(0, 200).into())));
         let mut stream = Mjpeg { latest: latest.clone(), part: Vec::new(), at: 0, sent: Instant::now(), shown: Instant::now() };
         let mut head = [0u8; 40];
         let n = std::io::Read::read(&mut stream, &mut head).unwrap();
@@ -1394,7 +1401,7 @@ mod tests {
         assert!(http(addr, "OPTIONS /arm HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").starts_with("HTTP/1.1 204"));
 
         assert!(http(addr, &get("/frame.jpg", "")).starts_with("HTTP/1.1 404"));
-        *latest.lock().unwrap() = Some(frame(0, 200));
+        *latest.lock().unwrap() = Some(frame(0, 200).into());
         let picture = http(addr, &get("/frame.jpg", allowed));
         assert!(picture.starts_with("HTTP/1.1 200") && picture.contains("image/jpeg"), "{picture:.200}");
 
@@ -1555,7 +1562,7 @@ mod tests {
     fn a_camera_that_ended_is_noted_and_the_preview_cleared() {
         let rig = rig(fake_camera);
         rig.arm().unwrap();
-        *rig.latest.lock().unwrap() = Some(frame(0, 200));
+        *rig.latest.lock().unwrap() = Some(frame(0, 200).into());
         rig.to.send(Msg::CameraEnded("the camera stopped (unplugged)".to_string())).unwrap();
         let status = rig.ask(Msg::Status).unwrap();
         assert_eq!((status["camera"].as_bool(), status["cameraError"].as_str()), (Some(false), Some("the camera stopped (unplugged)")));
