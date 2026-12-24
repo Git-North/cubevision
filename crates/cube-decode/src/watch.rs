@@ -5,7 +5,7 @@
 //! turn missed puts it wrong for good. The sides tell the cube without a start, but all of them must be shown.
 //! [Claude Opus 5.6, 2026-12-24]
 
-use crate::delayed::DelayedTracker;
+use crate::delayed::{DelayedTracker, LAG};
 use crate::reading::{FaceReading, State};
 use crate::scan::{SURE, Scan};
 
@@ -15,6 +15,9 @@ const DOUBTED: f64 = 0.8;
 /// How long it must be so, seconds: to believe, less than to doubt, as a turn being made looks like doubt
 const BELIEVE_AFTER: f64 = 0.4;
 const DOUBT_AFTER: f64 = 1.0;
+/// Frames read it must be so as well before a cube is doubted. Why: a turn is written after LAG frames, and on a computer
+/// that reads 6 a second that is longer than DOUBT_AFTER; doubted before, the cube from before the turn came back
+const DOUBT_FRAMES: u32 = 2 * LAG as u32;
 /// Turns it may be away from the start when it is first believed. Why a limit: with enough turns the tracker finds a way to
 /// explain any two sides
 const AWAY: usize = 3;
@@ -22,6 +25,9 @@ const AWAY: usize = 3;
 const AGREES: f64 = 0.85;
 /// Frames read between two tries to work the cube out: one takes a few milliseconds
 const EVERY: u32 = 4;
+
+/// Seconds, and the frames read by then
+type Moment = (f64, u32);
 
 pub struct Watch {
     tracker: DelayedTracker,
@@ -34,9 +40,11 @@ pub struct Watch {
     /// Turns there were when the cube was last doubted
     then: usize,
     /// Since when it has been explained well while in doubt, or badly while believed
-    since: Option<f64>,
+    since: Option<Moment>,
     /// Since when some sticker seen is not as it should be
-    off: Option<f64>,
+    off: Option<Moment>,
+    /// Frames read
+    frames: u32,
     waited: u32,
 }
 
@@ -52,6 +60,7 @@ impl Watch {
             then: 0,
             since: None,
             off: None,
+            frames: 0,
             waited: 0,
         }
     }
@@ -108,18 +117,26 @@ impl Watch {
     /// One frame's readings at `t` seconds. True when the cube was worked out from its sides and is not the one followed:
     /// the turns are counted from there on
     pub fn update(&mut self, faces: &[FaceReading], t: f64) -> bool {
-        self.tracker.update(faces);
+        let settled = !self.tracker.update(faces).is_empty();
         if faces.is_empty() {
             return false;
         }
+        // A turn written changed the cube, but the sides out of sight still show it as it was, and those in sight may differ
+        // too little for the scan to notice: together they gave the cube before the turn, and the turns written were lost
+        if settled && self.known {
+            self.scan.clear();
+            (self.since, self.off) = (None, None);
+        }
         self.scan.update(faces);
+        self.frames += 1;
+        let now = (t, self.frames);
         let Some(fit) = self.scan.fit(self.tracker.state()) else { return false };
-        self.judge(fit, t);
+        self.judge(fit, now);
         self.waited += 1;
-        self.off = if fit < BELIEVED { self.off.or(Some(t)) } else { None };
+        self.off = if fit < BELIEVED { self.off.or(Some(now)) } else { None };
         // A cube believed is worked out again only when stickers have been wrong for a while: just after a turn the sides
         // still show the cube before it, and that one would take its place
-        if self.waited < EVERY || (self.known && self.off.is_none_or(|off| t - off < DOUBT_AFTER)) {
+        if self.waited < EVERY || (self.known && !self.off.is_some_and(|off| doubtful(off, now))) {
             return false;
         }
         self.waited = 0;
@@ -135,17 +152,23 @@ impl Watch {
     }
 
     /// Whether the cube followed is believed, from how well it explains the sides seen
-    fn judge(&mut self, fit: f64, t: f64) {
+    fn judge(&mut self, fit: f64, now: Moment) {
         let turns = self.turns();
         let change = if self.known { fit < DOUBTED } else { fit >= BELIEVED && turns.saturating_sub(self.then) <= AWAY };
         if !change {
             self.since = None;
             return;
         }
-        let since = *self.since.get_or_insert(t);
-        if t - since >= if self.known { DOUBT_AFTER } else { BELIEVE_AFTER } {
+        let since = *self.since.get_or_insert(now);
+        let lasted = if self.known { doubtful(since, now) } else { now.0 - since.0 >= BELIEVE_AFTER };
+        if lasted {
             self.known = !self.known;
             (self.then, self.since) = (turns, None);
         }
     }
+}
+
+/// Whether something wrong since then has lasted long enough to doubt the cube
+fn doubtful(since: Moment, now: Moment) -> bool {
+    now.0 - since.0 >= DOUBT_AFTER && now.1 - since.1 >= DOUBT_FRAMES
 }

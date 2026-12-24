@@ -121,6 +121,15 @@ struct Shared {
     dropped: u64,
 }
 
+impl Shared {
+    /// The cube and its moves forgotten, for a new start. [Claude Opus 5.6, 2026-12-24]
+    fn forget(&mut self) {
+        self.confirmed.clear();
+        self.pending.clear();
+        (self.known, self.sides, self.colours, self.start, self.held, self.fit) = (false, 0, None, None, None, None);
+    }
+}
+
 pub(crate) struct Frames {
     camera: Option<Camera>,
     video: Option<(VideoReader, Instant)>,
@@ -225,7 +234,13 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
     let (began, mut last) = (Instant::now(), Instant::now());
     while !asked.stop.load(Ordering::Relaxed) {
         let Some(image) = frames.next()? else { continue };
-        if asked.reset.swap(false, Ordering::Relaxed) {
+        if asked.reset.load(Ordering::Relaxed) {
+            // Both under the lock: the window heeds nothing it is told until this is done (see `LiveScreen::show`).
+            // [Claude Opus 5.6, 2026-12-24]
+            let mut shared = shared.lock().unwrap();
+            shared.forget();
+            asked.reset.store(false, Ordering::Relaxed);
+            drop(shared);
             watch.reset(start);
             agreement.reset();
             follower.boxes.reset();
@@ -420,11 +435,7 @@ impl LiveScreen {
         self.start = self.told.clone();
         self.cube.set(self.start.clone());
         self.played = 0;
-        let mut shared = self.shared.lock().unwrap();
-        shared.confirmed.clear();
-        shared.pending.clear();
-        shared.held = None;
-        (shared.known, shared.sides, shared.colours) = (false, 0, None);
+        self.shared.lock().unwrap().forget();
     }
 }
 
@@ -471,6 +482,11 @@ impl Screen for LiveScreen {
             dropped,
         ) = {
             let mut s = self.shared.lock().unwrap();
+            // The thread has not started again yet: what it told since is about the cube to forget. Why: a frame under way
+            // when the button was pressed could bring that cube back as the start. [Claude Opus 5.6, 2026-12-24]
+            if self.asked.reset.load(Ordering::Relaxed) {
+                s.forget();
+            }
             if let Some((data, width, height)) = s.preview.take() {
                 let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &data);
                 match &mut self.picture {
@@ -741,6 +757,18 @@ mod tests {
         // Start again forgets the cube worked out too
         screen.start_again();
         assert_eq!(state_of(&screen.cube.cube()), solved_state());
+        // A frame under way then may still tell of the old cube, until the reading thread starts again
+        let old_news = |screen: &LiveScreen| {
+            let mut shared = screen.shared.lock().unwrap();
+            (shared.known, shared.start, shared.found, shared.confirmed) = (true, Some(mixed), 2, vec![3]);
+        };
+        old_news(&screen);
+        drawn(&mut screen, &ctx, 0.3);
+        assert_eq!(state_of(&screen.cube.cube()), solved_state());
+        screen.asked.reset.store(false, Ordering::Relaxed);
+        old_news(&screen);
+        drawn(&mut screen, &ctx, 0.4);
+        assert_eq!(state_of(&screen.cube.cube()), apply_move(&mixed, 3), "once it has, it is heeded again");
     }
 
     /// Breaks if a reading thread that panicked is not told from one at work (the screen would freeze without a word).
