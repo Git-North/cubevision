@@ -26,6 +26,7 @@ pub mod settings;
 pub mod solve;
 pub mod theme;
 pub mod tools;
+pub mod waiting;
 pub mod window;
 
 /// What the tests of each screen ask of its texts; the tests beside the crate use the same file. [Claude Opus 5.6, 2026-12-23]
