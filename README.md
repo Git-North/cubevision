@@ -523,8 +523,10 @@ probabilities a model gives:
 
 - A cell whose probabilities are not ones (a NaN, an infinity, a negative) counts as not seen, where
   JavaScript carries the NaN along. The live tracker and the mirror check do the same.
-- The decoder leaves out states that cannot enter its beam before scoring them, and runs its two
-  passes side by side: same result, several times faster.
+- The decoder leaves out states that cannot enter its beam before scoring them, runs its two passes side by side, and shares
+  each reading's work out among all processors; which states enter the beam is settled in their order by one, so the result is
+  the same to the last bit however many there are. The four test videos take 0.5 to 0.9 s on an M2 Max, against 1.1 to 2.8 s
+  with one processor a pass.
 - Sorts are total: Rust's panic on an order that is not.
 
 ## From a frame to readings

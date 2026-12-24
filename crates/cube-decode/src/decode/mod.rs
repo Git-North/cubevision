@@ -99,9 +99,10 @@ pub fn decode_solve(start: &State, readings: &[Reading], o: &DecodeOptions) -> D
     if !o.still || !readings.iter().any(|r| r.moved == Some(false)) {
         return decode_with(start, &readings, &free);
     }
-    // Both at once: the free one is needed whenever the gated one leaves the cube unsolved
-    let (gated, unrestricted) = rayon::join(|| decode_with(start, &readings, o), || decode_with(start, &readings, &free));
-    if gated.search.solved { gated } else { pick(gated, unrestricted) }
+    // The free one only when the gated one leaves the cube unsolved. Why not both at once: each uses every processor by itself,
+    // so the one not needed took half of them. [Claude Opus 5.6, 2026-12-25]
+    let gated = decode_with(start, &readings, o);
+    if gated.search.solved { gated } else { pick(gated, decode_with(start, &readings, &free)) }
 }
 
 struct Plan {
