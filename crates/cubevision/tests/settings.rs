@@ -29,6 +29,8 @@ fn settings_come_back_as_saved() {
         scramble: "R U R' U'".into(),
         folder: Some(PathBuf::from("/videos")),
         note: "desk, lamp".into(),
+        save_solves: false,
+        repair: 12.5,
     };
     settings.save(&file).unwrap();
     assert_eq!(Settings::load(&file), settings);

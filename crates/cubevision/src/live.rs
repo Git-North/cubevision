@@ -26,8 +26,10 @@ use cube_view::geometry::ANY;
 use eframe::egui;
 
 use crate::cubes::{self, Glide, Look};
+use crate::finished::Finished;
 use crate::guide::Guide;
 use crate::rest::Rest;
+use crate::saving::Saver;
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -51,6 +53,8 @@ pub struct LiveOptions {
     pub start: Option<String>,
     /// Where it is kept how to solve, and which cube is followed; None: nowhere. [Claude Opus 5.6, 2026-12-24]
     pub choices: Option<PathBuf>,
+    /// Where finished solves go; None: they are not kept
+    pub saver: Option<Saver>,
     pub snapshot: Snapshot,
 }
 
@@ -182,6 +186,13 @@ impl Frames {
         }
     }
 
+    /// Pictures a second, as the source says; a camera's usual 30 where it says none
+    fn fps(&self) -> f64 {
+        let told =
+            self.camera.as_ref().map(|camera| f64::from(camera.format().fps)).or(self.video.as_ref().map(|(video, _)| video.info().fps));
+        told.filter(|fps| *fps >= 1.0).unwrap_or(30.0)
+    }
+
     pub(crate) fn dropped(&self) -> u64 {
         self.camera.as_ref().map_or(0, Camera::dropped)
     }
@@ -246,6 +257,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     let mut watch = Watch::of(kind.clone(), start);
     let mut agreement = Agreement::default();
     let mut spin = Spin::default();
+    let mut finished = Finished::default();
     // What need not be read again, and what need not be drawn again
     let (mut rest, mut view, mut in_sight) = (Rest::default(), Rest::default(), false);
     let (began, mut last) = (Instant::now(), Instant::now());
@@ -262,7 +274,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             agreement.reset();
             follower.boxes.reset();
             spin.reset();
-            rest = Rest::default();
+            (rest, finished) = (Rest::default(), Finished::default());
         }
         if asked.undo.swap(false, Ordering::Relaxed)
             && let Some((fewer, state)) = take_back(watch.start(), &watch.written())
@@ -309,6 +321,16 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         let found = watch.update(&faces, began.elapsed().as_secs_f64());
         if found {
             agreement.reset();
+        }
+        if let Some(saver) = &options.saver
+            && watch.known()
+            && let Some(seen) =
+                finished.update((watch.start(), found), &watch.written(), watch.pending(), &kind.look, began.elapsed().as_secs_f64())
+        {
+            match seen.solve(cube_solves::solve::now(), frames.fps()) {
+                Ok(solve) => saver.save(solve),
+                Err(e) => eprintln!("note: a solve was not saved: {e:#}"),
+            }
         }
         // A layer mid-turn is read between two states: it says nothing of how well the cube is followed
         if !turning {
@@ -425,6 +447,7 @@ pub struct LiveScreen {
     /// The pieces of the cube followed, and its solution. [Claude Opus 5.6, 2026-12-24]
     kind: Arc<Kind>,
     guide: Guide,
+    saver: Option<Saver>,
     snapshot: Snapshot,
 }
 
@@ -434,7 +457,7 @@ impl LiveScreen {
         let asked = Arc::new(Asked::default());
         let snapshot = options.snapshot.clone();
         let camera = matches!(options.source, Source::Camera(_));
-        let (mirror, look) = (options.mirror.clone(), options.look.clone());
+        let (mirror, look, saver) = (options.mirror.clone(), options.look.clone(), options.saver.clone());
         if !camera {
             mirror.store(false, Ordering::Relaxed);
         }
@@ -467,6 +490,7 @@ impl LiveScreen {
             picture: None,
             kind,
             guide,
+            saver,
             snapshot,
         }
     }
@@ -497,6 +521,7 @@ impl LiveScreen {
             picture: None,
             kind,
             guide,
+            saver: None,
             snapshot: Snapshot::default(),
         }
     }
@@ -688,6 +713,7 @@ impl Screen for LiveScreen {
         if !self.kind.is_usual() {
             facts.push("Following the cube you painted".to_owned());
         }
+        facts.extend(self.saver.as_ref().and_then(Saver::last));
         theme::foot(ctx, &facts);
 
         let side = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left: 6, right: 18, top: 4, bottom: 8 });

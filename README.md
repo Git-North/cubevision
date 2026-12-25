@@ -236,6 +236,8 @@ On Windows the release's zip holds everything. `cubevision.exe` opens the window
   OpenVINO and the others DirectML.
 - "Open the cube builder" solves a cube you paint: no camera, video or models needed. How to solve, the algorithms switched on and
   a painted cube are kept in `solving.json` beside the settings.
+- "Open your solves" lists the solves finished in front of the camera, through a timer or in a video, with their moves,
+  times, best and average. See [Saved solves](#saved-solves).
 - "Watch an example solve" plays a solve that comes with the program: no camera, video or models needed.
 - The cube on that screen shows the scramble typed, to check the real cube against it.
 - What a mode lacks is said on that screen with the way to get it: GStreamer for the video and camera modes (on Windows a button
@@ -334,6 +336,31 @@ most with another (the four videos, each with its scramble and four others). Its
 | OpenVINO on the NPU | fails: the driver loses the device (`ZE_RESULT_ERROR_DEVICE_LOST`) | | | |
 
 The first OpenVINO start compiles the models for the GPU (a minute); it is kept for the next ones.
+
+### Saved solves
+
+A finished solve is saved once, on this computer only, in `cubevision/solves` of the user's data folder (`%LOCALAPPDATA%`,
+`~/Library/Application Support` or `~/.local/share`; `CUBEVISION_SOLVES` names another folder). It has the time, the scramble
+when it is known, the turns and the frames between them. `cubevision video` with `--json` or `--no-window` saves nothing.
+
+In live mode a solve begins with a mixed cube and ends with a solved one. A cube scrambled in front of the camera needs a pause of
+two seconds before the solve, or the two can't be told apart and nothing is saved.
+
+- `database/` is a [Stoolap](https://github.com/stoolap/stoolap) database. One program has it at a time; a solve finished
+  meanwhile waits in `waiting/` as a small file.
+- `backups/` has a file for each of the last seven days with new solves. Its format is our own
+  ([`backup.rs`](crates/cube-solves/src/backup.rs)) and needs no Stoolap. Reed-Solomon blocks, 10 % of its size unless the setting
+  says otherwise and 8 KB at the least, repair what a disk damages.
+- A database that can't be read is put aside under another name, and the newest good backup takes its place.
+- Deleting a solve also takes it out of the backups.
+
+Measured on 40 recorded solves of 64 turns on average, varied so that they don't repeat: 74 bytes a solve in a backup without
+repair data.
+
+| Solves | Database | Backup, 0 % | Backup, 10 % | Backup, 40 % |
+|---|---|---|---|---|
+| 100 | 23 KB | 9 KB | 18 KB | 18 KB |
+| 10,000 | 1.8 MB | 739 KB | 813 KB | 1.0 MB |
 
 ## Models
 
@@ -592,6 +619,7 @@ crates/cube-capture/      frames from a video file or a camera
 crates/cube-view/         the cube drawn in 3D and played move by move, for an egui window
 crates/cube-teach/        the sets of algorithms, the lessons, the cube's map
 crates/cube-solve/        solutions: the fewest moves, or with the algorithms chosen
+crates/cube-solves/       finished solves on the disk: the database, the backups, the plain file
 crates/cube-gpu/          the graphics card for sums, and what happens when it fails
 crates/cubevision/        the program: its window (first screen, live, video, cube builder, learning, label) and its commands
 training/                 how the models are made: Blender renders, training, export (Python)
@@ -628,10 +656,11 @@ The apps are a Rust workspace, one crate per job, each knowing nothing of the on
 | `cube-view` | the 3D cube, and the arrows that show a turn |
 | `cube-teach` | the algorithms, each checked on the cube, and the lessons |
 | `cube-solve` | the fewest moves, solutions made of algorithms, and following one |
+| `cube-solves` | finished solves kept on the disk, backups that repair themselves, export and import |
 | `cube-gpu` | opening the graphics card for sums, and giving it up when it fails |
 | `cubevision` | the program and its commands |
 
-All eight exist.
+All ten exist.
 
 ### Labelling real images
 
@@ -672,6 +701,8 @@ known, and telling it from these records is the next step.
 ## Licence
 
 Apache-2.0 for the code and the models. See [LICENSE](LICENSE). The window's typeface, Rubik, is under
-the SIL Open Font License ([`OFL.txt`](crates/cubevision/assets/fonts/OFL.txt)). The Windows zip also
+the SIL Open Font License ([`OFL.txt`](crates/cubevision/assets/fonts/OFL.txt)). Saved solves are kept with
+Stoolap (Apache-2.0) and repaired with reed-solomon-simd (MIT and BSD-3-Clause), whose notices are in
+[`crates/cube-solves/licenses`](crates/cube-solves/licenses). The Windows zip also
 carries ONNX Runtime (MIT), DirectML and the Visual C++ runtime from Microsoft, under their own terms
 (its `licenses` folder).

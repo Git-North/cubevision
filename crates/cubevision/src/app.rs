@@ -25,8 +25,10 @@ use crate::learn_window::{LEARN, LearnScreen};
 use crate::live::{LiveOptions, LiveScreen, Source};
 use crate::map_window::{MAP, MapScreen};
 use crate::replay_window::{ReplayScreen, Shown};
+use crate::saving::{self, Saver};
 use crate::settings::{self, Engine, Settings};
 use crate::solve::{Progress, Request, Solve, solve};
+use crate::solves_window::{SOLVES, Saving, SolvesScreen};
 use crate::window::{Next, Screen, Snapshot};
 use crate::{fetch, needs, theme};
 
@@ -62,13 +64,13 @@ const SCRAMBLED: &str = "Your cube should look like this after the scramble, wit
 const WATCHED: f64 = 60.0;
 
 /// Something run aside, and what it gave or why it failed
-enum Job<T> {
+pub(crate) enum Job<T> {
     Idle,
     Running(Receiver<Result<T, String>>),
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn start(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+    pub(crate) fn start(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
         let (done, wait) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -78,13 +80,13 @@ impl<T: Send + 'static> Job<T> {
         Job::Running(wait)
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         matches!(self, Job::Running(_))
     }
 
     /// What: what it gave, once. Why a thread that ended without a word is an error: it panicked, and the screen that
     /// waited for it turned its spinner for ever. [Claude Opus 5.6, 2026-12-22]
-    fn take(&mut self) -> Option<Result<T, String>> {
+    pub(crate) fn take(&mut self) -> Option<Result<T, String>> {
         let Job::Running(wait) = self else { return None };
         match wait.try_recv() {
             Ok(out) => {
@@ -140,6 +142,11 @@ struct Home {
     problem: Option<String>,
     /// The cube the live mode expects, where it is no usual one. [Claude Opus 5.6, 2026-12-24]
     painted: Option<Kind>,
+    /// Where finished solves go (None: nowhere, as in a test), how they are saved, and what there is to tell about it.
+    /// [Claude Opus 5.6, 2026-12-25]
+    saver: Option<Saver>,
+    saving: Arc<Mutex<Saving>>,
+    told: Vec<String>,
 }
 
 /// The kinds of file the video dialog lists. Why more than the common few: GStreamer opens these too, and the dialog
@@ -203,6 +210,9 @@ impl Home {
             mirror: Arc::new(AtomicBool::new(settings.mirror)),
             look: Arc::new(Look::new(settings.spin, settings.second)),
             typed: String::new(),
+            saver: None,
+            saving: Arc::new(Mutex::new(Saving { save: settings.save_solves, repair: settings.repair })),
+            told: Vec::new(),
             settings,
             file,
             engines,
@@ -230,6 +240,8 @@ impl Home {
         self.settings.engine = Some(self.engine);
         self.settings.mirror = self.mirror.load(Ordering::Relaxed);
         (self.settings.spin, self.settings.second) = (self.look.spin(), self.look.second());
+        let saving = *self.saving.lock().unwrap();
+        (self.settings.save_solves, self.settings.repair) = (saving.save, saving.repair);
         if let Some(file) = &self.file
             && let Err(e) = self.settings.save(file)
         {
@@ -403,6 +415,18 @@ impl Home {
                 ui.add(egui::Label::new(problem).wrap());
             });
         }
+        self.told.extend(self.saver.as_ref().map(Saver::told).unwrap_or_default());
+        if !self.told.is_empty() {
+            let ok = theme::banner(ui, theme::WARNING, "About your saved solves", |ui| {
+                for told in &self.told {
+                    ui.add(egui::Label::new(theme::noted(told)).wrap());
+                }
+                ui.button("OK").clicked()
+            });
+            if ok {
+                self.told.clear();
+            }
+        }
         if !self.have_models {
             self.models_missing(ui, ctx);
         }
@@ -448,6 +472,7 @@ impl Home {
                         look: self.look.clone(),
                         start: None,
                         choices: self.file.as_ref().and_then(|_| Choices::file()),
+                        saver: self.saver.clone(),
                         snapshot: Snapshot::default(),
                     },
                     ctx,
@@ -497,7 +522,7 @@ impl Home {
                     self.models.clone(),
                     self.engine.device(),
                     Snapshot::default(),
-                    self.look.clone(),
+                    (self.look.clone(), self.saver.clone()),
                     ctx,
                 )));
             }
@@ -510,6 +535,21 @@ impl Home {
             ui.add(egui::Label::new(theme::muted(words)).wrap());
             if theme::primary(ui, true, "Open the cube builder", BUILD).clicked() {
                 next = Some(Box::new(BuildScreen::new(self.file.as_ref().and_then(|_| Choices::file()))));
+            }
+        });
+
+        theme::card(ui, Some(SOLVES), |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title("Your solves"));
+            let words = "Solves you finish are saved on this computer with their moves and times. Look at them again, or see your best and average.";
+            ui.add(egui::Label::new(theme::muted(words)).wrap());
+            if theme::primary(ui, true, "Open your solves", SOLVES).clicked() {
+                next = Some(Box::new(SolvesScreen::new(
+                    self.file.as_ref().and_then(|_| saving::folder()),
+                    self.file.clone(),
+                    self.saving.clone(),
+                    ctx,
+                )));
             }
         });
 
@@ -739,7 +779,15 @@ struct ReadingScreen {
 }
 
 impl ReadingScreen {
-    fn new(request: Request, models: PathBuf, device: Option<Device>, snapshot: Snapshot, look: Arc<Look>, ctx: &egui::Context) -> Self {
+    /// `saver`: where the solve goes once it is found. [Claude Opus 5.6, 2026-12-25]
+    fn new(
+        request: Request,
+        models: PathBuf,
+        device: Option<Device>,
+        snapshot: Snapshot,
+        (look, saver): (Arc<Look>, Option<Saver>),
+        ctx: &egui::Context,
+    ) -> Self {
         let request = Arc::new(request);
         let progress = Arc::new(Mutex::new(Progress::Loading));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -751,7 +799,15 @@ impl ReadingScreen {
                     repaint.request_repaint();
                     !cancel.load(Ordering::Relaxed)
                 };
-                solve(&request, &models, device, &mut tell).map_err(|e| format!("{e:#}"))
+                let found = solve(&request, &models, device, &mut tell).map_err(|e| format!("{e:#}"))?;
+                if let (Some(found), Some(saver)) = (&found, saver) {
+                    match crate::finished::of_video(&request, found) {
+                        Some(Ok(solve)) => saver.save(solve),
+                        Some(Err(e)) => eprintln!("note: the solve was not saved: {e:#}"),
+                        None => {}
+                    }
+                }
+                Ok(found)
             })
         };
         let title = request.video.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -882,6 +938,9 @@ impl eframe::App for Shell {
             screen.leave();
         }
         self.home.save();
+        if let Some(saver) = &self.home.saver {
+            saver.finish();
+        }
     }
 }
 
@@ -891,15 +950,19 @@ pub fn run(start: Start) -> Result<()> {
         // Intel's graphics, as the window's own renderer names them: OpenVINO is their fastest engine
         let intel = cc.wgpu_render_state.as_ref().is_some_and(|state| state.adapter.get_info().vendor == 0x8086);
         let mut home = Home::new(start.models, intel, cube_capture::cameras);
+        home.saver = Saver::usual(|_| ());
         let ctx = &cc.egui_ctx;
         let screen: Option<Box<dyn Screen>> = match start.first {
             None => None,
-            Some(First::Live(options)) => Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), ..options }, ctx))),
+            Some(First::Live(options)) => {
+                Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), saver: home.saver.clone(), ..options }, ctx)))
+            }
             Some(First::TryLive(mixed)) => Some(Box::new(LiveScreen::staged(home.look.clone(), Some(&mixed), Choices::file()))),
             Some(First::TryBuild(mixed)) => Some(Box::new(BuildScreen::mixed(&mixed, Choices::file()))),
             Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, home.look.clone(), ctx))),
             Some(First::Read(request, device)) => {
-                Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), home.look.clone(), ctx)))
+                let shared = (home.look.clone(), home.saver.clone());
+                Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), shared, ctx)))
             }
             Some(First::Label(options)) => match label_window::screen(options, ctx) {
                 Ok(screen) => Some(Box::new(screen)),

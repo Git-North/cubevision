@@ -161,6 +161,9 @@ pub struct Settings {
     pub scramble: String,
     pub folder: Option<PathBuf>,
     pub note: String,
+    /// Whether finished solves are saved, and how much repair data their backups get, percent
+    pub save_solves: bool,
+    pub repair: f64,
 }
 
 impl Default for Settings {
@@ -174,6 +177,8 @@ impl Default for Settings {
             scramble: String::new(),
             folder: None,
             note: String::new(),
+            save_solves: true,
+            repair: 10.0,
         }
     }
 }
@@ -211,6 +216,8 @@ impl Settings {
             scramble: text("scramble").unwrap_or_default(),
             folder: text("folder").map(PathBuf::from),
             note: text("note").unwrap_or_default(),
+            save_solves: value["saveSolves"].as_bool().unwrap_or(base.save_solves),
+            repair: value["repair"].as_f64().filter(|share| *share >= 0.0).unwrap_or(base.repair),
         }
     }
 
@@ -227,6 +234,8 @@ impl Settings {
             "scramble": self.scramble,
             "folder": self.folder.as_ref().map(|folder| folder.display().to_string()),
             "note": self.note,
+            "saveSolves": self.save_solves,
+            "repair": self.repair,
         });
         std::fs::write(file, serde_json::to_string_pretty(&value)?).with_context(|| format!("writing {}", file.display()))
     }

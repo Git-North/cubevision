@@ -27,10 +27,12 @@ use cube_decode::pipeline::{AnalyzeOptions, VisionResult, analyze_readings};
 use cube_infer::follow::Detector;
 use cube_infer::models::Models;
 use cube_infer::output::Reader;
+use cube_solves::How;
 use serde_json::{Value, json};
 
 use crate::colours::{colour, hold};
 use crate::read::FrameLoop;
+use crate::saving::Saver;
 use crate::waiting::{Fate, Kept, LIMITS, Waiting};
 
 /// Frames read from this long before the start: the timer is started a moment after the hands leave it
@@ -329,6 +331,18 @@ fn result(r: &VisionResult, mismatch: bool, start_at: f64, device: &str, seconds
     })
 }
 
+/// What: a solve that was read whole goes to the saved ones, with the timer's own time. Why not the time of its turns: it is the
+/// one the cuber saw on the timer. [Claude Opus 5.6, 2026-12-25]
+fn keep(saver: Option<&Saver>, r: &VisionResult, scramble: &str, mismatch: bool, took: Duration, fps: u32) {
+    let Some(saver) = saver.filter(|_| !mismatch) else { return };
+    let from = (How::Timer, cube_solves::solve::now(), f64::from(fps.max(1)));
+    match crate::finished::of_result(r, scramble, from, PREROLL.as_secs_f64() * 1000.0, took.as_secs_f64() * 1000.0) {
+        Some(Ok(solve)) => saver.save(solve),
+        Some(Err(e)) => eprintln!("the solve was not saved: {e:#}"),
+        None => {}
+    }
+}
+
 struct Armed {
     scramble: String,
     hold: &'static str,
@@ -346,7 +360,7 @@ fn work<D: Detector, R: Reader>(
     config: CameraConfig,
     (inbox, to_self): (Receiver<Msg>, Sender<Msg>),
     (latest, waiting): (Latest, Waiting),
-    open: Opener,
+    (open, saver): (Opener, Option<Saver>),
 ) {
     let mut camera: Option<Camera> = None;
     let mut camera_error: Option<String> = None;
@@ -383,7 +397,7 @@ fn work<D: Detector, R: Reader>(
         };
         if ended {
             let s = solve.take().expect("a solve");
-            let (_, reply) = s.stop.expect("stopped");
+            let (at, reply) = s.stop.expect("stopped");
             let answer = match s.error {
                 Some(e) => Err(e),
                 None => {
@@ -407,6 +421,7 @@ fn work<D: Detector, R: Reader>(
                                 r.solved,
                                 r.reconstruction.moves
                             );
+                            keep(saver.as_ref(), &r, &s.scramble, mismatch, at.saturating_duration_since(s.origin + PREROLL), config.fps);
                             Ok(result(&r, mismatch, start_at, &device, seconds, read.frames.len(), read.found))
                         }
                     }
@@ -808,10 +823,11 @@ pub fn serve(models: Models, options: ServeOptions) -> Result<()> {
     let waiting = Waiting::new(LIMITS, cache);
     {
         let (to, latest, waiting, camera) = (to.clone(), latest.clone(), waiting.clone(), options.camera.clone());
+        let saver = Saver::usual(|told| eprintln!("saved solves: {told}"));
         std::thread::spawn(move || {
             let mut models = models;
             let device = models.device.name().to_owned();
-            work((&mut models.detector, &mut models.reader), device, camera, (inbox, to), (latest, waiting), open_camera);
+            work((&mut models.detector, &mut models.reader), device, camera, (inbox, to), (latest, waiting), (open_camera, saver));
         });
     }
     let origins = Arc::new(options.origins);
@@ -1011,6 +1027,28 @@ mod tests {
         assert!(odd["warning"].as_str().unwrap().contains("scramble"), "{odd}");
     }
 
+    /// Breaks if a timer's solve is not saved with the timer's own time and its scramble, or one that was not read whole is.
+    /// [Claude Opus 5.6, 2026-12-25]
+    #[test]
+    fn a_timers_solve_is_saved() {
+        let folder = std::env::temp_dir().join(format!("cubevision-serve-saves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let saver = Saver::start(folder.clone(), None, |_| ());
+        let shown = crate::example::shown();
+        let r = shown.result;
+        let took = Duration::from_millis(61_230);
+        keep(Some(&saver), &r, &shown.scramble, false, took, 30);
+        keep(Some(&saver), &r, &shown.scramble, true, took, 30);
+        keep(Some(&saver), &VisionResult { solved: false, ..r.clone() }, &shown.scramble, false, took, 30);
+        keep(None, &r, &shown.scramble, false, took, 30);
+        saver.finish();
+        let kept = cube_solves::Shelf::new(folder.clone(), 10.0).open(0).unwrap().solves;
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].ms, kept[0].how, kept[0].count()), (61_230, How::Timer, r.timed.len()));
+        assert_eq!(kept[0].scramble(), shown.scramble);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     /// Breaks if frames are not sent on as the latest and as messages, a source that ends or fails is not told with
     /// its words, a reader that went away does not stop the loop, or a stop flag is ignored.
     /// [Claude Sonnet 5.5, 2026-12-18]
@@ -1084,7 +1122,7 @@ mod tests {
         {
             let (to, latest, waiting) = (to.clone(), latest.clone(), waiting.clone());
             std::thread::spawn(move || {
-                work((&mut Middle, &mut Slow), "test".into(), config(64, 48, None), (inbox, to), (latest, waiting), quick_camera);
+                work((&mut Middle, &mut Slow), "test".into(), config(64, 48, None), (inbox, to), (latest, waiting), (quick_camera, None));
             });
         }
         let told = waiting.clone();
@@ -1460,7 +1498,7 @@ mod tests {
                 config(64, 48, None),
                 (inbox, to_self),
                 (latest_work, Waiting::new(LIMITS, None)),
-                open,
+                (open, None),
             );
         });
         Rig { to, latest }

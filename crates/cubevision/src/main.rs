@@ -14,6 +14,7 @@ use cube_infer::models::Models;
 use cubevision::app::{self, First, Start};
 use cubevision::colours::{colour, hold};
 use cubevision::live::{LiveOptions, Source};
+use cubevision::saving::Saver;
 use cubevision::settings::{self, Engine};
 use cubevision::solve::{Progress, Request, solve};
 use cubevision::window::Snapshot;
@@ -354,6 +355,17 @@ fn video(args: &VideoArgs) -> Result<bool> {
     }
     let solved = result.solved;
     if !args.json && !args.no_window && !found.mismatch {
+        // With --json or --no-window it is a tool for a script, which leaves nothing behind. [Claude Opus 5.6, 2026-12-25]
+        match cubevision::finished::of_video(&request, &found) {
+            Some(Ok(solve)) => {
+                if let Some(saver) = Saver::usual(|told| eprintln!("saved solves: {told}")) {
+                    saver.save(solve);
+                    saver.finish();
+                }
+            }
+            Some(Err(e)) => eprintln!("note: the solve was not saved: {e:#}"),
+            None => {}
+        }
         let snapshot = Snapshot::new(args.shared.screenshot.clone(), args.shared.after);
         let shown = app::shown(&request, found, snapshot);
         app::run(Start {
@@ -382,6 +394,8 @@ fn live(args: &LiveArgs) -> Result<bool> {
         look: Arc::default(),
         start: args.from.clone(),
         choices: cubevision::choices::Choices::file(),
+        // The window's own
+        saver: None,
         snapshot: Snapshot::new(args.shared.screenshot.clone(), args.shared.after),
     };
     app::run(Start { models, first: Some(First::Live(options)), snapshot: Snapshot::default(), screen: Snapshot::default() })?;

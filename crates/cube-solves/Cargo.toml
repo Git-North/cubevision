@@ -1,0 +1,21 @@
+[package]
+name = "cube-solves"
+description = "Solves kept: a database, backups that repair themselves, and plain files to take away"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+# What: the version is fixed. Why: it is a year old, and its file format may change. Why without its default features: they bring
+# jemalloc, which can stop on other sizes of memory pages, and a command line. [Claude Opus 5.6, 2026-12-25]
+stoolap = { version = "=0.5.2", default-features = false, features = ["parallel"] }
+reed-solomon-simd = "3.1"
+crc32fast = "1.5"
+miniz_oxide = "0.8"
+
+[dev-dependencies]
+# The solves of the fixtures, to measure real sizes
+serde_json = "1"

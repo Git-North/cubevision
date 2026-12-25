@@ -39,11 +39,13 @@ it is there or the program came with its own `runtime` folder, as the Windows zi
 
 ## Licences
 
-The program holds two works of others: the algorithms of `crates/cube-teach/data/algorithms.txt`, most of them from
-`@moishy/algsets` (MIT), and the typeface Rubik (OFL). Both notices go with every package: the algorithms' is compiled in
-and shown on the learning screen, the Windows zip has both in `licenses/`, the Nix package in `share/licenses/cubevision`.
-The Homebrew formula should install the same two files beside `LICENSE` (`pkgshare` or `prefix.install`): not done yet, it
-is in the tap.
+The program holds four works of others whose notices go with every package: the algorithms of
+`crates/cube-teach/data/algorithms.txt`, most of them from `@moishy/algsets` (MIT), the typeface Rubik (OFL), and what
+the saved solves are kept and repaired with, Stoolap (Apache-2.0) and reed-solomon-simd (MIT and BSD-3-Clause; both in
+`crates/cube-solves/licenses`). The algorithms' notice is compiled in and shown on the learning screen, the last two on the
+screen of the saved solves. The Windows zip has all four in `licenses/`, the Nix package in `share/licenses/cubevision`.
+The Homebrew formula should install the same files beside `LICENSE` (`pkgshare` or `prefix.install`): not done yet for the
+last two, it is in the tap.
 
 ## Scoop and the release workflow
 
