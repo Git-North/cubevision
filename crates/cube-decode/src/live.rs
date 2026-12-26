@@ -40,6 +40,19 @@ pub fn append_move(moves: &[usize], mv: usize) -> Vec<usize> {
     out
 }
 
+/// What: the same, merged also with a turn of the same face before one of the opposite face, which does not touch it (U D U' = D).
+/// Why apart: ChronoCube's tracker does not. F2 B2 F2 B2 is nothing, and was written as four turns. [Claude Opus 5.6, 2026-12-26]
+pub fn append_past_opposite(moves: &[usize], mv: usize) -> Vec<usize> {
+    match moves {
+        [before @ .., same, opposite] if same / 3 == mv / 3 && opposite / 3 % 3 == mv / 3 % 3 => {
+            let mut out = append_move(&[before, &[*same]].concat(), mv);
+            out.push(*opposite);
+            out
+        }
+        _ => append_move(moves, mv),
+    }
+}
+
 /// The turns that undo a sequence (in reverse order, each inverted)
 pub fn undo_moves(moves: &[usize]) -> Vec<usize> {
     moves.iter().rev().map(|&m| m / 3 * 3 + [2, 1, 0][m % 3]).collect()
@@ -65,11 +78,13 @@ pub struct TrackerOptions {
     /// Heed what the reader tells of each face's rotation (`FaceReading::rotation`). ChronoCube's live tracker
     /// does not (false): it reads every face up to a rotation, and tells some turns apart only later.
     pub ordered: bool,
+    /// Merge a turn past one of the opposite face (`append_past_opposite`); not in ChronoCube. [Claude Opus 5.6, 2026-12-26]
+    pub past_opposite: bool,
 }
 
 impl Default for TrackerOptions {
     fn default() -> Self {
-        TrackerOptions { move_cost: 4.0, beam: 24, jump_cost: 12.0, bonus: None, anchors: None, ordered: false }
+        TrackerOptions { move_cost: 4.0, beam: 24, jump_cost: 12.0, bonus: None, anchors: None, ordered: false, past_opposite: false }
     }
 }
 
@@ -168,13 +183,14 @@ impl LiveTracker {
                 }
             }
         };
+        let append = if self.o.past_opposite { append_past_opposite } else { append_move };
         // After frames where nothing was read, two turns may have been made
         let deep = self.blind >= 3;
         for (rank, h) in self.beam.iter().enumerate() {
             offer(h.score, h.state, h.moves.clone(), 0.0);
             for a in 0..18 {
                 let sa = apply_move(&h.state, a);
-                let with_a = append_move(&h.moves, a);
+                let with_a = append(&h.moves, a);
                 offer(h.score, sa, with_a.clone(), move_cost);
                 if !deep || rank >= 6 {
                     continue;
@@ -183,7 +199,7 @@ impl LiveTracker {
                     if a / 3 == b / 3 {
                         continue;
                     }
-                    offer(h.score, apply_move(&sa, b), append_move(&with_a, b), 2.0 * move_cost);
+                    offer(h.score, apply_move(&sa, b), append(&with_a, b), 2.0 * move_cost);
                 }
             }
         }

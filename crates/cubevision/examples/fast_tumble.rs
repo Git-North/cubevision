@@ -4,7 +4,8 @@
 //! Arguments: degrees a second, frames a second, exposure in ms, cubes, radius of the fingers and way the hand shakes (pixels),
 //! first cube. CUBE_DUMP: a file for what was read, all six seconds of it, to try other rules on (`tumble_rules`).
 //! CUBE_LAMP: the lamp's colour, as "1.3,1,0.55".
-//! [Claude Opus 5.6, 2026-12-26]
+//! CUBE_TURNS: seconds between two turns of a layer, made from the second second on while the cube is tumbled; the film is then
+//! eight seconds long. [Claude Opus 5.6, 2026-12-26]
 
 use std::io::Write;
 
@@ -15,6 +16,7 @@ use cube_infer::follow::{BoxTracker, CubeFollower};
 use cube_infer::geometry::square_crop;
 use cube_infer::models::Models;
 use cube_infer::output::{Reader, readings_from_output};
+use cube_view::geometry::Turning;
 use drawn::{SIDE, dice, picture};
 
 #[path = "common/drawn.rs"]
@@ -66,6 +68,7 @@ fn main() -> anyhow::Result<()> {
     let first = args.get(6).copied().unwrap_or(0.0) as usize;
     let mut dump = std::env::var_os("CUBE_DUMP").map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let lamp: Vec<f32> = std::env::var("CUBE_LAMP").map_or(Ok(vec![1.0; 3]), |told| told.split(',').map(str::parse).collect())?;
+    let turns: Option<f32> = std::env::var("CUBE_TURNS").ok().map(|told| told.parse()).transpose()?;
     anyhow::ensure!(lamp.len() == 3, "CUBE_LAMP is three numbers: red, green, blue");
     let mut unsolved = Vec::new();
     let folder = std::env::var_os("CUBE_MODELS").ok_or_else(|| anyhow::anyhow!("CUBE_MODELS names the models' folder"))?;
@@ -76,7 +79,7 @@ fn main() -> anyhow::Result<()> {
     let (mut frames, mut boxes, mut read, mut sides, mut fits, mut spent) = (0u32, 0u32, 0u32, 0usize, Vec::new(), 0.0);
     for cube in first..first + cubes {
         let mut seed = (cube as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-        let state = (0..25).fold(solved_state(), |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
+        let mut state = (0..25).fold(solved_state(), |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
         let light: [[f32; 3]; 6] = std::array::from_fn(|_| {
             let bright = 0.7 + 0.4 * dice(&mut seed) as f32;
             std::array::from_fn(|c| bright * lamp[c])
@@ -91,13 +94,33 @@ fn main() -> anyhow::Result<()> {
         let mut fingers = [[0f32; 2]; 2];
         let mut solved = false;
         let (mut placed, mut spin) = (about(axis(&mut seed), dice(&mut seed) as f32 * 6.0), axis(&mut seed));
-        for i in 0..(6.0 * fps) as usize {
+        let mut last = 0;
+        for i in 0..(if turns.is_some() { 8.0 } else { 6.0 } * fps) as usize {
             // The hand changes its mind about the direction twice a second
             if i % (fps / 2.0) as usize == 0 {
                 spin = axis(&mut seed);
                 // Opposite each other on the rim, as a cube is held
                 let a = dice(&mut seed) as f32 * std::f32::consts::TAU;
                 fingers = [a, a + 2.6].map(|a| [240.0 + 105.0 * a.cos(), 240.0 + 105.0 * a.sin()]);
+            }
+            // A turn takes a tenth of a second, and the last one is over a second before the end
+            let each = turns.map_or(0, |turns| (turns * fps) as usize).max(1);
+            let (since, whole) = (i.wrapping_sub((2.0 * fps) as usize), (fps / 10.0) as usize);
+            let turned = turns.is_some() && i >= (2.0 * fps) as usize && i < (7.0 * fps) as usize - each;
+            if turned && since.is_multiple_of(each) {
+                let mv = (dice(&mut seed) * 15.0) as usize % 15;
+                // Never the same side twice
+                last = if mv / 3 >= last / 3 { mv + 3 } else { mv };
+            }
+            let turning = (turned && since % each < whole).then(|| {
+                let quarters = [1.0, 2.0, -1.0][last % 3];
+                Turning::of_face(last / 3, quarters * (since % each + 1) as f32 / (whole + 1) as f32 * std::f32::consts::FRAC_PI_2)
+            });
+            if turned && since % each == whole {
+                state = apply_move(&state, last);
+                if let Some(dump) = &mut dump {
+                    writeln!(dump, "turn {last}")?;
+                }
             }
             let away = |t: f32| [shake * (t * 13.0).sin(), shake * 0.7 * (t * 17.0).cos()];
             // The light gathered while the shutter is open: a picture about every 3 degrees, their mean
@@ -113,7 +136,7 @@ fn main() -> anyhow::Result<()> {
                         scope.spawn({
                             let (state, light, fingers) = (&state, &light, &fingers);
                             let moved = away(i as f32 / fps + exposure * p as f32 / parts as f32);
-                            move || held(&picture(state, None, pose, light, &mut own), moved, fingers, radius)
+                            move || held(&picture(state, turning, pose, light, &mut own), moved, fingers, radius)
                         })
                     })
                     .collect();

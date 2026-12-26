@@ -25,7 +25,7 @@ impl DelayedTracker {
     pub fn new(start: State) -> Self {
         DelayedTracker {
             // The reader's word on each face's rotation is heeded: without it a D turn of a solved cube reads as a U'
-            tracker: LiveTracker::new(start, TrackerOptions { ordered: true, ..TrackerOptions::default() }),
+            tracker: LiveTracker::new(start, TrackerOptions { ordered: true, past_opposite: true, ..TrackerOptions::default() }),
             confirmed: Vec::new(),
             ages: Vec::new(),
             last: Vec::new(),

@@ -8,6 +8,7 @@ pub mod kind;
 pub mod live;
 pub mod mirror;
 pub mod motion;
+pub mod naming;
 pub mod orientation;
 pub mod pipeline;
 pub mod present;

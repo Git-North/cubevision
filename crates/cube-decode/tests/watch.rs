@@ -1,5 +1,6 @@
 //! The cube in front of a camera: solved, mixed, and mixed further. [Claude Opus 5.6, 2026-12-24]
 use cube_decode::kind::Kind;
+use cube_decode::naming::names;
 use cube_decode::state::{ROT, apply_move, solved_state};
 use cube_decode::watch::Watch;
 use cube_decode::{FaceReading, State};
@@ -112,6 +113,29 @@ fn a_cube_three_stickers_off_is_found_out() {
         film.all_round(&solved_state());
     }
     assert_eq!((film.watch.known(), *film.watch.state()), (true, solved_state()));
+}
+
+/// Breaks if a reader that takes the whole cube for one held another way, for a few pictures, makes the app write turns that nobody
+/// made, or if a slice turned for real, which looks nearly the same, is then not written. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn a_cube_held_another_way_for_a_moment_is_no_turn() {
+    let mixed = turned(&solved_state(), &MIX);
+    let mut film = Film::new();
+    film.all_round(&mixed);
+    assert!(film.watch.known());
+    for (way, (_, to)) in names().iter().enumerate().skip(1) {
+        let mut seen: State = std::array::from_fn(|i| mixed[to[i]]);
+        // The reader names the middles as it takes them
+        (0..6).for_each(|f| seen[f * 9 + 4] = f as u8);
+        film.show(&seen, [0, 1, 2], 6);
+        film.show(&mixed, [3, 4, 2], 6);
+        assert!(film.watch.written().is_empty() && *film.watch.state() == mixed, "way {way}: {:?}", film.watch.written());
+    }
+    let sliced = turned(&mixed, &[4, 13]);
+    film.show(&sliced, [0, 1, 2], 25);
+    let mut written = film.watch.written();
+    written.sort_unstable();
+    assert_eq!((written, *film.watch.state()), (vec![4, 13], sliced));
 }
 
 /// Turns made after the whole cube was seen, with two or three sides in sight: how many wiped the turns written, of how

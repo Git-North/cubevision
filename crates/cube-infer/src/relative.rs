@@ -7,11 +7,10 @@
 //! Why beside the reader and not in its place: the reader finds the sides and sees fingers, and its word still counts. Off
 //! unless switched on, as only drawn cubes were tried. [Claude Opus 5.6, 2026-12-26]
 
-use std::sync::OnceLock;
-
 use anyhow::Result;
 use cube_decode::FaceReading;
-use cube_decode::orientation::{FACE_NORMALS, Mat3, holds, mul, nearest_rotation, transpose};
+use cube_decode::naming::{names, place, turned};
+use cube_decode::orientation::{FACE_NORMALS, Mat3, mul, nearest_rotation, transpose};
 
 use crate::light::{Light, level};
 use crate::output::{Reader, ReaderOutput, readings_from_output};
@@ -64,37 +63,6 @@ const KNOWN: usize = 3;
 const GUESS: f64 = 60.0;
 /// No colour is ever ruled out
 const FLOOR: f64 = 0.02;
-
-/// Where the middle of a sticker is, a cubie being 1 wide: each side row by row, as the reader gives them
-fn place(face: usize, cell: usize) -> [f64; 3] {
-    let (row, col) = ((cell / 3) as f64 - 1.0, (cell % 3) as f64 - 1.0);
-    match face {
-        0 => [col, 1.5, row],
-        1 => [1.5, -row, -col],
-        2 => [col, -row, 1.5],
-        3 => [col, -1.5, -row],
-        4 => [-1.5, -row, col],
-        _ => [-col, -row, -1.5],
-    }
-}
-
-fn turned(m: &Mat3, p: &[f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| (0..3).map(|k| m[i * 3 + k] * p[k]).sum())
-}
-
-/// What: the 24 ways a cube can be taken for itself turned as a whole, and where each takes every sticker (side * 9 + cell).
-/// The first is the one that changes nothing. [Claude Opus 5.6, 2026-12-26]
-fn names() -> &'static [(Mat3, [usize; 54])] {
-    static NAMES: OnceLock<Vec<(Mat3, [usize; 54])>> = OnceLock::new();
-    NAMES.get_or_init(|| {
-        let places: [[f64; 3]; 54] = std::array::from_fn(|i| place(i / 9, i % 9));
-        let near = |p: [f64; 3]| places.iter().position(|q| (0..3).all(|k| (p[k] - q[k]).abs() < 0.1)).unwrap_or(0);
-        let mut all: Vec<_> =
-            holds().iter().map(|hold| (hold.matrix, std::array::from_fn(|i| near(turned(&hold.matrix, &places[i]))))).collect();
-        all.sort_by_key(|(_, to): &(Mat3, [usize; 54])| (0..54).filter(|&i| to[i] != i).count());
-        all
-    })
-}
 
 /// A sticker (side * 9 + cell) and the points of it that are looked at
 type Looked = (usize, Vec<[f64; 2]>);

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::delayed::{DelayedTracker, LAG};
 use crate::kind::Kind;
+use crate::naming::renamed;
 use crate::reading::{FaceReading, State};
 use crate::scan::{SURE, Scan};
 
@@ -139,6 +140,9 @@ impl Watch {
     /// One frame's readings at `t` seconds. True when the cube was worked out from its sides and is not the one followed:
     /// the turns are counted from there on
     pub fn update(&mut self, faces: &[FaceReading], t: f64) -> bool {
+        // A cube that is known tells its sides better than the reader. [Claude Opus 5.6, 2026-12-26]
+        let named = if self.known { renamed(faces, self.tracker.state()) } else { None };
+        let faces = named.as_deref().unwrap_or(faces);
         let settled = self.tracker.update(faces);
         if faces.is_empty() {
             return false;

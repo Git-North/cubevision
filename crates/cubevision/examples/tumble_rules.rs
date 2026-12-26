@@ -1,13 +1,23 @@
-//! What `fast_tumble` read, run through the rules of `Watch` again: how long until each cube is worked out, and how many wrongly.
-//! Why apart: reading takes minutes and these rules milliseconds, so a change of them is tried on the very same readings.
-//! Arguments: the files written with CUBE_DUMP. [Claude Opus 5.6, 2026-12-26]
+//! What `fast_tumble` read, run through the rules of `Watch` again.
+//!
+//! Of a film without turns: how long until each cube is worked out, how many wrongly, and what is written afterwards though nobody
+//! turned a layer. Of one with turns (CUBE_TURNS), where the cube is told at the start: how many turns are written, how late, and
+//! how many that nobody made. Why apart: reading takes minutes and these rules milliseconds, so a change of them is tried on the
+//! very same readings. Arguments: the files written with CUBE_DUMP. CUBE_TELL=1 names each cube with a mistake.
+//! [Claude Opus 5.6, 2026-12-26]
 
 use anyhow::Context;
 use cube_decode::reading::{FaceReading, State};
-use cube_decode::state::solved_state;
+use cube_decode::state::{MOVES, apply_move, solved_state};
 use cube_decode::watch::Watch;
 
-type Cube = (f64, State, Vec<Vec<FaceReading>>);
+struct Cube {
+    fps: f64,
+    state: State,
+    frames: Vec<Vec<FaceReading>>,
+    /// The turns made, each with the frame it was done in
+    turns: Vec<(usize, usize)>,
+}
 
 fn numbers(part: &str) -> anyhow::Result<Vec<f32>> {
     Ok(part.split_whitespace().map(str::parse).collect::<Result<_, _>>()?)
@@ -32,70 +42,151 @@ fn cubes(text: &str) -> anyhow::Result<Vec<Cube>> {
         if let Some(told) = line.strip_prefix("cube ") {
             let told = numbers(told)?;
             anyhow::ensure!(told.len() == 55, "a cube of {} numbers", told.len());
-            found.push((f64::from(told[0]), std::array::from_fn(|i| told[i + 1] as u8), Vec::new()));
+            let state = std::array::from_fn(|i| told[i + 1] as u8);
+            found.push(Cube { fps: f64::from(told[0]), state, frames: Vec::new(), turns: Vec::new() });
+            continue;
+        }
+        let cube = found.last_mut().context("no cube before the first frame")?;
+        if let Some(line) = line.strip_prefix("side ") {
+            cube.frames.last_mut().context("no frame before the first side")?.push(side(line)?);
+        } else if let Some(mv) = line.strip_prefix("turn ") {
+            // Told before the frame that shows it done
+            cube.turns.push((mv.parse()?, cube.frames.len()));
         } else {
-            let frames = &mut found.last_mut().context("no cube before the first frame")?.2;
-            match line.strip_prefix("side ") {
-                Some(line) => frames.last_mut().context("no frame before the first side")?.push(side(line)?),
-                None => frames.push(Vec::new()),
-            }
+            cube.frames.push(Vec::new());
         }
     }
     Ok(found)
 }
 
-fn main() -> anyhow::Result<()> {
-    for path in std::env::args().skip(1) {
-        let cubes = cubes(&std::fs::read_to_string(&path)?)?;
-        let (mut took, mut wrong, mut later, mut sides, mut longest) = (Vec::new(), 0, 0, [0; 7], 0.0f64);
-        let (mut spent, mut pictures) = (0.0, 0u32);
-        // When all six sides had been read once, and when the rules called all six seen
-        let (mut once, mut seen) = (Vec::new(), Vec::new());
-        for (fps, state, frames) in &cubes {
-            let (mut watch, mut found) = (Watch::new(solved_state()), None);
-            let (mut middles, mut read, mut all) = ([false; 6], false, false);
-            for (i, faces) in frames.iter().enumerate() {
-                faces.iter().for_each(|face| middles[face.center as usize % 6] = true);
-                if !read && middles == [true; 6] {
-                    read = true;
-                    once.push(i as f64 / fps);
-                }
-                let started = std::time::Instant::now();
-                let new = watch.update(faces, i as f64 / fps);
-                if found.is_none() {
-                    longest = longest.max(started.elapsed().as_secs_f64());
-                    (spent, pictures) = (spent + started.elapsed().as_secs_f64(), pictures + 1);
-                }
-                if !all && watch.sides() == 6 {
-                    all = true;
-                    seen.push(i as f64 / fps);
-                }
-                if new && found.is_none() {
-                    found = Some(i as f64 / fps);
-                    wrong += u32::from(watch.start() != state);
-                }
-            }
-            // Nobody turned a layer: at the end it must still be this cube
-            later += u32::from(found.is_some() && !(watch.known() && watch.state() == state));
-            match found {
-                Some(t) => took.push(t),
-                None => sides[watch.sides()] += 1,
+/// The time by which such a share of them was over
+fn within(times: &mut [f64], share: f64) -> f64 {
+    times.sort_by(f64::total_cmp);
+    times.get((times.len() as f64 * share) as usize).copied().unwrap_or(f64::NAN)
+}
+
+/// What: which of the turns made were written, as pairs of places in the two lists, in order (the longest such row). Two turns of
+/// opposite sides may be written the other way round: that is the same. [Claude Opus 5.6, 2026-12-26]
+fn matched(made: &[usize], written: &[usize]) -> Vec<(usize, usize)> {
+    let mut most = vec![vec![0; written.len() + 1]; made.len() + 1];
+    for i in (0..made.len()).rev() {
+        for j in (0..written.len()).rev() {
+            let both = usize::from(made[i] == written[j]) * (1 + most[i + 1][j + 1]);
+            most[i][j] = both.max(most[i + 1][j]).max(most[i][j + 1]);
+        }
+    }
+    let (mut i, mut j, mut pairs) = (0, 0, Vec::new());
+    while i < made.len() && j < written.len() {
+        if made[i] == written[j] && most[i][j] == 1 + most[i + 1][j + 1] {
+            pairs.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if most[i + 1][j] >= most[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+/// Neighbours of opposite sides in one order, so that U D and D U are the same
+fn in_order(mut turns: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    for i in 1..turns.len() {
+        if turns[i - 1].0 / 3 == turns[i].0 / 3 + 3 {
+            turns.swap(i - 1, i);
+        }
+    }
+    turns
+}
+
+fn names(turns: &[(usize, usize)]) -> String {
+    turns.iter().map(|&(mv, _)| MOVES[mv]).collect::<Vec<_>>().join(" ")
+}
+
+fn without_turns(cubes: &[Cube], tell: bool) {
+    let (mut took, mut wrong, mut sides) = (Vec::new(), 0, [0; 7]);
+    let (mut false_turns, mut lost, mut replaced, mut off, mut after) = (0, 0, 0, 0, 0);
+    for (n, Cube { fps, state, frames, .. }) in cubes.iter().enumerate() {
+        let (mut watch, mut found, mut other) = (Watch::new(solved_state()), None, false);
+        for (i, faces) in frames.iter().enumerate() {
+            let new = watch.update(faces, i as f64 / fps);
+            if found.is_some() {
+                after += 1;
+                off += usize::from(!watch.known() || watch.state() != state);
+                other |= new && watch.start() != state;
+            } else if new {
+                found = Some(i as f64 / fps);
+                wrong += usize::from(watch.start() != state);
             }
         }
-        [&mut took, &mut once, &mut seen].into_iter().for_each(|times| times.sort_by(f64::total_cmp));
-        let half = |times: &[f64]| times.get(times.len() / 2).copied().unwrap_or(f64::NAN);
-        let part = |share: f64| took.get((took.len() as f64 * share) as usize).copied().unwrap_or(f64::NAN);
-        println!(
-            "{path}: {}/{} worked out, {wrong} wrong | half within {:.2} s, 9 of 10 within {:.2} s (all six sides read once {:.2} s, seen {:.2} s) | not so at the end {later} | open, by sides seen {sides:?} | a picture {:.2} ms, the longest {:.1}",
-            took.len(),
-            cubes.len(),
-            part(0.5),
-            part(0.9),
-            half(&once),
-            half(&seen),
-            spent / f64::from(pictures.max(1)) * 1000.0,
-            longest * 1000.0
-        );
+        let Some(t) = found else {
+            sides[watch.sides()] += 1;
+            continue;
+        };
+        took.push(t);
+        let written = !watch.written().is_empty();
+        let gone = !watch.known() || watch.state() != state;
+        (false_turns, lost, replaced) = (false_turns + usize::from(written), lost + usize::from(gone), replaced + usize::from(other));
+        if tell && (written || gone) {
+            println!("  cube {n}: {:?}", watch.written().iter().map(|&m| MOVES[m]).collect::<Vec<_>>());
+        }
+    }
+    println!(
+        "  worked out {} of {}, {wrong} wrongly, half within {:.2} s, 9 of 10 within {:.2} s; open by sides seen {sides:?}",
+        took.len(),
+        cubes.len(),
+        within(&mut took, 0.5),
+        within(&mut took, 0.9)
+    );
+    println!(
+        "  then: turns written that nobody made {false_turns}, another cube taken {replaced}, not so at the end {lost}, not so {:.1} % of the time",
+        f64::from(off as u32) / f64::from(after.max(1)) * 100.0
+    );
+}
+
+fn with_turns(cubes: &[Cube], tell: bool) {
+    let (mut made, mut right, mut extra, mut late, mut end, mut anew) = (0, 0, 0, Vec::new(), 0, 0);
+    for (n, Cube { fps, state, frames, turns }) in cubes.iter().enumerate() {
+        let (mut watch, mut written) = (Watch::new(*state), Vec::new());
+        let mut before = 0;
+        for (i, faces) in frames.iter().enumerate() {
+            if watch.update(faces, i as f64 / fps) {
+                (anew, before) = (anew + 1, 0);
+            }
+            let now = watch.written();
+            written.extend(now[before.min(now.len())..].iter().map(|&mv| (mv, i)));
+            before = now.len();
+        }
+        let (turns, written) = (in_order(turns.clone()), in_order(written));
+        let moves = |list: &[(usize, usize)]| list.iter().map(|&(mv, _)| mv).collect::<Vec<_>>();
+        let pairs = matched(&moves(&turns), &moves(&written));
+        made += turns.len();
+        right += pairs.len();
+        extra += written.len() - pairs.len();
+        late.extend(pairs.iter().map(|&(i, j)| (written[j].1 as f64 - turns[i].1 as f64) / fps));
+        let so = turns.iter().fold(*state, |state, &(mv, _)| apply_move(&state, mv));
+        let good = watch.known() && *watch.state() == so;
+        end += usize::from(good);
+        if tell && (!good || pairs.len() != turns.len() || written.len() != turns.len()) {
+            println!("  cube {n}{}: made {} | written {}", if good { "" } else { " LOST" }, names(&turns), names(&written));
+        }
+    }
+    println!(
+        "  turns made {made}, written {right}, missed {}, written that nobody made {extra}; written after {:.2} s, 9 of 10 within {:.2} s",
+        made - right,
+        within(&mut late, 0.5),
+        within(&mut late, 0.9)
+    );
+    println!("  cubes right at the end {end} of {}, worked out anew {anew} times", cubes.len());
+}
+
+fn main() -> anyhow::Result<()> {
+    let tell = std::env::var("CUBE_TELL").is_ok_and(|on| on == "1");
+    for path in std::env::args().skip(1) {
+        println!("{path}");
+        let cubes = cubes(&std::fs::read_to_string(&path)?)?;
+        let turned = cubes.iter().any(|cube| !cube.turns.is_empty());
+        if turned { with_turns(&cubes, tell) } else { without_turns(&cubes, tell) }
     }
     Ok(())
 }

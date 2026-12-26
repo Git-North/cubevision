@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::*;
 use cube_core::{Cube, ORIENTATIONS};
-use cube_decode::live::{LiveTracker, ScrambleFollower, ScrambleProgress, TrackerOptions, append_move, undo_moves};
+use cube_decode::live::{LiveTracker, ScrambleFollower, ScrambleProgress, TrackerOptions, append_move, append_past_opposite, undo_moves};
 use cube_decode::state::{MOVES, hash_of, state_of};
 use serde_json::Value;
 
@@ -131,4 +131,15 @@ fn moves_append_and_undo_as_typescript() {
         assert_eq!(moves.iter().fold(Vec::new(), |acc, &m| append_move(&acc, m)), usizes(appended), "{moves:?}");
         assert_eq!(undo_moves(&moves), usizes(undone), "{moves:?}");
     }
+}
+
+/// Breaks if two pairs of opposite turns that undo each other stay as four turns, or turns are merged that do not belong together.
+/// [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn turns_are_merged_past_the_opposite_side() {
+    let all = |moves: &[usize]| moves.iter().fold(Vec::new(), |acc, &m| append_past_opposite(&acc, m));
+    // F2 B2 F2 B2, U D U', U D U, U R U', U U'
+    assert_eq!(all(&[7, 16, 7, 16]), Vec::<usize>::new());
+    assert_eq!((all(&[0, 9, 2]), all(&[0, 9, 0])), (vec![9], vec![1, 9]));
+    assert_eq!((all(&[0, 3, 2]), all(&[0, 2])), (vec![0, 3, 2], vec![]));
 }
