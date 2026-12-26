@@ -50,6 +50,11 @@ version = "0.15"
 default-features = false
 features = ["xdg-portal", "async-std"]
 
+# Whether the window is covered, which only macOS tells; the versions the window library brings along
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
+
 [dev-dependencies]
 # serve's tests make a small video with GStreamer, as cube-capture's do
 gstreamer = "0.25"

@@ -25,6 +25,7 @@ use anyhow::{Context, Result, bail};
 use cube_capture::{Camera as Capture, CameraRequest, CameraShape, Image, Shot, VideoOptions, VideoReader};
 use cube_decode::pipeline::{AnalyzeOptions, VisionResult, analyze_readings};
 use cube_infer::follow::Detector;
+use cube_infer::light::Unlit;
 use cube_infer::models::Models;
 use cube_infer::output::Reader;
 use cube_solves::How;
@@ -64,6 +65,12 @@ pub struct ServeOptions {
     /// The pages that may drive it (their Origin); requests from others are refused
     pub origins: Vec<String>,
     pub camera: CameraConfig,
+}
+
+/// The reader with the light learnt in live mode taken out: the timer's camera is the same one. Looked up for each solve, so
+/// that what was just learnt counts. [Claude Opus 5.6, 2026-12-26]
+fn unlit<R: Reader>(reader: R) -> Unlit<R> {
+    Unlit { reader, light: crate::lamp::load(crate::lamp::file().as_deref()) }
 }
 
 /// Parses W:H:X:Y
@@ -371,7 +378,7 @@ fn work<D: Detector, R: Reader>(
 
     struct Solve<'m, D: Detector, R: Reader> {
         number: u64,
-        frames: FrameLoop<&'m mut D, &'m mut R>,
+        frames: FrameLoop<&'m mut D, Unlit<&'m mut R>>,
         scramble: String,
         hold: &'static str,
         origin: Instant,
@@ -524,7 +531,7 @@ fn work<D: Detector, R: Reader>(
                         let origin = at.checked_sub(PREROLL).unwrap_or(at);
                         let mut s = Solve {
                             number,
-                            frames: FrameLoop::new(&mut *detector, &mut *reader, &a.scramble, Some(a.hold), 1),
+                            frames: FrameLoop::new(&mut *detector, unlit(&mut *reader), &a.scramble, Some(a.hold), 1),
                             scramble: a.scramble.clone(),
                             hold: a.hold,
                             origin,

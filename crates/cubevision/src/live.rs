@@ -28,6 +28,7 @@ use eframe::egui;
 use crate::cubes::{self, Glide, Look};
 use crate::finished::Finished;
 use crate::guide::Guide;
+use crate::lamp::{self, Lamp, Stage};
 use crate::rest::Rest;
 use crate::saving::Saver;
 use crate::theme::{self, Chip};
@@ -55,6 +56,8 @@ pub struct LiveOptions {
     pub choices: Option<PathBuf>,
     /// Where finished solves go; None: they are not kept
     pub saver: Option<Saver>,
+    /// Where the light learnt is kept; None: nowhere. [Claude Opus 5.6, 2026-12-26]
+    pub light: Option<PathBuf>,
     pub snapshot: Snapshot,
 }
 
@@ -132,6 +135,11 @@ struct Shared {
     device: String,
     note: Option<String>,
     dropped: u64,
+    /// The lesson in the cube's colours, while there is one, and whether a light learnt is taken out. [Claude Opus 5.6, 2026-12-26]
+    lesson: Option<Stage>,
+    corrected: bool,
+    /// The camera is off because nobody can see the window. [Claude Opus 5.6, 2026-12-26]
+    paused: bool,
 }
 
 impl Shared {
@@ -214,6 +222,13 @@ pub(crate) fn preview(image: &Image, mirror: bool) -> (Vec<u8>, usize, usize) {
     (out, width, height)
 }
 
+/// Where a box of the frame is in the picture shown, as shares of its width and height
+fn in_picture(boxed: &BoxF, image: &Image, mirror: bool) -> [f32; 4] {
+    let (w, h) = (image.width as f64, image.height as f64);
+    let x = if mirror { 1.0 - (boxed.x + boxed.w) / w } else { boxed.x / w };
+    [x as f32, (boxed.y / h) as f32, (boxed.w / w) as f32, (boxed.h / h) as f32]
+}
+
 /// What a cube shows whose pieces are of this kind, in the kind's colour numbers. [Claude Opus 5.6, 2026-12-24]
 fn shown_by(kind: &Kind, cube: &Cube) -> State {
     cube.stickers().map(|sticker| kind.look[sticker as usize])
@@ -225,6 +240,30 @@ struct Asked {
     reset: AtomicBool,
     undo: AtomicBool,
     stop: AtomicBool,
+    /// Nobody can see the window: it is minimized, or others cover it whole
+    hidden: AtomicBool,
+    lamp: Mutex<Vec<lamp::Ask>>,
+}
+
+/// How long the window is hidden, and the cube not turned, before the camera is let go. Why not at once: a solve goes on with a
+/// timer over the window, and one looks at another window for a moment. [Claude Opus 5.6, 2026-12-26]
+const UNWATCHED: Duration = Duration::from_secs(30);
+
+/// Since when nobody has needed the camera. [Claude Opus 5.6, 2026-12-26]
+#[derive(Default)]
+struct Unwatched {
+    since: Option<Instant>,
+    turns: usize,
+}
+
+impl Unwatched {
+    /// Whether the camera can be let go, `now` that the window is `hidden` or not and so many turns were seen
+    fn long(&mut self, hidden: bool, turns: usize, now: Instant) -> bool {
+        if !hidden || turns != self.turns {
+            (self.since, self.turns) = (None, turns);
+        }
+        hidden && now.duration_since(*self.since.get_or_insert(now)) >= UNWATCHED
+    }
 }
 
 fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, asked: &Asked, ctx: &egui::Context) -> Result<()> {
@@ -261,8 +300,32 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     // What need not be read again, and what need not be drawn again
     let (mut rest, mut view, mut in_sight) = (Rest::default(), Rest::default(), false);
     let (began, mut last) = (Instant::now(), Instant::now());
+    let mut lamp = Lamp::new(options.light.clone());
+    let mut unwatched = Unwatched::default();
     while !asked.stop.load(Ordering::Relaxed) {
+        // Nobody watches: the camera is closed, its light goes out, and it opens again with the window. A mixed cube is then
+        // worked out anew by itself if it was turned meanwhile. [Claude Opus 5.6, 2026-12-26]
+        let turns = watch.written().len() + watch.pending().len();
+        if frames.camera.is_some() && unwatched.long(asked.hidden.load(Ordering::Relaxed), turns, Instant::now()) {
+            frames.camera = None;
+            shared.lock().unwrap().paused = true;
+            while asked.hidden.load(Ordering::Relaxed) && !asked.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if asked.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            frames = Frames::open(&options.source)?.0;
+            shared.lock().unwrap().paused = false;
+            follower.boxes.reset();
+            (rest, view, last, unwatched) = (Rest::default(), Rest::default(), Instant::now(), Unwatched::default());
+        }
         let Some(image) = frames.next()? else { continue };
+        let taught = lamp.teaching();
+        lamp.heed(&asked.lamp)?;
+        if taught != lamp.teaching() {
+            rest = Rest::default();
+        }
         if asked.reset.load(Ordering::Relaxed) {
             // Both under the lock: the window heeds nothing it is told until this is done (see `LiveScreen::show`).
             // [Claude Opus 5.6, 2026-12-24]
@@ -288,7 +351,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         let frame = Frame { data: &image.data, width: image.width, height: image.height };
         // The cube did not move, no turn is waiting to be settled, and the cube is known or out of sight: not read again. Drawn
         // again only if something else in the picture moved. [Claude Opus 5.6, 2026-12-25]
-        let settled = watch.pending().is_empty() && (watch.known() || !in_sight);
+        let settled = !lamp.teaching() && watch.pending().is_empty() && (watch.known() || !in_sight);
         if rest.skips(&frame, settled) {
             last = Instant::now();
             if !view.skips(&frame, true) {
@@ -301,9 +364,25 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         let boxed = follower.crop(&frame)?;
         in_sight = boxed.is_some();
         rest.read(&frame, boxed.as_ref());
+        // The six sides shown in a lesson are no solve: they are not followed. [Claude Opus 5.6, 2026-12-26]
+        if lamp.teaching() {
+            let crop = boxed.as_ref().map(|boxed| square_crop(&frame, boxed, reader.size()));
+            {
+                let mut shared = shared.lock().unwrap();
+                shared.preview = Some(preview(&image, mirror));
+                shared.boxed = boxed.map(|b| in_picture(&b, &image, mirror));
+            }
+            lamp.see(crop, &mut reader, |stage| {
+                shared.lock().unwrap().lesson = Some(stage);
+                ctx.request_repaint();
+            })?;
+            continue;
+        }
         let (mut faces, mut turning, mut tells_hold) = (Vec::new(), false, None);
         if let Some(boxed) = &boxed {
-            let out = reader.read(&[&square_crop(&frame, boxed, reader.size())])?.remove(0);
+            let mut crop = square_crop(&frame, boxed, reader.size());
+            lamp.light.remove(&mut crop);
+            let out = reader.read(&[&crop])?.remove(0);
             faces = readings_from_output(&out, reader.ordered(), false).into_iter().map(|face| kind.reading(face)).collect();
             turning = out.turning > TURNING;
             follower.read(!faces.is_empty() || turning);
@@ -342,11 +421,8 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
 
         let mut shared = shared.lock().unwrap();
         shared.preview = Some(preview(&image, mirror));
-        shared.boxed = boxed.map(|b: BoxF| {
-            let (w, h) = (image.width as f64, image.height as f64);
-            let x = if mirror { 1.0 - (b.x + b.w) / w } else { b.x / w };
-            [x as f32, (b.y / h) as f32, (b.w / w) as f32, (b.h / h) as f32]
-        });
+        shared.boxed = boxed.map(|b| in_picture(&b, &image, mirror));
+        (shared.lesson, shared.corrected) = (None, !lamp.light.is_none());
         shared.faces = faces.len();
         shared.turning = turning;
         shared.held = spin.held();
@@ -526,6 +602,16 @@ impl LiveScreen {
         }
     }
 
+    /// What: something asked of the lesson in the cube's colours. The cube is looked at anew after it: what was read in the light
+    /// before is worth nothing. [Claude Opus 5.6, 2026-12-26]
+    fn ask_lamp(&mut self, ask: lamp::Ask) {
+        self.asked.lamp.lock().unwrap().push(ask);
+        if matches!(ask, lamp::Ask::Leave | lamp::Ask::Forget) {
+            self.shared.lock().unwrap().lesson = None;
+            self.start_again();
+        }
+    }
+
     fn start_again(&mut self) {
         self.asked.reset.store(true, Ordering::Relaxed);
         self.start = self.told.clone();
@@ -543,6 +629,31 @@ impl LiveScreen {
         }
         self.cube.look = self.guide.look();
         self.cube.hint = self.guide.hint().filter(|_| leads);
+    }
+
+    /// The way into the lesson, and back to the colours as the camera gives them. Only for the usual cube: of another it isn't
+    /// known here what each side should look like. [Claude Opus 5.6, 2026-12-26]
+    fn colours_menu(&mut self, ui: &mut egui::Ui, corrected: bool, ready: bool) {
+        let usual = self.kind.is_usual();
+        ui.add_enabled_ui(ready && usual, |ui| {
+            let menu = ui.menu_button("Colours", |ui| {
+                if ui
+                    .button("Learn my colours")
+                    .on_hover_text("Show a solved cube, side by side, so its colours are read right in your light")
+                    .clicked()
+                {
+                    self.ask_lamp(lamp::Ask::Begin);
+                    ui.close();
+                }
+                if corrected && ui.button("Forget what was learnt").clicked() {
+                    self.ask_lamp(lamp::Ask::Forget);
+                    ui.close();
+                }
+            });
+            if !usual {
+                menu.response.on_disabled_hover_text("Choose the usual cube in the cube builder first");
+            }
+        });
     }
 
     /// The moves written, those that may still change in grey. [Claude Opus 5.6, 2026-12-24]
@@ -586,10 +697,20 @@ impl Screen for LiveScreen {
                 i.key_pressed(egui::Key::Escape),
             )
         });
-        if again {
+        // In a lesson the keys are its own. [Claude Opus 5.6, 2026-12-26]
+        let lesson = self.shared.lock().unwrap().lesson.clone();
+        if let Some(stage) = &lesson {
+            let space = ctx.input(|i| i.key_pressed(egui::Key::Space));
+            match stage {
+                Stage::Side { .. } if space => self.ask_lamp(lamp::Ask::Take),
+                Stage::Side { .. } if back => self.ask_lamp(lamp::Ask::Back),
+                Stage::Over(_) if space => self.ask_lamp(lamp::Ask::Leave),
+                _ => {}
+            }
+        } else if again {
             self.start_again();
         }
-        if back {
+        if back && lesson.is_none() {
             self.asked.undo.store(true, Ordering::Relaxed);
         }
         let (
@@ -684,7 +805,9 @@ impl Screen for LiveScreen {
         self.cube.held = self.glide.held();
 
         let camera = self.camera;
+        let corrected = self.shared.lock().unwrap().corrected;
         let home = theme::top_bar(ctx, "Live", theme::LIVE, |ui| {
+            self.colours_menu(ui, corrected, lesson.is_none() && error.is_none() && !device.is_empty());
             if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Flip the picture like a mirror").changed() {
                 self.mirror.store(mirror, Ordering::Relaxed);
             }
@@ -713,6 +836,9 @@ impl Screen for LiveScreen {
         if !self.kind.is_usual() {
             facts.push("Following the cube you painted".to_owned());
         }
+        if corrected {
+            facts.push("Colours corrected for your light".to_owned());
+        }
         facts.extend(self.saver.as_ref().and_then(Saver::last));
         theme::foot(ctx, &facts);
 
@@ -723,6 +849,12 @@ impl Screen for LiveScreen {
             .resizable(false)
             .exact_width((ctx.screen_rect().width() * 0.42).clamp(340.0, 580.0))
             .show(ctx, |ui| {
+                if let Some(stage) = &lesson {
+                    if let Some(ask) = lamp::panel(ui, stage, boxed.is_some()) {
+                        self.ask_lamp(ask);
+                    }
+                    return;
+                }
                 let shown = self.guide.choices.shown;
                 let room = egui::vec2(ui.available_width(), ui.available_height() * if shown { 0.38 } else { 0.5 });
                 cubes::show(ui, &mut self.cube, room, self.look.second(), &cube_view::IDENTITY);
@@ -775,7 +907,9 @@ impl Screen for LiveScreen {
                 frame_box(ui, rect, boxed, if faces > 0 { theme::GOOD } else { theme::WARNING });
             }
             ui.add_space(4.0);
+            let paused = self.shared.lock().unwrap().paused;
             let (colour, what) = match (boxed.is_some(), faces, turning) {
+                _ if paused => (theme::FAINT, "Opening the camera again…".to_owned()),
                 (false, _, _) => (theme::FAINT, "Can't see a cube".to_owned()),
                 (true, 0, true) => (theme::BLUE, "A layer is turning".to_owned()),
                 (true, 0, false) if unread => {
@@ -794,6 +928,10 @@ impl Screen for LiveScreen {
             });
         });
         if home || escape { Next::Home } else { Next::Stay }
+    }
+
+    fn hidden(&mut self, hidden: bool) {
+        self.asked.hidden.store(hidden, Ordering::Relaxed);
     }
 
     fn leave(&mut self) {
@@ -869,6 +1007,79 @@ mod tests {
         let words = (60..120).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
         assert!((screen.cube.held[0][0] - 1.0).abs() < 0.01, "switched off, it stays still: {:?}", screen.cube.held);
         assert!(!words.lines().any(|line| line == "Back"), "{words}");
+    }
+
+    /// Pictures of the lesson, to look at: CUBE_PICTURES names their folder. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    #[ignore = "needs CUBE_PICTURES and a GPU"]
+    fn pictures_of_the_lesson() {
+        let folder = PathBuf::from(std::env::var("CUBE_PICTURES").expect("CUBE_PICTURES names a folder"));
+        let stages =
+            [Stage::Side { side: 4, taken: 4, taking: false }, Stage::Learning(0.4), Stage::Over(lamp::Outcome::Better(0.31, 0.88))];
+        for (i, stage) in stages.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::None)), Some(&Cube::solved()), None);
+            {
+                let mut shared = screen.shared.lock().unwrap();
+                (shared.device, shared.lesson, shared.boxed) = ("cpu".to_owned(), Some(stage), Some([0.3, 0.2, 0.4, 0.6]));
+            }
+            crate::pictured::picture(&ctx, &folder.join(format!("lesson{i}.png")), [1100, 700], |ctx| _ = screen.show(ctx)).unwrap();
+        }
+    }
+
+    /// Breaks if the camera is let go while someone looks or turns the cube, or never is. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn the_camera_rests_when_nobody_watches() {
+        let (start, mut unwatched) = (Instant::now(), Unwatched::default());
+        let mut at = |hidden, turns, seconds| unwatched.long(hidden, turns, start + Duration::from_secs(seconds));
+        assert!(!at(false, 0, 0) && !at(true, 0, 100) && !at(true, 0, 129));
+        assert!(at(true, 0, 130), "half a minute unseen");
+        assert!(!at(true, 1, 131) && !at(true, 1, 160), "a turn: the solve goes on without the window");
+        assert!(at(true, 1, 161));
+        assert!(!at(false, 1, 162) && !at(true, 1, 163));
+    }
+
+    /// Breaks if the lesson in the colours can't be started, gone through with the keys, or left, or if its words can't be read.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn the_colours_are_learnt_from_the_screen() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::None)), None, None);
+        screen.shared.lock().unwrap().device = "cpu".to_owned();
+        let asked = |screen: &LiveScreen| std::mem::take(&mut *screen.asked.lamp.lock().unwrap());
+        click(&mut screen, &ctx, "Colours");
+        click(&mut screen, &ctx, "Learn my colours");
+        assert_eq!(asked(&screen), [lamp::Ask::Begin]);
+        let set = |screen: &LiveScreen, stage| screen.shared.lock().unwrap().lesson = Some(stage);
+        set(&screen, Stage::Side { side: 4, taken: 4, taking: false });
+        let words = drawn(&mut screen, &ctx, 6.0);
+        assert!(words.contains("Hold the orange side") && words.contains("Side 5 of 6") && words.contains("can't see a cube"), "{words}");
+        let press = |screen: &mut LiveScreen, key| {
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |ctx| {
+                screen.show(ctx);
+            });
+            asked(screen)
+        };
+        assert_eq!(press(&mut screen, egui::Key::Space), [lamp::Ask::Take]);
+        assert_eq!(press(&mut screen, egui::Key::Backspace), [lamp::Ask::Back]);
+        assert!(!screen.asked.reset.load(Ordering::Relaxed) && !screen.asked.undo.load(Ordering::Relaxed), "the cube's keys rest");
+        set(&screen, Stage::Learning(0.4));
+        assert!(drawn(&mut screen, &ctx, 7.0).contains("Learning your colours"));
+        for (outcome, said) in [
+            (lamp::Outcome::Better(0.31, 0.88), "31 % surely before, and 88 % now"),
+            (lamp::Outcome::Fine(0.9), "nothing was changed"),
+            (lamp::Outcome::Unclear, "aren't clear"),
+        ] {
+            set(&screen, Stage::Over(outcome));
+            let words = drawn(&mut screen, &ctx, 8.0);
+            assert!(words.contains(said), "{words}");
+        }
+        click(&mut screen, &ctx, "Done");
+        assert_eq!(asked(&screen), [lamp::Ask::Leave]);
+        assert!(screen.shared.lock().unwrap().lesson.is_none() && screen.asked.reset.load(Ordering::Relaxed));
     }
 
     /// Breaks if a mixed cube is shown as a solved one while it is being read, if the screen does not say what to do then, or if

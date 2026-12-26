@@ -197,6 +197,31 @@ pub fn own_temporary(folder: &Path, name: &str) -> std::io::Result<std::fs::File
     Ok(file)
 }
 
+/// What: whether nobody can see the window: it is minimized, or on a Mac also covered whole by others or on another desktop. Why
+/// macOS is asked itself: egui does not hand on what winit is told of it, nor there that a window is minimized. Windows and
+/// Linux say nothing of windows that are covered. [Claude Opus 5.6, 2026-12-26]
+pub fn hidden(ctx: &eframe::egui::Context, frame: &eframe::Frame) -> bool {
+    ctx.input(|i| i.viewport().minimized == Some(true)) || covered(frame)
+}
+
+/// Whether macOS shows nothing of the window. [Claude Opus 5.6, 2026-12-26]
+#[cfg(target_os = "macos")]
+fn covered(frame: &eframe::Frame) -> bool {
+    use objc2_app_kit::{NSView, NSWindowOcclusionState};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else { return false };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return false };
+    // SAFETY: winit's own view, alive as long as `frame` is, and this is the window's thread: `update` is called on no other
+    let window = unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window();
+    window.is_some_and(|window| !window.occlusionState().contains(NSWindowOcclusionState::Visible))
+}
+
+/// The other systems do not tell. [Claude Opus 5.6, 2026-12-26]
+#[cfg(not(target_os = "macos"))]
+fn covered(_frame: &eframe::Frame) -> bool {
+    false
+}
+
 /// The package winget installs GStreamer from (Windows only)
 pub const WINGET_ID: &str = "gstreamerproject.gstreamer";
 

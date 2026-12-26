@@ -472,6 +472,7 @@ impl Home {
                         look: self.look.clone(),
                         start: None,
                         choices: self.file.as_ref().and_then(|_| Choices::file()),
+                        light: self.file.as_ref().and_then(|_| crate::lamp::file()),
                         saver: self.saver.clone(),
                         snapshot: Snapshot::default(),
                     },
@@ -919,9 +920,10 @@ struct Shell {
 }
 
 impl eframe::App for Shell {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         match &mut self.screen {
             Some(screen) => {
+                screen.hidden(crate::platform::hidden(ctx, frame));
                 if screen.show(ctx) == Next::Home {
                     screen.leave();
                     self.screen = None;

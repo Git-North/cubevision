@@ -6,6 +6,7 @@ pub mod follow;
 pub mod geometry;
 pub mod graph;
 mod kept;
+pub mod light;
 pub mod models;
 pub mod output;
 pub mod providers;

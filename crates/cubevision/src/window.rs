@@ -132,6 +132,8 @@ pub enum Next {
 pub trait Screen {
     /// Draws the screen for this frame of the window
     fn show(&mut self, ctx: &egui::Context) -> Next;
+    /// Told before each frame whether nobody can see the window. [Claude Opus 5.6, 2026-12-26]
+    fn hidden(&mut self, _hidden: bool) {}
     /// The screen is left: what it started (a camera, a thread) is let go
     fn leave(&mut self) {}
 }

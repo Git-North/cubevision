@@ -17,11 +17,14 @@ pub mod guide_view;
 pub mod json;
 pub mod label;
 pub mod label_window;
+pub mod lamp;
 pub mod learn_window;
 pub mod live;
 pub mod map_window;
 pub mod needs;
 pub mod painting;
+#[cfg(test)]
+mod pictured;
 pub mod platform;
 pub mod progress;
 pub mod read;

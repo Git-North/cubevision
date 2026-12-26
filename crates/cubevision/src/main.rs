@@ -394,6 +394,7 @@ fn live(args: &LiveArgs) -> Result<bool> {
         look: Arc::default(),
         start: args.from.clone(),
         choices: cubevision::choices::Choices::file(),
+        light: cubevision::lamp::file(),
         // The window's own
         saver: None,
         snapshot: Snapshot::new(args.shared.screenshot.clone(), args.shared.after),
