@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use crate::kind::{CORNERS, EDGES, Kind, Pieces};
+use crate::naming::{Board, Named, Votes, names};
 use crate::reading::{FaceReading, State};
 use crate::state::{ROT, source};
 
@@ -173,6 +174,8 @@ pub struct Scan {
     sides: [Side; 6],
     /// Another picture of a side, read since, and how many times in a row: a turn, or something in the way
     others: [(Side, u32); 6],
+    /// What the pictures say of the names of the sides. [Claude Opus 5.6, 2026-12-26]
+    votes: Votes,
 }
 
 impl Scan {
@@ -182,6 +185,52 @@ impl Scan {
 
     pub fn clear(&mut self) {
         *self = Scan::new(self.kind.clone());
+    }
+
+    /// What: a picture's readings with their sides named as the sides seen so far have it (see `naming`), to be given to `update`.
+    /// [Claude Opus 5.6, 2026-12-26]
+    pub fn named(&mut self, faces: &[FaceReading]) -> Vec<FaceReading> {
+        let mut board: Board = [None; 54];
+        for (f, side) in self.sides.iter().enumerate().filter(|(_, side)| side.readings > 0.0) {
+            for (i, cell) in side.mean().iter().enumerate() {
+                board[f * 9 + ROT[side.turned()][i]] = cell.map(|logs| {
+                    let p = logs.map(f64::exp);
+                    let sum: f64 = p.iter().sum();
+                    p.map(|p| p / sum)
+                });
+            }
+        }
+        match self.votes.name(faces, &board) {
+            Named::So(faces) => faces,
+            Named::Anew(way, faces) => {
+                self.name_anew(&names()[way].1);
+                faces
+            }
+        }
+    }
+
+    /// Whether the pictures agree on which side is which
+    pub fn agreed(&self) -> bool {
+        self.votes.agreed()
+    }
+
+    /// The sides seen so far get other names: `to` tells where each sticker goes
+    fn name_anew(&mut self, to: &[usize; 54]) {
+        let before = (std::mem::take(&mut self.sides), std::mem::take(&mut self.others));
+        for (f, (side, other)) in before.0.into_iter().zip(before.1).enumerate() {
+            let name = to[f * 9 + 4] / 9;
+            // The cells stay as they were read; only which way round they lie changes
+            let lies = |mut side: Side| {
+                let told = side.turn;
+                for (r, p) in told.iter().enumerate() {
+                    let now = (0..4).find(|&now| (0..9).all(|i| ROT[now][i] == to[f * 9 + ROT[r][i]] % 9)).unwrap_or(r);
+                    side.turn[now] = *p;
+                }
+                side
+            };
+            self.sides[name] = lies(side);
+            self.others[name] = (lies(other.0), other.1);
+        }
     }
 
     /// One frame's readings
@@ -253,7 +302,7 @@ impl Scan {
     /// The scan after one of the 18 moves: every sticker read goes where the turn takes it. A side whose rotation was never
     /// told is forgotten, as nobody knows which of its stickers went along
     pub fn turned(&self, mv: usize) -> Scan {
-        let mut out = Scan::new(self.kind.clone());
+        let mut out = Scan { votes: self.votes.clone(), ..Scan::new(self.kind.clone()) };
         // Each side's cells as the cube has them
         let placed: Vec<Option<(Side, [usize; 9])>> = self
             .sides

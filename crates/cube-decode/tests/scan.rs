@@ -1,6 +1,7 @@
 //! Mixed cubes worked out from simulated readings. [Claude Opus 5.6, 2026-12-24]
 use cube_core::Cube;
 use cube_decode::kind::Kind;
+use cube_decode::naming::names;
 use cube_decode::scan::{SURE, Scan, UNSEEN, deduced};
 use cube_decode::state::{MOVES, ROT, apply_move, solved_state, state_of};
 use cube_decode::watch::Watch;
@@ -38,6 +39,8 @@ struct Noise {
     /// Sides in such a light that one colour is read as the one like it on the whole side, most of the time, for as long as
     /// they are in sight: red and orange, white and yellow, blue and green
     light: f64,
+    /// Views in which the whole cube is taken for one held another way, mostly half a turn round: every side has another's name
+    held: f64,
 }
 
 /// The colour most like each: white-yellow, red-orange, green-blue (U R F D L B)
@@ -56,6 +59,16 @@ fn film(state: &State, view: &[usize; 3], frames: usize, noise: Noise, dice: &mu
     // The mistakes that last while the view does
     let lasting: Vec<Option<u8>> = (0..27).map(|_| (dice.next() < noise.wrong).then(|| dice.below(6) as u8)).collect();
     let tinted: Vec<Option<u8>> = (0..3).map(|_| (dice.next() < noise.light).then(|| dice.below(6) as u8)).collect();
+    // Half a turn about an axis of the cube mostly, the mistake that can pass for turns of its layers; else any other way
+    let half =
+        |way: &usize| (0..54).all(|i| names()[*way].1[names()[*way].1[i]] == i) && (0..6).any(|f| names()[*way].1[f * 9 + 4] == f * 9 + 4);
+    let halves: Vec<usize> = (1..24).filter(half).collect();
+    let way = match dice.next() {
+        x if x >= noise.held => 0,
+        x if x < 0.8 * noise.held => halves[dice.below(halves.len())],
+        _ => 1 + dice.below(23),
+    };
+    let state: State = std::array::from_fn(|i| state[names()[way].1[i]]);
     for _ in 0..frames {
         let faces: Vec<FaceReading> = view
             .iter()
@@ -128,19 +141,21 @@ fn tumbled(n: usize, noise: Noise, dice: &mut Dice) -> [usize; 3] {
 fn a_cube_tumbled_fast_is_worked_out_right_or_left_open() {
     let n = std::env::var("CUBE_MANY").map_or(100, |n| n.parse().unwrap());
     let mut dice = Dice(0xD1B5_4A32_D192_ED03);
-    let good = Noise { flicker: 0.03, wrong: 0.02, hidden: 0.1, slip: 0.0, light: 0.0 };
-    let poor = Noise { flicker: 0.1, wrong: 0.08, hidden: 0.15, slip: 0.05, light: 0.15 };
-    let uneven = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.3 };
-    let [good, poor, uneven] = [good, poor, uneven].map(|noise| tumbled(n, noise, &mut dice));
-    println!("right, wrong, open: {good:?} {poor:?} {uneven:?}");
-    assert_eq!((good[1], poor[1], uneven[1]), (0, 0, 0));
+    let good = Noise { flicker: 0.03, wrong: 0.02, hidden: 0.1, slip: 0.0, light: 0.0, held: 0.0 };
+    let poor = Noise { flicker: 0.1, wrong: 0.08, hidden: 0.15, slip: 0.05, light: 0.15, held: 0.0 };
+    let uneven = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.3, held: 0.0 };
+    // One picture in ten, as under a warm lamp, and one in four, as in a very yellow light
+    let (mixed_up, often) = (Noise { held: 0.1, ..good }, Noise { held: 0.25, ..uneven });
+    let [good, poor, uneven, mixed_up, often] = [good, poor, uneven, mixed_up, often].map(|noise| tumbled(n, noise, &mut dice));
+    println!("right, wrong, open: {good:?} {poor:?} {uneven:?} {mixed_up:?} {often:?}");
+    assert_eq!((good[1], poor[1], uneven[1], mixed_up[1], often[1]), (0, 0, 0, 0, 0));
     assert!(good[0] * 100 >= n * 98, "{good:?}");
 }
 
 /// Breaks if the tables of corners and edges are not the cube's, or a possible cube is taken for another.
 #[test]
 fn a_cube_seen_clearly_is_worked_out() {
-    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
+    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0, held: 0.0 };
     assert_eq!(tally(60, 1, clear).0, [60, 0, 0]);
 }
 
@@ -148,7 +163,7 @@ fn a_cube_seen_clearly_is_worked_out() {
 /// rotation, and all those ways were counted as doubt. A cube lost near the end of a solve was then never found again.
 #[test]
 fn a_cube_nearly_solved_is_worked_out_too() {
-    let hand = Noise { flicker: 0.05, wrong: 0.0, hidden: 0.1, slip: 0.0, light: 0.0 };
+    let hand = Noise { flicker: 0.05, wrong: 0.0, hidden: 0.1, slip: 0.0, light: 0.0, held: 0.0 };
     let mut dice = Dice(5);
     let mut slowest = 0.0f64;
     for turns in (0..40).map(|k| k % 5) {
@@ -167,7 +182,7 @@ fn a_cube_nearly_solved_is_worked_out_too() {
 /// wrong cube is given as sure: that one matters most, as the moves are then counted from a wrong start.
 #[test]
 fn mistakes_of_a_cube_in_a_hand_are_put_right() {
-    let hand = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.0 };
+    let hand = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.0, held: 0.0 };
     let ([right, wrong, open], views) = tally(300, 6, hand);
     println!("in a hand: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
     assert!(right >= 290 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
@@ -176,7 +191,7 @@ fn mistakes_of_a_cube_in_a_hand_are_put_right() {
 /// As above, with far more mistakes: it may take longer or stay open, never be wrong. A test of its own to run beside it.
 #[test]
 fn a_cube_in_poor_light_is_put_right_or_left_open() {
-    let bad = Noise { flicker: 0.12, wrong: 0.06, hidden: 0.2, slip: 0.25, light: 0.0 };
+    let bad = Noise { flicker: 0.12, wrong: 0.06, hidden: 0.2, slip: 0.25, light: 0.0, held: 0.0 };
     let ([right, wrong, open], views) = tally(300, 6, bad);
     println!("poor light: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
     assert!(right >= 270 && wrong == 0, "{right} right, {wrong} wrong, {open} left open");
@@ -187,7 +202,7 @@ fn a_cube_in_poor_light_is_put_right_or_left_open() {
 /// another possible cube, 3 or 4 stickers off. `tests/watch.rs` checks that such a cube is found out.
 #[test]
 fn a_side_in_another_light_is_put_right() {
-    let light = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.3 };
+    let light = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.3, held: 0.0 };
     let ([right, wrong, open], views) = tally(300, 6, light);
     println!("uneven light: {right} right after {views:.1} views, {wrong} wrong, {open} left open");
     assert!(right >= 295 && wrong <= 1, "{right} right, {wrong} wrong, {open} left open");
@@ -198,7 +213,7 @@ fn a_side_in_another_light_is_put_right() {
 fn a_cube_half_seen_is_not_guessed() {
     let mut dice = Dice(7);
     let state = mixed(&mut dice);
-    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
+    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0, held: 0.0 };
     let mut scan = Scan::default();
     assert_eq!((scan.seen(), scan.colours(), scan.fit(&state)), (0, [UNSEEN; 54], None));
     show(&mut scan, &state, &VIEWS[..1], clear, &mut dice);
@@ -211,7 +226,7 @@ fn a_cube_half_seen_is_not_guessed() {
 /// Breaks if a layer turned between two views is not noticed: sides of two different cubes would be put together.
 #[test]
 fn a_turn_on_the_way_starts_the_scan_again() {
-    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0 };
+    let clear = Noise { flicker: 0.0, wrong: 0.0, hidden: 0.0, slip: 0.0, light: 0.0, held: 0.0 };
     let mut dice = Dice(11);
     for (turn, name) in MOVES.iter().enumerate() {
         let state = mixed(&mut dice);
@@ -280,7 +295,7 @@ fn count(state: &State, colour: u8) -> usize {
 /// Breaks if a cube is shown that cannot exist while it is being read: eleven red stickers were seen on a cube with nine.
 #[test]
 fn no_colour_is_shown_more_often_than_the_cube_has_it() {
-    let poor = Noise { flicker: 0.15, wrong: 0.1, hidden: 0.2, slip: 0.2, light: 0.5 };
+    let poor = Noise { flicker: 0.15, wrong: 0.1, hidden: 0.2, slip: 0.2, light: 0.5, held: 0.0 };
     let (mut dice, mut raw) = (Dice(77), 0);
     for _ in 0..60 {
         let state = mixed(&mut dice);
@@ -316,7 +331,7 @@ fn a_cube_with_eleven_reds_is_worked_out() {
     ];
     assert_eq!(kinds[0].counts(), [8, 11, 9, 9, 9, 8]);
     assert!(kinds.iter().all(|kind| !kind.is_usual() && kind.told_by_middles));
-    let hand = Noise { flicker: 0.05, wrong: 0.0, hidden: 0.1, slip: 0.0, light: 0.0 };
+    let hand = Noise { flicker: 0.05, wrong: 0.0, hidden: 0.1, slip: 0.0, light: 0.0, held: 0.0 };
     let mut dice = Dice(8);
     for (n, kind) in kinds.iter().enumerate() {
         for _ in 0..20 {

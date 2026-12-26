@@ -140,8 +140,8 @@ impl Watch {
     /// One frame's readings at `t` seconds. True when the cube was worked out from its sides and is not the one followed:
     /// the turns are counted from there on
     pub fn update(&mut self, faces: &[FaceReading], t: f64) -> bool {
-        // A cube that is known tells its sides better than the reader. [Claude Opus 5.6, 2026-12-26]
-        let named = if self.known { renamed(faces, self.tracker.state()) } else { None };
+        // The cube, or the sides seen so far, tell better than the reader which side is which. [Claude Opus 5.6, 2026-12-26]
+        let named = if self.known { renamed(faces, self.tracker.state()) } else { Some(self.scan.named(faces)) };
         let faces = named.as_deref().unwrap_or(faces);
         let settled = self.tracker.update(faces);
         if faces.is_empty() {
@@ -163,6 +163,10 @@ impl Watch {
             return false;
         }
         self.waited = 0;
+        // Taken for one held another way, a cube can pass for another one that exists. [Claude Opus 5.6, 2026-12-26]
+        if !self.scan.agreed() {
+            return false;
+        }
         let Some(found) = self.scan.solve().filter(|found| found.margin >= SURE && found.agreement >= AGREES) else { return false };
         (self.known, self.since, self.off) = (true, None, None);
         if found.state == *self.tracker.state() {
