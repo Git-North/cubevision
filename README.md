@@ -164,7 +164,11 @@ On Windows the release's zip holds everything. `cubevision.exe` opens the window
   itself again when the engine is changed after a mode has run. On a first start, Intel graphics get
   OpenVINO and the others DirectML.
 - What a mode lacks is said on that screen with the way to get it: GStreamer for the video and camera modes (on Windows a button
-  installs it with winget; elsewhere the command to type is shown), the models when the folder is empty (a button downloads them).
+  installs it with winget; elsewhere the command to type is shown), ONNX Runtime where none is found, the models when the
+  folder is empty or not whole (a button downloads them; a download that fails leaves what was there as it was).
+- The models are in `models` beside the program when it is there or the program came with its own `runtime` folder (the
+  zip); otherwise in the user's data folder: `%LOCALAPPDATA%\cubevision\models`, `~/Library/Application Support/cubevision/models`
+  or `~/.local/share/cubevision/models`. `CUBE_MODELS` or `--models` names another.
 
 The same modes are commands (`cubevision live`, `video`, `label`), which need no script either. The zip
 also holds a `README.txt` and `test.bat`, which tries every engine and the camera and writes what each
@@ -178,7 +182,8 @@ back, the camera's mirror turned off, and a warning tells when what is read stop
 screen.
 
 From the sources, with Rust 1.92 or later and an ONNX Runtime library (the
-[prototype's requirements](#requirements) install one):
+[prototype's requirements](#requirements) install one). `ORT_DYLIB_PATH` can be left out where a package manager put the library in
+its usual place (Homebrew's `onnxruntime`, `/usr/lib`), and so can `CUBE_MODELS`:
 
 ```sh
 export ORT_DYLIB_PATH=<libonnxruntime.so or onnxruntime.dll>

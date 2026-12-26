@@ -27,7 +27,7 @@ use eframe::egui;
 use serde_json::{Value, json};
 
 use crate::label::{Label, Pause, Phase, Session, fit, ms, state_text};
-use crate::live::{Frames, Source, frame_box, picture, preview, state_line, wait_for};
+use crate::live::{Frames, Source, died, frame_box, picture, preview, state_line, wait_for};
 use crate::theme;
 use crate::window::Snapshot;
 use crate::window::{Next, Screen};
@@ -321,6 +321,9 @@ impl LabelScreen {
 impl Screen for LabelScreen {
     fn show(&mut self, ctx: &egui::Context) -> Next {
         self.snapshot.tick(ctx);
+        // As the live screen: a reading thread that died is said, and seen without a frame to draw. [Claude Opus 5.6, 2026-12-22]
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let died = died(self.worker.as_ref());
         let t = self.start.elapsed().as_secs_f64();
         let (space, undo, lost, quit) = ctx.input(|i| {
             (
@@ -383,6 +386,7 @@ impl Screen for LabelScreen {
                 s.note.clone(),
             )
         };
+        let error = error.or(died);
         let recording = !matches!(phase, Phase::Paused(_));
 
         let home = theme::top_bar(ctx, "Label", theme::LABEL, |ui| {

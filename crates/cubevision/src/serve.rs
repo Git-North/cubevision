@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 use std::io::Read as _;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -91,8 +91,41 @@ impl CameraConfig {
     }
 }
 
+/// The most the frames waiting to be read may take together, bytes: about ten seconds of a 1280×720 camera. Why so
+/// many: a processor a little slower than the camera still reads a short solve whole, a moment after its stop.
+const MOST_WAITING: usize = 1 << 30;
+
+/// What: how much the frames sent and not read yet take together. Why: the messages wait in a queue without an end, so
+/// a computer slower than its camera (a processor alone reads about 6 frames a second of 30) filled its memory during
+/// a long solve, some 100 MB more each second. [Claude Opus 5.6, 2026-12-22]
+#[derive(Clone, Default)]
+struct Waiting(Arc<AtomicUsize>);
+
+impl Waiting {
+    /// A place for a frame of `bytes`, or None when it would take the waiting frames past `most`
+    fn place(&self, bytes: usize, most: usize) -> Option<Place> {
+        let taken = self.0.fetch_add(bytes, Ordering::Relaxed);
+        let place = Place { waiting: self.clone(), bytes };
+        // Given back at once when refused, as the place is dropped here
+        (taken + bytes <= most).then_some(place)
+    }
+}
+
+/// A waiting frame's place, given back when the frame has been read or thrown away
+struct Place {
+    waiting: Waiting,
+    bytes: usize,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.waiting.0.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 enum Msg {
-    Frame(Instant, Image),
+    /// When it came, the frame, and its place among those waiting (None: a test's)
+    Frame(Instant, Image, Option<Place>),
     CameraEnded(String),
     Arm(String, Sender<Result<Value>>),
     Start(Instant, Sender<Result<Value>>),
@@ -151,13 +184,16 @@ enum Pumped {
 
 /// What: asks `next` for frames and sends each on, as the latest and as a message; returns once the source ends or
 /// fails, nobody listens, or `stop` is set. Why a closure: the camera and a video played in its place are two
-/// sources of the same kind, and a test can drive it with frames made up. [Claude Sonnet 5.5, 2026-12-18]
-fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Latest, stop: &AtomicBool) -> Pumped {
+/// sources of the same kind, and a test can drive it with frames made up. A frame that comes while those waiting take
+/// `most` bytes is shown in the preview but not read. [Claude Opus 5.6, 2026-12-22]
+fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Latest, stop: &AtomicBool, most: usize) -> Pumped {
+    let waiting = Waiting::default();
     while !stop.load(Ordering::Relaxed) {
         match next() {
             Ok(Next::Frame(image)) => {
                 *latest.lock().unwrap() = Some(image.clone());
-                if to.send(Msg::Frame(Instant::now(), image)).is_err() {
+                let Some(place) = waiting.place(image.data.len(), most) else { continue };
+                if to.send(Msg::Frame(Instant::now(), image, Some(place))).is_err() {
                     return Pumped::Deaf;
                 }
             }
@@ -229,8 +265,8 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest) -> Result
             reader.stop_when(stop.clone());
             let (crop, flag) = (config.crop, stop.clone());
             let thread = std::thread::spawn(move || {
-                let ended =
-                    pump(|| Ok(reader.next_image()?.map_or(Next::End, |image| Next::Frame(cut(&image, crop, out)))), &to, &latest, &flag);
+                let next = || Ok(reader.next_image()?.map_or(Next::End, |image| Next::Frame(cut(&image, crop, out))));
+                let ended = pump(next, &to, &latest, &flag, MOST_WAITING);
                 said(ended, &to);
             });
             (video.display().to_string(), thread)
@@ -242,7 +278,8 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest) -> Result
             let name = camera.format().name.clone();
             let flag = stop.clone();
             let thread = std::thread::spawn(move || {
-                let ended = pump(|| Ok(camera.wait(Duration::from_millis(250))?.map_or(Next::Idle, Next::Frame)), &to, &latest, &flag);
+                let next = || Ok(camera.wait(Duration::from_millis(250))?.map_or(Next::Idle, Next::Frame));
+                let ended = pump(next, &to, &latest, &flag, MOST_WAITING);
                 said(ended, &to);
             });
             (name, thread)
@@ -346,7 +383,7 @@ fn work<D: Detector, R: Reader>(
         let now = Instant::now();
         // The solve ends once the frames after the stop are in, or the camera went quiet
         let ended = match (&solve, &message) {
-            (Some(Solve { stop: Some((at, _)), .. }), Some(Msg::Frame(t, _))) => *t > *at + POSTROLL,
+            (Some(Solve { stop: Some((at, _)), .. }), Some(Msg::Frame(t, ..))) => *t > *at + POSTROLL,
             (Some(Solve { stop: Some((at, _)), .. }), _) => now > *at + POSTROLL + Duration::from_secs(1),
             _ => false,
         };
@@ -400,7 +437,8 @@ fn work<D: Detector, R: Reader>(
             heard = now;
         }
         match message {
-            Msg::Frame(at, mut image) => match &mut solve {
+            // Its place is given back once the frame is read, or kept for the start of a solve
+            Msg::Frame(at, mut image, _place) => match &mut solve {
                 Some(s) if s.stop.as_ref().is_none_or(|(stop, _)| at <= *stop + POSTROLL) => {
                     image.t = at.duration_since(s.origin).as_secs_f64() * 1000.0;
                     if s.error.is_none()
@@ -499,6 +537,22 @@ fn allowed_origin(request: &tiny_http::Request, origins: &[String]) -> Result<Op
     }
 }
 
+/// What: whether a request was addressed to this computer, or to the site of a page that may drive the camera (one
+/// that passes the requests on). Why: a web page can make its own name lead to 127.0.0.1 ("DNS rebinding"); the
+/// browser then takes the answers for the page's own, sends no Origin, and the page could watch the camera. Its name
+/// is still in Host. [Claude Opus 5.6, 2026-12-22]
+fn allowed_host(host: Option<&str>, origins: &[String]) -> bool {
+    let Some(host) = host else { return false };
+    // Without the port; an IPv6 address keeps its brackets
+    let name = |host: &str| match host.rfind(':') {
+        Some(at) if !host[at..].contains(']') => host[..at].to_ascii_lowercase(),
+        _ => host.to_ascii_lowercase(),
+    };
+    let host = name(host);
+    ["localhost", "127.0.0.1", "[::1]"].contains(&host.as_str())
+        || origins.iter().any(|origin| origin == "*" || origin.split_once("://").is_some_and(|(_, site)| name(site) == host))
+}
+
 fn header(name: &str, value: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("a valid header")
 }
@@ -593,6 +647,11 @@ fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>,
         respond(request, None, 403, b"{\"error\":\"this origin may not drive the camera\"}".to_vec(), "application/json");
         return;
     };
+    let host = request.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str());
+    if !allowed_host(host, origins) {
+        respond(request, None, 403, b"{\"error\":\"this address may not drive the camera: use localhost\"}".to_vec(), "application/json");
+        return;
+    }
     let method = request.method().clone();
     let path = request.url().split('?').next().unwrap_or("").to_owned();
     if method == tiny_http::Method::Options {
@@ -866,20 +925,78 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut left = vec![Next::Frame(frame(1, 5)), Next::Idle, Next::Frame(frame(2, 5)), Next::End];
         left.reverse();
-        let ended = pump(|| Ok(left.pop().expect("asked again after the end")), &to, &latest, &stop);
+        let ended = pump(|| Ok(left.pop().expect("asked again after the end")), &to, &latest, &stop, MOST_WAITING);
         assert_eq!(ended, Pumped::Source("the video ended".into()));
-        let frames: Vec<Image> = inbox.try_iter().filter_map(|m| if let Msg::Frame(_, image) = m { Some(image) } else { None }).collect();
+        let frames: Vec<Image> =
+            inbox.try_iter().filter_map(|m| if let Msg::Frame(_, image, _) = m { Some(image) } else { None }).collect();
         assert_eq!(frames.len(), 2);
         assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.t), Some(frames[1].t));
         // A failing source: its words are kept
-        let failed = pump(|| bail!("unplugged"), &to, &latest, &stop);
+        let failed = pump(|| bail!("unplugged"), &to, &latest, &stop, MOST_WAITING);
         assert_eq!(failed, Pumped::Source("unplugged".into()));
         // Nobody listens: it stops at the first frame
         drop(inbox);
-        assert_eq!(pump(|| Ok(Next::Frame(frame(3, 5))), &to, &latest, &stop), Pumped::Deaf);
+        assert_eq!(pump(|| Ok(Next::Frame(frame(3, 5))), &to, &latest, &stop, MOST_WAITING), Pumped::Deaf);
         // Asked to stop: not even asked for a frame
         stop.store(true, Ordering::Relaxed);
-        assert_eq!(pump(|| bail!("not asked"), &to, &latest, &stop), Pumped::Stopped);
+        assert_eq!(pump(|| bail!("not asked"), &to, &latest, &stop, MOST_WAITING), Pumped::Stopped);
+    }
+
+    /// Breaks if a reader slower than the camera lets the frames pile up without end, or a frame read does not make
+    /// room for the next. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn frames_that_wait_have_a_limit() {
+        let (to, inbox) = channel();
+        let latest: Latest = Arc::new(Mutex::new(None));
+        let stop = AtomicBool::new(false);
+        let bytes = frame(0, 5).data.len();
+        // Ten frames nobody reads, where three may wait: the last is shown all the same
+        let mut n = 0;
+        let ten = || {
+            n += 1;
+            Ok(if n <= 10 { Next::Frame(frame(n, 5)) } else { Next::End })
+        };
+        pump(ten, &to, &latest, &stop, bytes * 3);
+        assert_eq!(inbox.try_iter().count(), 3);
+        assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.t), Some(frame(10, 5).t));
+        // Counted in bytes, not in frames: one twice as large takes two places
+        let mut n = 0;
+        let larger = || {
+            n += 1;
+            let mut image = frame(n, 5);
+            if n == 2 {
+                image.data.extend_from_within(..);
+            }
+            Ok(if n <= 10 { Next::Frame(image) } else { Next::End })
+        };
+        pump(larger, &to, &latest, &stop, bytes * 3);
+        assert_eq!(inbox.try_iter().count(), 2);
+        // Each read before the next comes: none is left out
+        let mut n = 0;
+        let mut read = 0;
+        let one_by_one = || {
+            read += inbox.try_iter().count();
+            n += 1;
+            Ok(if n <= 10 { Next::Frame(frame(n, 5)) } else { Next::End })
+        };
+        pump(one_by_one, &to, &latest, &stop, bytes);
+        assert_eq!(read, 10);
+    }
+
+    /// Breaks if a page that made its own name lead to this computer could watch the camera, or the timer's own
+    /// requests are refused. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn a_request_must_be_addressed_to_this_computer() {
+        let origins = ["https://timer.test:8443".to_string()];
+        for host in ["localhost", "localhost:4731", "LOCALHOST:4731", "127.0.0.1:4731", "[::1]:4731", "[::1]", "timer.test"] {
+            assert!(allowed_host(Some(host), &origins), "{host}");
+        }
+        for host in ["evil.test:4731", "localhost.evil.test", "127.0.0.1.evil.test:4731", ""] {
+            assert!(!allowed_host(Some(host), &origins), "{host}");
+        }
+        assert!(!allowed_host(None, &origins));
+        // Any page may drive it: whatever its name
+        assert!(allowed_host(Some("evil.test"), &["*".to_string()]));
     }
 
     /// Breaks if the worker is not told the camera is gone (the timer would wait for it), or is told when it was
@@ -929,7 +1046,7 @@ mod tests {
         let mut frames = 0;
         let ended = loop {
             match inbox.recv_timeout(LONG).expect("the video ends with a word") {
-                Msg::Frame(_, image) => {
+                Msg::Frame(_, image, _) => {
                     assert_eq!((image.width, image.height, image.data.len()), (64, 48, 64 * 48 * 4));
                     frames += 1;
                 }
@@ -1041,11 +1158,11 @@ mod tests {
     }
 
     fn get(path: &str, extra: &str) -> String {
-        format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}\r\n")
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\r\n")
     }
 
     fn post(path: &str, body: &str) -> String {
-        format!("POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     }
 
     /// Breaks if a route answers wrongly, an origin that may not drive the camera is let in, or CORS headers are
@@ -1088,11 +1205,14 @@ mod tests {
         assert!(!http(addr, &get("/status", "")).to_lowercase().contains("access-control-allow-origin"));
         let refused = http(addr, &get("/status", "Origin: https://evil.test\r\n"));
         assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        // A page whose name was made to lead here: no Origin, its own name in Host
+        let rebound = http(addr, &get("/frame.jpg", "").replace("Host: localhost", "Host: evil.test"));
+        assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
 
-        let preflight = http(addr, &format!("OPTIONS /arm HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{allowed}\r\n"));
+        let preflight = http(addr, &format!("OPTIONS /arm HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{allowed}\r\n"));
         assert!(preflight.starts_with("HTTP/1.1 204"), "{preflight}");
         assert!(preflight.to_lowercase().contains("access-control-allow-methods: get, post, options"), "{preflight}");
-        assert!(http(addr, "OPTIONS /arm HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").starts_with("HTTP/1.1 204"));
+        assert!(http(addr, "OPTIONS /arm HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").starts_with("HTTP/1.1 204"));
 
         assert!(http(addr, &get("/frame.jpg", "")).starts_with("HTTP/1.1 404"));
         *latest.lock().unwrap() = Some(frame(0, 200));
@@ -1162,12 +1282,12 @@ mod tests {
         fn solve(&self, at: Instant, mark: u8) -> Result<Value> {
             assert_eq!(self.ask(|r| Msg::Start(at, r)).unwrap()["started"], true);
             for i in 0..30 {
-                self.to.send(Msg::Frame(at + Duration::from_millis(i * 33), frame(i as usize, mark))).unwrap();
+                self.to.send(Msg::Frame(at + Duration::from_millis(i * 33), frame(i as usize, mark), None)).unwrap();
             }
             let stop = at + Duration::from_secs(1);
             let (tx, rx) = channel();
             self.to.send(Msg::Stop(stop, tx)).unwrap();
-            self.to.send(Msg::Frame(stop + POSTROLL + Duration::from_millis(10), frame(31, mark))).unwrap();
+            self.to.send(Msg::Frame(stop + POSTROLL + Duration::from_millis(10), frame(31, mark), None)).unwrap();
             rx.recv_timeout(LONG).expect("an answer to the stop")
         }
     }
@@ -1199,7 +1319,7 @@ mod tests {
         // Frames before the start wait in the ring: the old one is dropped, the one in the pre-roll is read
         let now = Instant::now() + Duration::from_secs(10);
         for (i, back) in [2000u64, 1500, 300].into_iter().enumerate() {
-            rig.to.send(Msg::Frame(now - Duration::from_millis(back), frame(i, 200))).unwrap();
+            rig.to.send(Msg::Frame(now - Duration::from_millis(back), frame(i, 200), None)).unwrap();
         }
         let answer = rig.solve(now, 200).expect("the solve is read");
         assert!(answer["frames"].as_u64().unwrap() >= 30, "{answer}");

@@ -30,12 +30,12 @@ nix develop            # a shell with GStreamer and ONNX Runtime for `cargo run`
 
 The package wraps the program with `ORT_DYLIB_PATH`, `GST_PLUGIN_SYSTEM_PATH_1_0` (base, good, bad, libav), and on
 Linux `LD_LIBRARY_PATH` for the libraries winit and wgpu open by name (Vulkan, GL, Wayland, X11). It also sets
-`CUBE_MODELS` to the user's data folder: the app's default is beside its executable, which is read-only in the
-store. The dev shell sets the same variables, for `cargo run`. Tests are off in the package (minutes, need ffmpeg);
+`CUBE_MODELS` to the user's data folder, the one the app also chooses by itself since it no longer looks beside its
+executable alone. The dev shell sets the same variables, for `cargo run`. Tests are off in the package (they take minutes);
 the CI runs them. `x86_64-darwin` is left out: nixpkgs-unstable no longer supports it.
 
-Open, for the app rather than the packages: the window's own "download the models" button was not checked against
-`CUBE_MODELS`; the real fix is the models' default folder coming from `dirs`, as the platform-agnostic rule says.
+Without `CUBE_MODELS` the app uses the same folder (`fetch::folder`): `models` beside the program only when
+it is there or the program came with its own `runtime` folder, as the Windows zip does.
 
 ## Scoop and the release workflow
 
@@ -62,5 +62,5 @@ untested. It builds the app, so it needs the GStreamer media PR to have landed b
 
 ## Not tested
 
-Installing on Linux; the Nix package's window; a camera or a video through an installed package (the app still reads
-with ffmpeg and nokhwa until the GStreamer media PR lands, so GStreamer is declared but not yet used).
+Installing on Linux; the Nix package's window; a camera or a video through an installed package; the Nix build since
+ffmpeg was taken out of it.

@@ -190,7 +190,7 @@ fn migraphx(_: Device) -> Option<ExecutionProviderDispatch> {
 /// each batch size met. [Claude Sonnet 5.5, 2026-12-18]
 fn openvino(device: Device) -> Option<ExecutionProviderDispatch> {
     let target = device.name().trim_start_matches("openvino-").to_uppercase();
-    let cache = std::env::temp_dir().join("cubevision-openvino");
+    let cache = cache_dir("cubevision-openvino", std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
     let openvino = ep::OpenVINO::default().with_device_type(target).with_cache_dir(cache.display());
     let openvino = if device == Device::OpenVinoNpu { openvino.with_dynamic_shapes(false) } else { openvino };
     Some(openvino.build().error_on_failure())
@@ -210,12 +210,14 @@ fn coreml(device: Device) -> Option<ExecutionProviderDispatch> {
     Some(ep::CoreML::default().with_compute_units(units).build().error_on_failure())
 }
 
-/// What: the folder of MIGraphX's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary folder.
-/// Why: split out of `default_migraphx_cache` so it is tried without setting the environment.
-/// [Claude Sonnet 5.5, 2026-12-18]
-fn migraphx_cache_dir(xdg_cache_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
-    let base = xdg_cache_home.map(PathBuf::from).or_else(|| home.map(|home| PathBuf::from(home).join(".cache"))).unwrap_or(temp);
-    base.join("cubevision-migraphx")
+/// What: the folder `name` of a vendor's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary
+/// folder (Windows, where it is the user's own). Why apart from its callers: tried without setting the environment.
+/// Why not the temporary folder everywhere: on Linux all users share it, so another one could put compiled models there
+/// for this program to run. A variable that is empty or no whole path counts as not set, as the XDG rules ask. [Claude Opus 5.6, 2026-12-22]
+fn cache_dir(name: &str, xdg_cache_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
+    let whole = |folder: Option<std::ffi::OsString>| folder.map(PathBuf::from).filter(|folder| folder.has_root());
+    let base = whole(xdg_cache_home).or_else(|| whole(home).map(|home| home.join(".cache"))).unwrap_or(temp);
+    base.join(name)
 }
 
 /// MIGraphX compiles the models for minutes and saves them to this folder; ONNX Runtime 1.29 writes them to "/"
@@ -228,7 +230,7 @@ unsafe fn default_migraphx_cache() {
     if std::env::var_os("ORT_MIGRAPHX_MODEL_CACHE_PATH").is_some() {
         return;
     }
-    let dir = migraphx_cache_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
+    let dir = cache_dir("cubevision-migraphx", std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
     // A failure is said, not hidden: without the folder MIGraphX fails later with no clue why
     match std::fs::create_dir_all(&dir) {
         // SAFETY: called first thing in main, while the program has a single thread
@@ -325,8 +327,19 @@ mod tests {
     #[test]
     fn migraphx_caches_under_the_users_cache_folder() {
         let (xdg, home) = (Some("/x".into()), Some("/home/u".into()));
-        assert_eq!(migraphx_cache_dir(xdg.clone(), home.clone(), "/tmp".into()), PathBuf::from("/x").join("cubevision-migraphx"));
-        assert_eq!(migraphx_cache_dir(None, home, "/tmp".into()), PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx"));
-        assert_eq!(migraphx_cache_dir(None, None, "/tmp".into()), PathBuf::from("/tmp").join("cubevision-migraphx"));
+        assert_eq!(
+            cache_dir("cubevision-migraphx", xdg.clone(), home.clone(), "/tmp".into()),
+            PathBuf::from("/x").join("cubevision-migraphx")
+        );
+        assert_eq!(
+            cache_dir("cubevision-migraphx", None, home.clone(), "/tmp".into()),
+            PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx")
+        );
+        // Not whole paths: as if they were not set
+        for xdg in ["", "cache"] {
+            let dir = cache_dir("cubevision-migraphx", Some(xdg.into()), home.clone(), "/tmp".into());
+            assert_eq!(dir, PathBuf::from("/home/u").join(".cache").join("cubevision-migraphx"), "{xdg:?}");
+        }
+        assert_eq!(cache_dir("cubevision-migraphx", None, None, "/tmp".into()), PathBuf::from("/tmp").join("cubevision-migraphx"));
     }
 }

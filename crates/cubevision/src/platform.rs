@@ -3,6 +3,8 @@
 //! kept in one small module per crate. The `cfg!` tests are plain `if`s, so every branch is compiled and checked
 //! on every system; nothing is hidden from the compiler. [Claude Sonnet 5.5, 2026-12-18]
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 /// What: runs a program for its output without a console window of its own. Why: on Windows a program started
@@ -54,6 +56,25 @@ pub fn gstreamer_command() -> &'static str {
     }
 }
 
+/// What to type to install ONNX Runtime oneself; None where no package manager is known to have one the program can
+/// use. Why only Homebrew's: the released Windows zip carries its own, and Linux distributions' are often older than
+/// the one the program asks for (the README tells how to name one). [Claude Opus 5.6, 2026-12-22]
+pub fn runtime_command() -> Option<&'static str> {
+    cfg!(target_os = "macos").then_some("brew install onnxruntime")
+}
+
+/// What: the folder `os` keeps a user's own program data in, from the environment variables `var` gives; None when
+/// they tell nothing. Why the system and the variables are given: each system's rule is then tried on any of them.
+/// Why a relative XDG folder is ignored: the XDG rules say so. [Claude Opus 5.6, 2026-12-22]
+pub fn data_dir(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let folder = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    match os {
+        "windows" => folder("LOCALAPPDATA"),
+        "macos" => folder("HOME").map(|home| home.join("Library").join("Application Support")),
+        _ => folder("XDG_DATA_HOME").filter(|dir| dir.has_root()).or_else(|| folder("HOME").map(|home| home.join(".local").join("share"))),
+    }
+}
+
 /// The package winget installs GStreamer from (Windows only)
 pub const WINGET_ID: &str = "gstreamerproject.gstreamer";
 
@@ -82,6 +103,34 @@ mod tests {
         };
         assert!(command.contains(manager), "{command}");
         assert!(WINGET_ID.contains("gstreamer"));
+    }
+
+    /// Breaks if a system's data folder is not its own, an empty or relative variable is taken, or a system that
+    /// tells nothing gives a folder all the same. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn each_system_has_its_data_folder() {
+        let vars = |name: &str| -> Option<OsString> {
+            match name {
+                "HOME" => Some("/home/u".into()),
+                "LOCALAPPDATA" => Some("/local".into()),
+                "XDG_DATA_HOME" => Some("/xdg".into()),
+                _ => None,
+            }
+        };
+        assert_eq!(data_dir("windows", vars), Some("/local".into()));
+        assert_eq!(data_dir("macos", vars), Some(PathBuf::from("/home/u").join("Library").join("Application Support")));
+        assert_eq!(data_dir("linux", vars), Some("/xdg".into()));
+        let shared = Some(PathBuf::from("/home/u").join(".local").join("share"));
+        for xdg in [None, Some(""), Some("relative")] {
+            let vars = |name: &str| if name == "XDG_DATA_HOME" { xdg.map(OsString::from) } else { vars(name) };
+            assert_eq!(data_dir("linux", vars), shared, "{xdg:?}");
+        }
+        for os in ["windows", "macos", "linux"] {
+            assert_eq!(data_dir(os, |_| None), None, "{os}");
+        }
+        // The command is told where there is one, and names what it installs
+        assert_eq!(runtime_command().is_some(), cfg!(target_os = "macos"));
+        assert!(runtime_command().is_none_or(|command| command.contains("onnxruntime")));
     }
 
     /// Breaks if letting go of the console panics where there is none (the tests have none on CI, or share a
