@@ -3,6 +3,7 @@
 //! come (a face read up to a rotation tells some turns apart only a few frames later); a list on screen must not.
 
 use crate::live::{LiveTracker, TrackerOptions};
+use crate::orientation::Mat3;
 use crate::reading::{FaceReading, State};
 
 /// Frames read a turn must stay in the likeliest state before it is written: a third of a second at 30 frames a second
@@ -25,7 +26,10 @@ impl DelayedTracker {
     pub fn new(start: State) -> Self {
         DelayedTracker {
             // The reader's word on each face's rotation is heeded: without it a D turn of a solved cube reads as a U'
-            tracker: LiveTracker::new(start, TrackerOptions { ordered: true, past_opposite: true, ..TrackerOptions::default() }),
+            tracker: LiveTracker::new(
+                start,
+                TrackerOptions { ordered: true, past_opposite: true, other_holds: true, ..TrackerOptions::default() },
+            ),
             confirmed: Vec::new(),
             ages: Vec::new(),
             last: Vec::new(),
@@ -55,13 +59,23 @@ impl DelayedTracker {
         self.tracker.state()
     }
 
+    /// How the reader took the cube to be held in the last picture (`naming::in_way`). [Claude Opus 5.6, 2026-12-26]
+    pub fn way(&self) -> usize {
+        self.tracker.way()
+    }
+
     pub fn confidence(&self) -> f64 {
         self.tracker.confidence()
     }
 
     /// One frame's readings (empty: nothing could be read); the turns this frame settles
     pub fn update(&mut self, faces: &[FaceReading]) -> Vec<usize> {
-        self.tracker.update(faces);
+        self.update_held(faces, None)
+    }
+
+    /// The same with how the reader tells the cube to be held. [Claude Opus 5.6, 2026-12-26]
+    pub fn update_held(&mut self, faces: &[FaceReading], hold: Option<&Mat3>) -> Vec<usize> {
+        self.tracker.update_held(faces, hold);
         // A frame where nothing is read says nothing for the turns seen before it: they do not age
         if faces.is_empty() {
             return Vec::new();

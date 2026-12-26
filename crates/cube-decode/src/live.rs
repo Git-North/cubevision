@@ -11,6 +11,8 @@ use std::collections::HashMap;
 
 use cube_core::{Cube, FACES, invert_alg, js_space, parse_move};
 
+use crate::naming::{before, is_half, names};
+use crate::orientation::{Mat3, angle_between, mul, nearest_rotation, transpose};
 use crate::reading::{FaceReading, Reading, State};
 use crate::state::{MOVES, apply_move, hash_of, score, score_turned, scorer, state_of};
 
@@ -22,6 +24,8 @@ struct Hypothesis {
     score: f64,
     /// Turns from the start (indices into MOVES, faces named by centre colour)
     moves: Vec<usize>,
+    /// How the reader took the cube to be held in the last picture, seen from this state: one of `naming::names`, 0 when rightly
+    way: usize,
 }
 
 /// A turn added to a sequence, merged with a turn of the same face just before (U U' vanish, U U = U2)
@@ -80,36 +84,192 @@ pub struct TrackerOptions {
     pub ordered: bool,
     /// Merge a turn past one of the opposite face (`append_past_opposite`); not in ChronoCube. [Claude Opus 5.6, 2026-12-26]
     pub past_opposite: bool,
+    /// Allow for a reader that takes the whole cube for one held another way (`naming`); not in ChronoCube. Why here and not before
+    /// the tracker: such a mistake lasts for seconds when one side faces the camera, and a turn made meanwhile fits neither the
+    /// names told nor the state before it. Only both together explain the picture. [Claude Opus 5.6, 2026-12-26]
+    pub other_holds: bool,
+}
+
+/// What it costs to take the cube for held another way than the reader tells (log-likelihood). With nothing told of the hold before:
+/// half a turn round, or any other way, less than a turn of a layer, as the reader errs more often than two pictures miss a turn;
+/// and for each picture it goes on
+const HALF: f64 = 2.0;
+const OTHER: f64 = 3.0;
+const ON: f64 = 1.0;
+/// With the hold followed: a way that does not follow from the one before, and each picture that is not held as told
+const JUMP: f64 = 20.0;
+const WRONG: f64 = 0.3;
+/// How far behind the likeliest way to hold a state another one is still kept, and hypotheses kept then: until the next pictures tell
+/// which way is right
+const OPEN: f64 = 10.0;
+const BEAM: usize = 48;
+
+fn slip(from: usize, to: usize) -> f64 {
+    match to {
+        0 => 0.0,
+        _ if to == from => ON,
+        _ if is_half(to) => HALF,
+        _ => OTHER,
+    }
+}
+
+/// Which way follows which, when the hand moves the cube only a little between two pictures
+type Carry = [usize; 24];
+/// Farthest a hand turns the cube from one picture to the next, degrees, and over a gap, where it may have turned farther than half
+/// the way to another hold and come near one again
+const HAND: f64 = 32.0;
+const HAND_LATER: f64 = 15.0;
+
+/// What: how the reader tells the cube to be held, followed from picture to picture. Why: nobody turns a cube by 90 degrees in a
+/// thirtieth of a second. A jump is the reader's mistake, and a side whose stickers turn without one was turned. Of a side alone in
+/// sight its stickers can't tell the two apart. Why only pictures in which sides are read: while a layer turns, the reader's hold
+/// slides along with it. [Claude Opus 5.6, 2026-12-26]
+#[derive(Default)]
+struct Hand {
+    last: Option<Mat3>,
+}
+
+impl Hand {
+    /// From the last picture read to this one, `gap` pictures without any between them; None: not known
+    fn carry(&mut self, hold: Option<&Mat3>, gap: u32) -> Option<Carry> {
+        let now = hold.map(nearest_rotation).filter(|hold| hold.iter().all(|v| v.is_finite()));
+        let (last, now) = (std::mem::replace(&mut self.last, now)?, now?);
+        // The way by which the two words on the hold differ
+        let between = mul(&transpose(&now), &last);
+        let off = |way: usize| angle_between(&names()[way].0, &between);
+        let way = (0..24).min_by(|&a, &b| off(a).total_cmp(&off(b)))?;
+        (off(way) <= if gap == 0 { HAND } else { HAND_LATER }).then(|| std::array::from_fn(|from| before(from, way)))
+    }
+}
+
+/// Times a sticker must have been read as this colour before, lately, for it to be nothing new; each time counts less later
+const BEFORE: f64 = 1.7;
+const FADES: f64 = 0.92;
+/// Stickers of a side that may stay misread without speaking for a turn. Why so many: with 2 a lamp that spoilt three of a side made
+/// the tracker lose the cube. A turn is told by the pictures in which it is new
+const ODD: usize = 4;
+/// What each of them costs a picture (log-likelihood)
+const ODD_COST: f64 = 0.3;
+
+/// What: the colours each sticker was read as lately, by the names the reader gives now. Why: a sticker that a lamp makes look like
+/// another colour is misread in every picture. Taken as news each time it outweighed any number of turns, and three were made up to
+/// explain two such stickers. A turn is a change. [Claude Opus 5.6, 2026-12-26]
+struct Lately([[f64; 6]; 54]);
+
+impl Lately {
+    /// The names of now, and which stickers read now are nothing new
+    fn see(&mut self, faces: &[FaceReading], carry: Option<Carry>) -> [bool; 54] {
+        let before = &self.0;
+        self.0 = match carry {
+            Some(carry) => std::array::from_fn(|i| before[names()[carry[0]].1[i]]),
+            None => [[0.0; 6]; 54],
+        };
+        let mut known = [false; 54];
+        for face in faces {
+            for (i, p) in face.stickers.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?))) {
+                let (at, top) = (usize::from(face.center) * 9 + i, likeliest(p));
+                known[at] = self.0[at][top] >= BEFORE;
+                self.0[at].iter_mut().for_each(|times| *times *= FADES);
+                self.0[at][top] += 1.0;
+            }
+        }
+        known
+    }
+}
+
+fn likeliest(p: &[f32; 6]) -> usize {
+    (1..6).fold(0, |best, c| if p[c] > p[best] { c } else { best })
+}
+
+/// A sticker read, ready to be compared with many states
+struct Cell {
+    /// Its place by the names the reader gives (side * 9 + cell)
+    at: usize,
+    top: usize,
+    /// What each colour in its place costs (log-likelihood), and what it costs where the sticker may stay misread
+    plain: [f64; 6],
+    lenient: [f64; 6],
+}
+
+/// What: the sides read, ready to be compared with many states: for each its stickers and what it is worth misread altogether. Why
+/// ready: hundreds of states are looked at in 24 ways each picture, and the logarithms are the same for all. `known`: the stickers
+/// that were read so before. [Claude Opus 5.6, 2026-12-26]
+fn ready(faces: &[FaceReading], known: &[bool; 54]) -> Vec<(Vec<Cell>, f64)> {
+    let side = |face: &FaceReading| {
+        let seen = face.stickers.iter().enumerate().filter(|(i, _)| *i != 4).filter_map(|(i, p)| Some((i, p.as_ref()?)));
+        let cell = |(i, p): (usize, &[f32; 6])| {
+            let (at, top) = (usize::from(face.center) * 9 + i, likeliest(p));
+            let plain = p.map(|p| f64::from(p).max(1e-6).ln());
+            let lenient = plain.map(|one| if known[at] { one.max(plain[top] - ODD_COST) } else { one });
+            Cell { at, top, plain, lenient }
+        };
+        let cells: Vec<Cell> = seen.map(cell).collect();
+        let misread = LIVE_MISREAD.ln() + cells.len() as f64 * (1.0f64 / 6.0).ln();
+        (cells, misread)
+    };
+    faces.iter().map(side).collect()
+}
+
+/// What: how well a state explains the sides read, each lying as told, the names being those of `to`. As `score`, but the stickers of
+/// a side that stay misread cost little. [Claude Opus 5.6, 2026-12-26]
+fn explains(state: &State, sides: &[(Vec<Cell>, f64)], to: &[usize; 54], keep: f64) -> f64 {
+    let side = |(cells, misread): &(Vec<Cell>, f64)| {
+        let (mut plain, mut lenient, mut odd) = (0.0, 0.0, 0);
+        for cell in cells {
+            let colour = usize::from(state[to[cell.at]]);
+            plain += cell.plain[colour];
+            lenient += cell.lenient[colour];
+            odd += usize::from(cell.top != colour);
+        }
+        (if odd <= ODD { lenient } else { plain } + keep).max(*misread)
+    };
+    sides.iter().map(side).sum()
 }
 
 impl Default for TrackerOptions {
     fn default() -> Self {
-        TrackerOptions { move_cost: 4.0, beam: 24, jump_cost: 12.0, bonus: None, anchors: None, ordered: false, past_opposite: false }
+        TrackerOptions {
+            move_cost: 4.0,
+            beam: 24,
+            jump_cost: 12.0,
+            bonus: None,
+            anchors: None,
+            ordered: false,
+            past_opposite: false,
+            other_holds: false,
+        }
     }
 }
 
 pub struct LiveTracker {
     beam: Vec<Hypothesis>,
     blind: u32,
+    hand: Hand,
+    lately: Lately,
     o: TrackerOptions,
 }
 
 impl LiveTracker {
     pub fn new(start: State, o: TrackerOptions) -> Self {
-        let mut tracker = LiveTracker { beam: Vec::new(), blind: 0, o };
+        let mut tracker = LiveTracker { beam: Vec::new(), blind: 0, hand: Hand::default(), lately: Lately([[0.0; 6]; 54]), o };
         tracker.reset(start);
         tracker
     }
 
     /// The cube is in this state now (the cuber says it is solved, a new scramble starts…)
     pub fn reset(&mut self, state: State) {
-        self.beam = vec![Hypothesis { state, score: 0.0, moves: Vec::new() }];
-        self.blind = 0;
+        self.beam = vec![Hypothesis { state, score: 0.0, moves: Vec::new(), way: 0 }];
+        (self.blind, self.hand, self.lately) = (0, Hand::default(), Lately([[0.0; 6]; 54]));
     }
 
     /// The most likely state
     pub fn state(&self) -> &State {
         &self.beam[0].state
+    }
+
+    /// How the reader took the cube to be held in the last picture, if that state is right (`naming::in_way`)
+    pub fn way(&self) -> usize {
+        self.beam[0].way
     }
 
     /// The turns that lead to it
@@ -146,40 +306,81 @@ impl LiveTracker {
 
     /// One frame's readings (empty: nothing could be read)
     pub fn update(&mut self, faces: &[FaceReading]) {
+        self.update_held(faces, None);
+    }
+
+    /// The same with how the reader tells the cube to be held. [Claude Opus 5.6, 2026-12-26]
+    pub fn update_held(&mut self, faces: &[FaceReading], hold: Option<&Mat3>) {
         if faces.is_empty() {
             self.blind += 1;
             return;
         }
         // Sanitized first, as the decoder's readings (a NaN: not seen): a NaN score would rank the hypotheses at random
-        let faces: Vec<FaceReading> = faces.iter().cloned().map(FaceReading::sanitized).collect();
-        let turns: Option<Vec<Option<[f64; 4]>>> =
-            self.o.ordered.then(|| faces.iter().map(|f| f.rotation.map(|rot| rot.map(|p| (p as f64).max(1e-6).ln()))).collect());
-        let prepared = scorer(&Reading { from: 0.0, to: 0.0, faces, moved: None }, LIVE_MISREAD);
+        let mut faces: Vec<FaceReading> = faces.iter().cloned().map(FaceReading::sanitized).collect();
+        let carry = self.hand.carry(hold, self.blind).filter(|_| self.o.other_holds);
+        let known = self.lately.see(&faces, carry);
+        if let ([face], Some(_), true) = (&mut faces[..], hold, self.o.other_holds) {
+            // Where the reader tells the hold, a side alone lies as it is told too, or as that other hold has it
+            face.rotation = face.rotation.or(Some([0.97, 0.01, 0.01, 0.01]));
+        }
+        let turns = |faces: &[FaceReading]| -> Option<Vec<Option<[f64; 4]>>> {
+            self.o.ordered.then(|| faces.iter().map(|f| f.rotation.map(|rot| rot.map(|p| (p as f64).max(1e-6).ln()))).collect())
+        };
+        // Of a reader that does not tell how several sides lie, nothing can be said of the hold
+        let told = faces.len() == 1 || faces.iter().all(|face| face.rotation.is_some());
+        let ways = if self.o.other_holds && told { names().len() } else { 1 };
+        let whole = scorer(&Reading { from: 0.0, to: 0.0, faces: faces.clone(), moved: None }, LIVE_MISREAD);
+        let turns = turns(&faces);
+        let (sides, keep) = (ready(&faces, &known), (1.0 - LIVE_MISREAD).ln());
+        let lies = ways > 1 && faces.iter().all(|face| face.rotation.is_some());
+        let cost = |from: usize, to: usize| match carry {
+            Some(carry) => {
+                let jump = if carry[from] == to { 0.0 } else { JUMP };
+                jump + if to == 0 { 0.0 } else { WRONG }
+            }
+            None => slip(from, to),
+        };
+        // How well a state explains the picture, the cube taken to be held in each of the ways
+        let mut fits: HashMap<u64, [f64; 24]> = HashMap::new();
+        let mut explain = |key: u64, state: &State| -> [f64; 24] {
+            *fits.entry(key).or_insert_with(|| {
+                std::array::from_fn(|way| match &turns {
+                    _ if way >= ways => f64::NEG_INFINITY,
+                    _ if lies => explains(state, &sides, &names()[way].1, keep),
+                    // A side alone, and nothing told of the hold
+                    _ if way > 0 => f64::NEG_INFINITY,
+                    Some(turns) => score_turned(state, &whole, turns),
+                    None => score(state, &whole, None),
+                })
+            })
+        };
         let move_cost = self.o.move_cost;
-        // Hypotheses in the order first offered (a Map's), the best score for each state
+        // Hypotheses in the order first offered (a Map's), the best score for each state, and for each way to hold it that is not
+        // out of the question: which one is right the next pictures tell
         let mut next: Vec<Hypothesis> = Vec::new();
-        let mut index: HashMap<u64, usize> = HashMap::new();
+        let mut index: HashMap<(u64, usize), usize> = HashMap::new();
         let bonus = &self.o.bonus;
-        let mut offer = |from: f64, state: State, moves: Vec<usize>, cost: f64| {
+        let mut offer = |from: f64, held: usize, state: State, moves: Vec<usize>, cost_of: f64| {
             let key = hash_of(&state);
             let gain = match bonus {
-                Some(bonus) if cost > 0.0 => bonus(&state),
+                Some(bonus) if cost_of > 0.0 => bonus(&state),
                 _ => 0.0,
             };
-            let fit = match &turns {
-                Some(turns) => score_turned(&state, &prepared, turns),
-                None => score(&state, &prepared, None),
-            };
-            let total = from - cost + gain + fit;
-            match index.get(&key) {
-                Some(&i) => {
-                    if next[i].score < total {
-                        next[i] = Hypothesis { state, score: total, moves };
+            let fits = explain(key, &state);
+            let fit: [f64; 24] = std::array::from_fn(|way| if way < ways { fits[way] - cost(held, way) } else { f64::NEG_INFINITY });
+            let best = fit.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            for way in (0..ways).filter(|&way| fit[way] >= best - OPEN) {
+                let total = from - cost_of + gain + fit[way];
+                match index.get(&(key, way)) {
+                    Some(&i) => {
+                        if next[i].score < total {
+                            next[i] = Hypothesis { state, score: total, moves: moves.clone(), way };
+                        }
                     }
-                }
-                None => {
-                    index.insert(key, next.len());
-                    next.push(Hypothesis { state, score: total, moves });
+                    None => {
+                        index.insert((key, way), next.len());
+                        next.push(Hypothesis { state, score: total, moves: moves.clone(), way });
+                    }
                 }
             }
         };
@@ -187,11 +388,11 @@ impl LiveTracker {
         // After frames where nothing was read, two turns may have been made
         let deep = self.blind >= 3;
         for (rank, h) in self.beam.iter().enumerate() {
-            offer(h.score, h.state, h.moves.clone(), 0.0);
+            offer(h.score, h.way, h.state, h.moves.clone(), 0.0);
             for a in 0..18 {
                 let sa = apply_move(&h.state, a);
                 let with_a = append(&h.moves, a);
-                offer(h.score, sa, with_a.clone(), move_cost);
+                offer(h.score, h.way, sa, with_a.clone(), move_cost);
                 if !deep || rank >= 6 {
                     continue;
                 }
@@ -199,20 +400,20 @@ impl LiveTracker {
                     if a / 3 == b / 3 {
                         continue;
                     }
-                    offer(h.score, apply_move(&sa, b), append(&with_a, b), 2.0 * move_cost);
+                    offer(h.score, h.way, apply_move(&sa, b), append(&with_a, b), 2.0 * move_cost);
                 }
             }
         }
         // A jump ahead, from the likeliest state
         if let Some(anchors) = &self.o.anchors {
-            let from = self.beam[0].score;
+            let (from, held) = (self.beam[0].score, self.beam[0].way);
             for (state, moves) in anchors() {
-                offer(from, state, moves, self.o.jump_cost);
+                offer(from, held, state, moves, self.o.jump_cost);
             }
         }
         self.blind = 0;
         next.sort_by(|x, y| y.score.partial_cmp(&x.score).unwrap_or(std::cmp::Ordering::Equal));
-        next.truncate(self.o.beam);
+        next.truncate(if self.o.other_holds { BEAM } else { self.o.beam });
         // Keep the numbers small: only differences matter
         let top = next[0].score;
         for h in &mut next {

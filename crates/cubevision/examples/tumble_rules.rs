@@ -7,6 +7,7 @@
 //! [Claude Opus 5.6, 2026-12-26]
 
 use anyhow::Context;
+use cube_decode::orientation::Mat3;
 use cube_decode::reading::{FaceReading, State};
 use cube_decode::state::{MOVES, apply_move, solved_state};
 use cube_decode::watch::Watch;
@@ -15,6 +16,8 @@ struct Cube {
     fps: f64,
     state: State,
     frames: Vec<Vec<FaceReading>>,
+    /// How the reader told the cube to be held, where it did
+    holds: Vec<Option<Mat3>>,
     /// The turns made, each with the frame it was done in
     turns: Vec<(usize, usize)>,
 }
@@ -43,7 +46,7 @@ fn cubes(text: &str) -> anyhow::Result<Vec<Cube>> {
             let told = numbers(told)?;
             anyhow::ensure!(told.len() == 55, "a cube of {} numbers", told.len());
             let state = std::array::from_fn(|i| told[i + 1] as u8);
-            found.push(Cube { fps: f64::from(told[0]), state, frames: Vec::new(), turns: Vec::new() });
+            found.push(Cube { fps: f64::from(told[0]), state, frames: Vec::new(), holds: Vec::new(), turns: Vec::new() });
             continue;
         }
         let cube = found.last_mut().context("no cube before the first frame")?;
@@ -53,6 +56,7 @@ fn cubes(text: &str) -> anyhow::Result<Vec<Cube>> {
             // Told before the frame that shows it done
             cube.turns.push((mv.parse()?, cube.frames.len()));
         } else {
+            cube.holds.push(numbers(line.trim_start_matches("frame"))?.try_into().ok().map(|hold: [f32; 9]| hold.map(f64::from)));
             cube.frames.push(Vec::new());
         }
     }
@@ -106,10 +110,10 @@ fn names(turns: &[(usize, usize)]) -> String {
 fn without_turns(cubes: &[Cube], tell: bool) {
     let (mut took, mut wrong, mut sides) = (Vec::new(), 0, [0; 7]);
     let (mut false_turns, mut lost, mut replaced, mut off, mut after) = (0, 0, 0, 0, 0);
-    for (n, Cube { fps, state, frames, .. }) in cubes.iter().enumerate() {
+    for (n, Cube { fps, state, frames, holds, .. }) in cubes.iter().enumerate() {
         let (mut watch, mut found, mut other) = (Watch::new(solved_state()), None, false);
         for (i, faces) in frames.iter().enumerate() {
-            let new = watch.update(faces, i as f64 / fps);
+            let new = watch.update_held(faces, holds[i].as_ref(), i as f64 / fps);
             if found.is_some() {
                 after += 1;
                 off += usize::from(!watch.known() || watch.state() != state);
@@ -144,15 +148,33 @@ fn without_turns(cubes: &[Cube], tell: bool) {
     );
 }
 
+/// What: a `Watch` that knows this cube, as after it was worked out: shown its sides read well for a second.
+/// [Claude Opus 5.6, 2026-12-26]
+fn knowing(state: &State) -> Watch {
+    let mut watch = Watch::new(*state);
+    let side = |f: usize| FaceReading {
+        center: f as u8,
+        stickers: std::array::from_fn(|i| Some(std::array::from_fn(|c| if c as u8 == state[f * 9 + i] { 0.9 } else { 0.02 }))),
+        rotation: Some([0.97, 0.01, 0.01, 0.01]),
+    };
+    for i in 0..60 {
+        let sides = [[0, 1, 2], [0, 4, 5], [3, 4, 2], [3, 1, 5]][i / 15];
+        watch.update(&sides.map(side), i as f64 / 30.0 - 2.0);
+    }
+    watch
+}
+
 fn with_turns(cubes: &[Cube], tell: bool) {
-    let (mut made, mut right, mut extra, mut late, mut end, mut anew) = (0, 0, 0, Vec::new(), 0, 0);
-    for (n, Cube { fps, state, frames, turns }) in cubes.iter().enumerate() {
-        let (mut watch, mut written) = (Watch::new(*state), Vec::new());
-        let mut before = 0;
+    let (mut made, mut right, mut extra, mut late, mut end, mut anew, mut doubted) = (0, 0, 0, Vec::new(), 0, 0, 0);
+    for (n, Cube { fps, state, frames, holds, turns }) in cubes.iter().enumerate() {
+        let (mut watch, mut written) = (knowing(state), Vec::new());
+        let (mut before, mut known) = (0, true);
         for (i, faces) in frames.iter().enumerate() {
-            if watch.update(faces, i as f64 / fps) {
+            if watch.update_held(faces, holds[i].as_ref(), i as f64 / fps) {
                 (anew, before) = (anew + 1, 0);
             }
+            doubted += usize::from(known && !watch.known());
+            known = watch.known();
             let now = watch.written();
             written.extend(now[before.min(now.len())..].iter().map(|&mv| (mv, i)));
             before = now.len();
@@ -177,7 +199,7 @@ fn with_turns(cubes: &[Cube], tell: bool) {
         within(&mut late, 0.5),
         within(&mut late, 0.9)
     );
-    println!("  cubes right at the end {end} of {}, worked out anew {anew} times", cubes.len());
+    println!("  cubes right at the end {end} of {}, doubted {doubted} times, worked out anew {anew} times", cubes.len());
 }
 
 fn main() -> anyhow::Result<()> {

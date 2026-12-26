@@ -149,9 +149,11 @@ fn main() -> anyhow::Result<()> {
             frames += 1;
             let start = std::time::Instant::now();
             let boxed = follower.crop(&frame)?;
+            let mut hold = None;
             let faces = match &boxed {
                 Some(boxed) => {
                     let out = reader.read(&[&square_crop(&frame, boxed, reader.size())])?.remove(0);
+                    hold = out.orientation64();
                     readings_from_output(&out, reader.ordered(), false)
                 }
                 None => Vec::new(),
@@ -165,7 +167,7 @@ fn main() -> anyhow::Result<()> {
                 follower.read(!faces.is_empty());
             }
             if let Some(dump) = &mut dump {
-                writeln!(dump, "frame")?;
+                writeln!(dump, "frame{}", hold.map_or(String::new(), |hold| hold.map(|v| format!(" {v:.4}")).concat()))?;
                 for face in &faces {
                     write!(dump, "side {}", face.center)?;
                     let told = |p: &[f32]| p.iter().map(|p| format!(" {p:.4}")).collect::<String>();

@@ -363,17 +363,32 @@ impl Scan {
 
     /// Share of the stickers seen that a state has as they were read, each side turned as it fits best; None: too little seen
     pub fn fit(&self, state: &State) -> Option<f64> {
+        self.share(state, 0.0)
+    }
+
+    /// The same, one taken for the colour most like it counting half. Why: a lamp makes white look yellow on all sides, and that says
+    /// little against a cube that was followed until now. [Claude Opus 5.6, 2026-12-26]
+    pub fn fit_in_any_light(&self, state: &State) -> Option<f64> {
+        self.share(state, 0.5)
+    }
+
+    fn share(&self, state: &State, alike: f64) -> Option<f64> {
         if self.seen() < 2 {
             return None;
         }
-        let (mut right, mut all) = (0, 0);
+        let (mut right, mut all) = (0.0, 0);
         for (f, side) in self.sides.iter().enumerate().filter(|(_, side)| side.seen()) {
             let cells: Vec<usize> = (0..9).filter(|&i| i != 4 && side.cells[i] > 0.0).collect();
-            let as_read = |r: usize| cells.iter().filter(|&&i| state[f * 9 + ROT[r][i]] == likeliest(&side.logs[i])).count();
-            right += (0..4).map(as_read).max().unwrap_or(0);
+            let one = |has: u8, read: u8| match () {
+                () if has == read => 1.0,
+                () if LIKE.get(usize::from(has)) == Some(&usize::from(read)) => alike,
+                () => 0.0,
+            };
+            let as_read = |r: usize| cells.iter().map(|&i| one(state[f * 9 + ROT[r][i]], likeliest(&side.logs[i]))).sum::<f64>();
+            right += (0..4).map(as_read).fold(0.0, f64::max);
             all += cells.len();
         }
-        (all > 0).then(|| f64::from(right as u32) / f64::from(all as u32))
+        (all > 0).then(|| right / f64::from(all as u32))
     }
 
     /// The possible cube that explains the sides best; None: too few sides seen, or too many cubes explain them

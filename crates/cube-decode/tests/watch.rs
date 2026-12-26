@@ -1,6 +1,7 @@
 //! The cube in front of a camera: solved, mixed, and mixed further. [Claude Opus 5.6, 2026-12-24]
 use cube_decode::kind::Kind;
 use cube_decode::naming::names;
+use cube_decode::orientation::{Mat3, mul};
 use cube_decode::state::{ROT, apply_move, solved_state};
 use cube_decode::watch::Watch;
 use cube_decode::{FaceReading, State};
@@ -238,4 +239,92 @@ fn cubes_with_other_stickers_are_followed() {
     let blue_down = std::sync::Arc::new(Kind::painted(&std::array::from_fn(|i| [0, 1, 2, 5, 4, 3][i / 9])));
     assert_eq!(followed(&reds, true), (12, 0, 0));
     assert_eq!(followed(&blue_down, false), (10, 2, 0));
+}
+
+/// How a cube is held that turns slowly, `degrees` about the camera's vertical, tilted towards it
+fn hold(degrees: f64) -> Mat3 {
+    let ((s, c), (sy, cy)) = (0.5f64.sin_cos(), degrees.to_radians().sin_cos());
+    mul(&[cy, 0.0, sy, 0.0, 1.0, 0.0, -sy, 0.0, cy], &[1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c])
+}
+
+/// A `Watch` that knows this cube, and what a reader tells it then: the sides as they lie in one of the ways to take the cube for held
+/// (`way`), the hold told accordingly, and some stickers misread the same each time
+struct Held {
+    watch: Watch,
+    frame: u32,
+}
+
+impl Held {
+    fn new(state: &State) -> Self {
+        let mut film = Film::new();
+        film.all_round(state);
+        assert!(film.watch.known());
+        Held { watch: film.watch, frame: film.frame }
+    }
+
+    fn show(&mut self, state: &State, sides: &[usize], way: usize, odd: &[(usize, u8)], frames: u32) {
+        let (matrix, to) = &names()[way];
+        let mut seen: State = std::array::from_fn(|i| odd.iter().find(|(at, _)| *at == to[i]).map_or(state[to[i]], |(_, read)| *read));
+        (0..6).for_each(|f| seen[f * 9 + 4] = f as u8);
+        // The sides in sight, under the names the reader gives them
+        let told: Vec<usize> = (0..6).filter(|f| sides.contains(&(to[f * 9 + 4] / 9))).collect();
+        for _ in 0..frames {
+            let mut faces = faces(&seen, &told, 0, false);
+            if let [face] = &mut faces[..] {
+                face.rotation = None;
+            }
+            // The true hold is the one told times the way turned back
+            let hold = mul(&hold(f64::from(self.frame) * 0.6), matrix);
+            self.watch.update_held(&faces, Some(&hold), f64::from(self.frame) / 30.0);
+            self.frame += 1;
+        }
+    }
+
+    /// A layer on its way: nothing is read
+    fn turning(&mut self) {
+        for _ in 0..3 {
+            self.watch.update_held(&[], None, f64::from(self.frame) / 30.0);
+            self.frame += 1;
+        }
+    }
+}
+
+/// Breaks if one turn is written as several, or as another one, when the reader takes the whole cube for one held another way
+/// meanwhile: "I did like one move and it recorded 7". One or two sides in sight, each of the 18 turns, in every way that leaves a
+/// side in its place. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn one_turn_is_one_turn_however_the_cube_is_taken_to_be_held() {
+    let mixed = turned(&solved_state(), &MIX);
+    for way in 0..10 {
+        for turn in 0..18 {
+            // The side towards the camera is no part of a turn of the one behind it: that shows on the other side only
+            let sides: &[usize] = if turn / 3 == 5 { &[2, 1] } else { &[2, 0] };
+            let mut held = Held::new(&mixed);
+            held.show(&mixed, sides, 0, &[], 5);
+            held.show(&mixed, sides, way, &[], 20);
+            held.turning();
+            let after = turned(&mixed, &[turn]);
+            held.show(&after, sides, way, &[], 25);
+            held.show(&after, sides, 0, &[], 15);
+            assert_eq!((held.watch.written(), held.watch.known()), (vec![turn], true), "way {way}, turn {turn}");
+        }
+    }
+}
+
+/// Breaks if stickers a lamp makes look like another colour, in every picture, are explained by turns nobody made, or make the app
+/// doubt a cube it followed. White reads as yellow here. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn a_sticker_misread_all_the_time_is_no_turn() {
+    let mixed = turned(&solved_state(), &MIX);
+    let white: Vec<(usize, u8)> = (0..54).filter(|&i| i % 9 != 4 && mixed[i] == 0).map(|i| (i, 3)).collect();
+    let mut held = Held::new(&mixed);
+    for sides in [&[2, 0][..], &[2], &[2, 1], &[0, 1, 2]] {
+        held.show(&mixed, sides, 0, &white, 45);
+        assert_eq!((held.watch.written(), held.watch.known()), (vec![], true), "sides {sides:?}");
+    }
+    held.turning();
+    let after = turned(&mixed, &[3]);
+    let white: Vec<(usize, u8)> = (0..54).filter(|&i| i % 9 != 4 && after[i] == 0).map(|i| (i, 3)).collect();
+    held.show(&after, &[0, 1, 2], 0, &white, 25);
+    assert_eq!(held.watch.written(), [3], "a turn is written all the same");
 }

@@ -1,6 +1,7 @@
 //! Which side is which, when the reader took the whole cube for one held another way.
 //!
-//! What: a cube that is known tells it by its stickers (`renamed`), one still being worked out by the sides seen so far (`Votes`).
+//! What: a cube still being worked out tells it by the sides seen so far (`Votes`), one that is known by its stickers (`LiveTracker`
+//! in `live`).
 //!
 //! Why: in 3 to 5 of 100 pictures of a tumbled cube, and in 9 under a warm lamp, every sticker is read right and every side is given
 //! the name of another, as if the cube were half a turn round. The tracker can only explain that by turns: a pair like F2 B2 was
@@ -8,8 +9,8 @@
 
 use std::sync::OnceLock;
 
-use crate::orientation::{Mat3, holds};
-use crate::reading::{FaceReading, State};
+use crate::orientation::{Mat3, angle_between, holds, mul, transpose};
+use crate::reading::FaceReading;
 use crate::state::source;
 
 /// How much better the cube must fit under other names than under those told (log-likelihood): about two stickers' worth
@@ -60,11 +61,6 @@ pub fn names() -> &'static [(Mat3, [usize; 54])] {
 /// How likely each sticker of a cube has each colour; None: nothing known of it
 pub type Board = [Option<[f64; 6]>; 54];
 
-/// The board of a cube that is known
-fn board_of(state: &State) -> Board {
-    state.map(|colour| Some(std::array::from_fn(|c| if c == usize::from(colour) { 1.0 } else { 0.0 })))
-}
-
 /// What: the way the readings are named best on this board, 0 being the reader's own; None: nothing speaks for one, or a turn of a
 /// layer explains the picture as well. Why turns are asked: after M2 four sides also look nearly as if the cube had been turned
 /// round. [Claude Opus 5.6, 2026-12-26]
@@ -106,7 +102,7 @@ fn way(faces: &[FaceReading], board: &Board) -> Option<usize> {
 }
 
 /// The readings with their sides named in one of the 24 ways
-fn in_way(faces: &[FaceReading], way: usize) -> Vec<FaceReading> {
+pub fn in_way(faces: &[FaceReading], way: usize) -> Vec<FaceReading> {
     let to = &names()[way].1;
     let other = |face: &FaceReading| {
         let f = face.center as usize;
@@ -115,12 +111,6 @@ fn in_way(faces: &[FaceReading], way: usize) -> Vec<FaceReading> {
         FaceReading { center: (to[f * 9 + 4] / 9) as u8, stickers, rotation: face.rotation }
     };
     faces.iter().map(other).collect()
-}
-
-/// What: the readings with the names their sides have on this cube, if the reader took it for one held another way; None: it did not,
-/// or that can't be told. `state`: the cube as it is known. [Claude Opus 5.6, 2026-12-26]
-pub fn renamed(faces: &[FaceReading], state: &State) -> Option<Vec<FaceReading>> {
-    way(faces, &board_of(state)).filter(|&way| way != 0).map(|way| in_way(faces, way))
 }
 
 /// What: the names of the sides while the cube is worked out: each picture is named as the sides seen before it have it, and tells by
@@ -166,6 +156,24 @@ impl Votes {
     }
 }
 
+/// Whether a way is half a turn about an axis of the cube, the reader's usual mistake. [Claude Opus 5.6, 2026-12-26]
+pub fn is_half(way: usize) -> bool {
+    static HALF: OnceLock<[bool; 24]> = OnceLock::new();
+    HALF.get_or_init(|| {
+        std::array::from_fn(|way| way != 0 && in_turn(way, way) == 0 && (0..6).any(|f| names()[way].1[f * 9 + 4] == f * 9 + 4))
+    })[way]
+}
+
+/// The way whose matrix is that of `way` times the other's turned back. [Claude Opus 5.6, 2026-12-26]
+pub fn before(way: usize, other: usize) -> usize {
+    static ALL: OnceLock<[[usize; 24]; 24]> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let near =
+            |m: &Mat3| (0..24).min_by(|&a, &b| angle_between(&names()[a].0, m).total_cmp(&angle_between(&names()[b].0, m))).unwrap_or(0);
+        std::array::from_fn(|a| std::array::from_fn(|b| near(&mul(&names()[a].0, &transpose(&names()[b].0)))))
+    })[way][other]
+}
+
 /// The way that is first one, then another
 fn in_turn(first: usize, then: usize) -> usize {
     let (a, b) = (&names()[first].1, &names()[then].1);
@@ -179,7 +187,18 @@ fn inverse(way: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reading::State;
     use crate::state::{MOVES, apply_move, solved_state};
+
+    /// The board of a cube that is known
+    fn board_of(state: &State) -> Board {
+        state.map(|colour| Some(std::array::from_fn(|c| if c == usize::from(colour) { 1.0 } else { 0.0 })))
+    }
+
+    /// The readings named anew by this cube; None: they are named rightly, or it can't be told
+    fn renamed(faces: &[FaceReading], state: &State) -> Option<Vec<FaceReading>> {
+        way(faces, &board_of(state)).filter(|&way| way != 0).map(|way| in_way(faces, way))
+    }
 
     /// A cube mixed so, as moves by name
     fn after(state: &State, moves: &str) -> State {

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use crate::delayed::{DelayedTracker, LAG};
 use crate::kind::Kind;
-use crate::naming::renamed;
+use crate::naming::in_way;
+use crate::orientation::Mat3;
 use crate::reading::{FaceReading, State};
 use crate::scan::{SURE, Scan};
 
@@ -99,6 +100,12 @@ impl Watch {
         self.tracker.state()
     }
 
+    /// How the reader took the cube to be held in the last picture (`naming::names`), if it is the one followed.
+    /// [Claude Opus 5.6, 2026-12-26]
+    pub fn way(&self) -> usize {
+        self.tracker.way()
+    }
+
     /// The turns written, from the start
     pub fn written(&self) -> Vec<usize> {
         self.kept.iter().chain(self.tracker.confirmed()).copied().collect()
@@ -140,10 +147,20 @@ impl Watch {
     /// One frame's readings at `t` seconds. True when the cube was worked out from its sides and is not the one followed:
     /// the turns are counted from there on
     pub fn update(&mut self, faces: &[FaceReading], t: f64) -> bool {
-        // The cube, or the sides seen so far, tell better than the reader which side is which. [Claude Opus 5.6, 2026-12-26]
-        let named = if self.known { renamed(faces, self.tracker.state()) } else { Some(self.scan.named(faces)) };
+        self.update_held(faces, None, t)
+    }
+
+    /// The same with how the reader tells the cube to be held, also in a frame where no side is read. [Claude Opus 5.6, 2026-12-26]
+    pub fn update_held(&mut self, faces: &[FaceReading], hold: Option<&Mat3>, t: f64) -> bool {
+        // While the cube is not known its sides are named by those seen before: the reader's word on the hold is of other names
+        let hold = hold.filter(|_| self.known);
+        // The sides seen so far tell better than the reader which side is which. A cube that is known tells it itself: the tracker
+        // looks for the turns and the hold together. [Claude Opus 5.6, 2026-12-26]
+        let named = (!self.known).then(|| self.scan.named(faces));
         let faces = named.as_deref().unwrap_or(faces);
-        let settled = self.tracker.update(faces);
+        let settled = self.tracker.update_held(faces, hold);
+        let renamed = (self.known && self.tracker.way() != 0).then(|| in_way(faces, self.tracker.way()));
+        let faces = renamed.as_deref().unwrap_or(faces);
         if faces.is_empty() {
             return false;
         }
@@ -154,7 +171,8 @@ impl Watch {
         }
         let now = (t, self.frames);
         let Some(fit) = self.scan.fit(self.tracker.state()) else { return false };
-        self.judge(fit, now);
+        let lenient = if self.known { self.scan.fit_in_any_light(self.tracker.state()) } else { None };
+        self.judge(lenient.unwrap_or(fit), now);
         self.waited += 1;
         self.off = if fit < BELIEVED { self.off.or(Some(now)) } else { None };
         // A cube believed is worked out again only when stickers have been wrong for a while: just after a turn the sides
