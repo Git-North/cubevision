@@ -347,7 +347,8 @@ mod tests {
             }
         });
         assert!(!found.proven && found.best.is_some() && (13..20).contains(&found.none_under), "{found:?}");
-        assert!(since.elapsed() < Duration::from_secs(60));
+        // Only a hang takes so long: where the tests are measured, making the table takes a minute. [Claude Opus 5.6, 2026-12-26]
+        assert!(since.elapsed() < Duration::from_secs(300));
         let some = Ask { all: false, ..ask("R U F") };
         let found = fewest(&some, &AtomicBool::new(false), &|| false, &|_| ());
         assert_eq!((found.best.map(|way| way.turns.len()), found.proven), (Some(3), false));

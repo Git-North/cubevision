@@ -327,6 +327,7 @@ fn a_folder_in_use_is_told() {
 
 /// Breaks if a folder whose name the database would read as settings is used, or anything is put elsewhere.
 #[test]
+#[cfg_attr(windows, ignore = "Windows allows no question mark in a folder's name")]
 fn a_question_mark_in_the_folders_name_is_refused() {
     let folder = Folder::new("what?sync_mode=none");
     let shelf = folder.shelf();
@@ -364,6 +365,9 @@ fn start(folder: &Path, count: usize, limit: Option<&str>) -> std::process::Chil
     };
     command.args(["--exact", "child", "--ignored", "--nocapture"]);
     command.env("CUBE_SOLVES_FOLDER", folder).env("CUBE_SOLVES_COUNT", count.to_string());
+    // Its own coverage is thrown away: one killed or without room leaves half a file, and the tool that sums them up then gives up on
+    // all of them. What it runs is run by the other tests too. [Claude Opus 5.6, 2026-12-26]
+    command.env("LLVM_PROFILE_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" });
     command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap()
 }
 
