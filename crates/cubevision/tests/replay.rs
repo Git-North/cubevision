@@ -408,6 +408,7 @@ impl Rig {
             mirrored: false,
             warning: None,
             result,
+            about: String::new(),
             snapshot: Snapshot::default(),
         };
         Rig::of(shown)

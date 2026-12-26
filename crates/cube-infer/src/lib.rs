@@ -6,9 +6,11 @@ pub mod follow;
 pub mod geometry;
 pub mod graph;
 mod kept;
+pub mod light;
 pub mod models;
 pub mod output;
 pub mod providers;
+pub mod relative;
 
 pub use cube_decode::motion::Frame;
 pub use geometry::{BoxF, FrameError, Letterbox};

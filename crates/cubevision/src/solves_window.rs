@@ -8,8 +8,12 @@ use cube_solves::{How, Kept, Newest, Shelf, Solve};
 use eframe::egui;
 
 use crate::app::Job;
+use crate::cubes::Look;
+use crate::progress_view::ProgressView;
+use crate::replay_window::ReplayScreen;
 use crate::saving::time;
 use crate::settings::Settings;
+use crate::stats::averages;
 use crate::theme;
 use crate::window::{Next, Screen};
 
@@ -61,6 +65,12 @@ pub struct SolvesScreen {
     note: Option<String>,
     chosen: Option<u64>,
     ask: Option<Ask>,
+    /// The chart and the steps in place of the list. [Claude Opus 5.6, 2026-12-26]
+    progress: ProgressView,
+    charted: bool,
+    /// A solve looked at again, over this screen
+    replay: Option<ReplayScreen>,
+    look: Arc<Look>,
 }
 
 /// What: the share of repair data a text says; None when it says none. Any number that is not below 0, with a comma too and with
@@ -81,7 +91,7 @@ fn size(bytes: u64) -> String {
 }
 
 /// A moment on the user's own clock
-fn moment(at: i64) -> String {
+pub(crate) fn moment(at: i64) -> String {
     let there = chrono::DateTime::from_timestamp(at, 0);
     there.map_or_else(|| "?".to_owned(), |at| at.with_timezone(&chrono::Local).format("%-d %b %Y, %H:%M").to_string())
 }
@@ -117,7 +127,7 @@ fn imported(new: usize, all: usize, unread: &[usize]) -> String {
 }
 
 impl SolvesScreen {
-    pub fn new(folder: Option<PathBuf>, file: Option<PathBuf>, saving: Arc<Mutex<Saving>>, ctx: &egui::Context) -> Self {
+    pub fn new(folder: Option<PathBuf>, file: Option<PathBuf>, saving: Arc<Mutex<Saving>>, look: Arc<Look>, ctx: &egui::Context) -> Self {
         let repair = saving.lock().unwrap().repair;
         let mut screen = SolvesScreen {
             typed: share(repair),
@@ -133,6 +143,10 @@ impl SolvesScreen {
             note: None,
             chosen: None,
             ask: None,
+            progress: ProgressView::default(),
+            charted: false,
+            replay: None,
+            look,
         };
         screen.run(ctx, |shelf| Ok((shelf.open(cube_solves::solve::now())?, None)));
         screen
@@ -194,6 +208,24 @@ impl SolvesScreen {
                 ui.label(theme::strong(number, 22.0));
                 ui.add_space(14.0);
             }
+        });
+    }
+
+    /// The averages of the newest five and twelve, and the best there were; which of the two views is shown. [Claude Opus 5.6, 2026-12-26]
+    fn averages(&mut self, ui: &mut egui::Ui) {
+        let times: Vec<f64> = self.solves.iter().map(Solve::seconds).collect();
+        ui.horizontal(|ui| {
+            for n in [5, 12] {
+                let Some((now, best)) = averages(&times, n) else { continue };
+                ui.label(theme::muted(format!("Average of {n}")));
+                ui.label(theme::strong(time(now), 15.0));
+                ui.label(theme::muted(format!("best {}", time(best))));
+                ui.add_space(10.0);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.charted, false, "List");
+            ui.selectable_value(&mut self.charted, true, "Progress");
         });
     }
 
@@ -266,8 +298,15 @@ impl SolvesScreen {
                         self.ask = None;
                     }
                 });
-            } else if ui.button("Delete").clicked() {
-                self.ask = Some(Ask::One(solve.id));
+            } else {
+                ui.horizontal(|ui| {
+                    if theme::primary(ui, true, "Replay", SOLVES).clicked() {
+                        self.replay = Some(ReplayScreen::new(crate::stats::shown(&solve), self.look.clone(), ctx));
+                    }
+                    if ui.button("Delete").clicked() {
+                        self.ask = Some(Ask::One(solve.id));
+                    }
+                });
             }
         });
     }
@@ -410,6 +449,14 @@ impl SolvesScreen {
 impl Screen for SolvesScreen {
     fn show(&mut self, ctx: &egui::Context) -> Next {
         self.take();
+        if let Some(replay) = &mut self.replay {
+            // Back to the list it was opened from
+            if replay.show(ctx) == Next::Home {
+                replay.leave();
+                self.replay = None;
+            }
+            return Next::Stay;
+        }
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let home = theme::top_bar(ctx, "Solves", SOLVES, |_| ());
         let frame = |left, right| egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left, right, top: 4, bottom: 10 });
@@ -448,12 +495,20 @@ impl Screen for SolvesScreen {
                 return;
             }
             self.sums(ui);
-            self.list(ui);
+            self.averages(ui);
+            if self.charted {
+                self.progress.show(ui, &self.solves);
+            } else {
+                self.list(ui);
+            }
         });
         if home || escape { Next::Home } else { Next::Stay }
     }
 
     fn leave(&mut self) {
+        if let Some(replay) = &mut self.replay {
+            replay.leave();
+        }
         self.write();
     }
 }
@@ -527,9 +582,76 @@ mod tests {
         words(&drawn(screen, ctx, Vec::new()))
     }
 
+    fn still() -> Arc<Look> {
+        Arc::new(Look::new(false, crate::cubes::Second::None))
+    }
+
+    /// Solves with the example's turns, each a little faster than the one before. [Claude Opus 5.6, 2026-12-26]
+    fn faster(n: i64) -> Vec<Solve> {
+        let solution = crate::example::shown().result.timed;
+        let of = |i: i64| {
+            let slower = 1.6 - i as f64 * 0.02 + if i % 3 == 0 { 0.25 } else { 0.0 };
+            let turns: Vec<(&str, f64)> = solution.iter().map(|turn| (turn.token.as_str(), (turn.t - 2200.0) * slower)).collect();
+            let ms = turns.last().unwrap().1;
+            Solve::new(&Parts { at: 1_798_174_743 + i * 600, ms, fps: 30.0, how: How::Timer, scramble: "", turns: &turns }).unwrap()
+        };
+        (0..n).map(of).collect()
+    }
+
+    /// Breaks if the averages, the chart's words, the steps or the slowest cases are missing, or a saved solve can't be replayed and
+    /// left again. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn progress_is_shown_and_a_solve_replayed() {
+        let (folder, ctx) = (scratch("progress"), egui::Context::default());
+        Shelf::new(folder.clone(), 10.0).import(&faster(30), 0).unwrap();
+        let mut screen = opened(&folder, None, &ctx);
+        let said = words(&drawn(&mut screen, &ctx, Vec::new()));
+        assert!(said.contains("Average of 5") && said.contains("Average of 12") && !said.contains("One solve"), "{said}");
+        click(&mut screen, &ctx, "Progress");
+        while screen.progress.waits() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            drawn(&mut screen, &ctx, Vec::new());
+        }
+        let said = words(&drawn(&mut screen, &ctx, Vec::new()));
+        for told in
+            ["One solve", "First solve", "Newest", "Time for each step", "Cross", "Pairs", "OLL", "newest 30 solves", "Your slowest cases"]
+        {
+            assert!(said.contains(told), "{told} is not said:\n{said}");
+        }
+        click(&mut screen, &ctx, "List");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        drawn(&mut screen, &ctx, vec![key(egui::Key::ArrowDown)]);
+        click(&mut screen, &ctx, "Replay");
+        assert!(screen.replay.is_some());
+        let said = words(&drawn(&mut screen, &ctx, Vec::new()));
+        assert!(said.contains("didn't see the scramble"), "{said}");
+        drawn(&mut screen, &ctx, vec![key(egui::Key::Escape)]);
+        assert!(screen.replay.is_none() && words(&drawn(&mut screen, &ctx, Vec::new())).contains("Average of 5"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A picture of the progress, to look at: CUBE_PICTURES names its folder. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    #[ignore = "needs CUBE_PICTURES and a GPU"]
+    fn pictures_of_the_progress() {
+        let (folder, ctx) = (scratch("pictured"), egui::Context::default());
+        Shelf::new(folder.clone(), 10.0).import(&faster(60), 0).unwrap();
+        let mut screen = opened(&folder, None, &ctx);
+        screen.charted = true;
+        drawn(&mut screen, &ctx, Vec::new());
+        while screen.progress.waits() {
+            drawn(&mut screen, &ctx, Vec::new());
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let to = PathBuf::from(std::env::var("CUBE_PICTURES").expect("CUBE_PICTURES names a folder")).join("progress.png");
+        crate::pictured::picture(&ctx, &to, [1200, 800], |ctx| _ = screen.show(ctx)).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     fn opened(folder: &std::path::Path, file: Option<PathBuf>, ctx: &egui::Context) -> SolvesScreen {
         theme::install(ctx);
-        SolvesScreen::new(Some(folder.to_path_buf()), file, Arc::new(Mutex::new(Saving { save: true, repair: 10.0 })), ctx)
+        SolvesScreen::new(Some(folder.to_path_buf()), file, Arc::new(Mutex::new(Saving { save: true, repair: 10.0 })), still(), ctx)
     }
 
     /// Breaks if the list lacks a solve or its numbers, a text runs over another or past the edge, or deleting does it unasked or
@@ -663,7 +785,7 @@ mod tests {
         std::fs::remove_dir_all(folder.join("database")).unwrap();
         assert!(click(&mut screen, &ctx, "Try again").contains("came back from the backup"));
         assert!(!click(&mut screen, &ctx, "OK").contains("came back from the backup"));
-        let mut nowhere = SolvesScreen::new(None, None, Arc::new(Mutex::new(Saving { save: true, repair: 10.0 })), &ctx);
+        let mut nowhere = SolvesScreen::new(None, None, Arc::new(Mutex::new(Saving { save: true, repair: 10.0 })), still(), &ctx);
         assert!(words(&drawn(&mut nowhere, &ctx, Vec::new())).contains("CUBEVISION_SOLVES"));
         std::fs::remove_dir_all(folder).unwrap();
     }

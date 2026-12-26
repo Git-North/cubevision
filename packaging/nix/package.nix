@@ -62,6 +62,8 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../../Cargo.lock;
   cargoBuildFlags = [ "-p" "cubevision" ];
+  # Linked as one: half the size of a plain release build (see Cargo.toml). [Claude Opus 5.6, 2026-12-26]
+  buildType = "dist";
 
   # The tests take minutes and need files the build does not have; CI runs them on every change.
   doCheck = false;

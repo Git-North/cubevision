@@ -286,6 +286,30 @@ fn a_damaged_file_that_waits_is_put_aside() {
     assert_eq!(folder.names("").iter().filter(|name| *name == "0000.csv-damaged-1").count(), 1);
 }
 
+/// Breaks if who only looks changes the folder, misses a solve that waits, or is told nothing of a database it can't read.
+/// [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn looking_changes_nothing() {
+    let nowhere = Folder::new("look-nowhere");
+    assert_eq!(nowhere.shelf().look().unwrap(), []);
+    assert!(!nowhere.0.exists());
+    let folder = Folder::new("look");
+    let shelf = folder.shelf();
+    let mut kept = filled(&shelf, 3);
+    shelf.put(&solve(NOW + 9)).unwrap();
+    kept.push(solve(NOW + 9));
+    fs::write(folder.0.join("waiting").join("broken.csv"), "no solve").unwrap();
+    let files = || {
+        let mut files = all_files(&folder.0);
+        files.sort();
+        files
+    };
+    let before = files();
+    let days = |solves: &[Solve]| solves.iter().map(|solve| solve.at).collect::<Vec<_>>();
+    assert_eq!(days(&shelf.look().unwrap()), days(&kept));
+    assert_eq!(files(), before, "nothing was moved, made or deleted");
+}
+
 /// Breaks if a program waits for ever for another one, or takes the folder all the same; a solve can be put in meanwhile.
 /// [Claude Opus 5.6, 2026-12-25]
 #[test]

@@ -347,6 +347,25 @@ impl Shelf {
         self.opened(&[], now)
     }
 
+    /// What: the solves kept, the oldest first, to count with. Why apart from `open`: nothing is backed up, put aside or told here,
+    /// so whoever only looks takes no warning from the screen that shows them. [Claude Opus 5.6, 2026-12-26]
+    pub fn look(&self) -> Result<Vec<Solve>> {
+        if !self.folder.is_dir() {
+            return Ok(Vec::new());
+        }
+        let _locked = self.lock()?;
+        self.swap()?;
+        self.finish_deleting()?;
+        let mut solves = self.stored()?;
+        let there: HashSet<u64> = solves.iter().map(|solve| solve.id).collect();
+        for file in files(&self.at("waiting"))? {
+            let taken = fs::read_to_string(&file).ok().and_then(|text| solve::read(&text).ok());
+            solves.extend(taken.into_iter().flat_map(|taken| taken.solves).filter(|solve| !there.contains(&solve.id)));
+        }
+        solves.sort_by_key(|solve| (solve.at, solve.id));
+        Ok(solves)
+    }
+
     /// The same, with solves from elsewhere; those already there stay as they are. [Claude Opus 5.6, 2026-12-25]
     pub fn import(&self, solves: &[Solve], now: i64) -> Result<Kept> {
         let _locked = self.lock()?;

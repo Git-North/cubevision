@@ -14,3 +14,11 @@ repository = "https://github.com/10FX/cubevision"
 # or debug window would wait minutes for them. [Claude Opus 5.6, 2026-12-24]
 [profile.dev.package.cube-solve]
 opt-level = 3
+
+# What: the build that is given out. Why apart from "release": linking everything as one takes minutes, too long for tests. Why
+# panics still unwind: a card or a library that fails is caught, and the processors go on. [Claude Opus 5.6, 2026-12-26]
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

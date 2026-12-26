@@ -70,7 +70,7 @@ jobs:
           "PKG_CONFIG=$pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Build
-        run: cargo build --release --locked -p cubevision
+        run: cargo build --profile dist --locked -p cubevision
       # What: one ONNX Runtime per engine from PyPI's wheels, each with the DLLs it needs, in runtime/<engine>.
       # Why: the program takes the folder an engine needs and puts it first in PATH (settings.rs `point_at`), so a
       # folder must hold onnxruntime.dll and everything it loads; the OpenVINO one adds OpenVINO's own DLLs.
@@ -99,7 +99,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Copy-Item target\release\cubevision.exe dist\
+          Copy-Item target\dist\cubevision.exe dist\
           Copy-Item LICENSE dist\
           # What the program holds of others asks for its notice beside it: the algorithms (MIT), the typeface (OFL), and what the
           # saved solves are kept and repaired with (Apache-2.0; MIT and BSD-3-Clause). [Claude Opus 5.6, 2026-12-25]

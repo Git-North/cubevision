@@ -392,8 +392,10 @@ fn live(args: &LiveArgs) -> Result<bool> {
         mirror: Arc::new(AtomicBool::new(true)),
         // The window gives its own, as saved
         look: Arc::default(),
+        compare: Arc::default(),
         start: args.from.clone(),
         choices: cubevision::choices::Choices::file(),
+        light: cubevision::lamp::file(),
         // The window's own
         saver: None,
         snapshot: Snapshot::new(args.shared.screenshot.clone(), args.shared.after),

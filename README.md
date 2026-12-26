@@ -5,8 +5,7 @@ colours of its stickers, and works out the moves that were made, to replay them 
 
 It runs the same algorithms as the vision part of the web app [ChronoCube](https://chronocube.vercel.app),
 rewritten in Rust so that it runs faster on a PC, with the GPU you have (NVIDIA, AMD or Intel) or the
-CPU alone. It is a technical showcase: clone it, build it, and see what it does and how. For everyday
-use (timer, reconstructions, community), use ChronoCube.
+CPU alone. This fork adds a solver with a teacher, a cube builder, lessons, a timer and saved solves.
 
 > **Status: early, and it runs.** One window holds the three modes: live writes the moves you make in
 > front of the camera on a 3D cube, video finds the moves of a filmed solve and plays them back, label
@@ -66,6 +65,21 @@ scramble was done with other colours on top and in front, say so with `--top` an
 A turn of a face is one move, a half turn too; a slice counts as two. The moves are shown as chips and ticked off as the camera
 sees them. A teacher can be switched on: an arrow on the 3D cube shows the next turn, and the panel says how to hold the cube,
 which way to turn and what the step does. A wrong turn is told with the way back, and a cube too far off gets a new solution.
+
+**The timer.** In live mode the switch "Timer" draws a scramble, every cube as likely as any other, and ticks off its turns as the
+camera sees them. A wrong turn is told with the way back, or with other turns to the same cube. The clock then runs from the first
+turn of the solve to the last, without a key. "Race my best" plays your fastest solve beside yours.
+
+**Learning your light.** Under a warm lamp orange is read as red. "Learn my colours" (under "Colours" in live mode) asks for the six
+sides of a solved cube one after the other, looks for the red, green and blue gains under which the reader reads them best, and keeps
+them for live mode and `serve`. A picture that is read well stays as it is. On drawn cubes 12 to 14 % of the stickers were
+wrong under a warm lamp and 4 % after it, and 27 to 28 % and 4 to 5 % by candlelight; it was not tried on a real cube yet.
+
+**Comparing stickers with each other.** A lamp changes all colours of a cube alike, so orange still looks like the orange middle and
+unlike the red one. "Compare stickers with each other" (under "Colours" in live mode) uses that and needs no solved cube: the six middles
+tell the lamp, its light is taken out of the picture before it is read, and the sides and stickers are matched to the middles. It is off at
+first, and does nothing while the light is close to daylight. Of twelve drawn mixed cubes under a warm lamp it found all twelve
+instead of eleven, and by candlelight all twelve instead of none. It was not tried on a real cube yet, and only live mode has it.
 
 **The cube builder.** Paint your cube on screen and get the same solution and teacher without a camera, going through it with
 Next and Back. The cube need not be a usual one: first paint what it looks like solved (one with 11 red stickers, say, or
@@ -345,6 +359,12 @@ when it is known, the turns and the frames between them. `cubevision video` with
 
 In live mode a solve begins with a mixed cube and ends with a solved one. A cube scrambled in front of the camera needs a pause of
 two seconds before the solve, or the two can't be told apart and nothing is saved.
+
+Under the timer no pause is needed: the scramble is known, and the solve begins where it ends.
+
+"Your solves" lists them with the best, the average, and the averages of 5 and 12. A solve can be replayed on the 3D cube. "Progress"
+draws the times, how long each step takes on average, and the cases of the last layer that take longest; practice under "Learn"
+brings those up more often.
 
 - `database/` is a [Stoolap](https://github.com/stoolap/stoolap) database. One program has it at a time; a solve finished
   meanwhile waits in `waiting/` as a small file.

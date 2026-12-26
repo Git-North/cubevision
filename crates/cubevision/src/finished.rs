@@ -46,6 +46,11 @@ pub struct Finished {
     from: usize,
     /// Turns of the solve under way were lost: it is not kept
     lost: bool,
+    /// The scramble the timer asked for, and the cube it leads to: the solve begins there, however short the look at it.
+    /// [Claude Opus 5.6, 2026-12-26]
+    expected: Option<(Vec<usize>, State)>,
+    /// Turns up to that cube, once it was reached
+    begun: Option<usize>,
 }
 
 /// A solve seen live: the turns that mixed the cube, if they were seen too, and those that solved it
@@ -56,6 +61,11 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// From the first turn to the last. [Claude Opus 5.6, 2026-12-26]
+    pub fn seconds(&self) -> f64 {
+        self.turns.first().zip(self.turns.last()).map_or(0.0, |((_, first), (_, last))| last - first)
+    }
+
     /// [Claude Opus 5.6, 2026-12-25]
     pub fn solve(&self, at: i64, fps: f64) -> Result<Solve> {
         let start = self.turns.first().map_or(0.0, |(_, t)| *t);
@@ -71,13 +81,36 @@ fn is_mixed(state: &State, solved: &State) -> bool {
 }
 
 impl Finished {
+    /// A solve of this scramble comes next; None: any solve again. [Claude Opus 5.6, 2026-12-26]
+    pub fn expect(&mut self, scramble: Option<(Vec<usize>, State)>) {
+        (self.expected, self.begun, self.lost) = (scramble, None, false);
+    }
+
+    /// Turns seen before the solve expected; None: its scramble is not done
+    pub fn begun(&self) -> Option<usize> {
+        self.begun
+    }
+
+    /// Every turn and when it was first seen, seconds
+    pub fn turns(&self) -> &[(usize, f64)] {
+        &self.turns
+    }
+
+    /// Whether turns of the solve expected were lost
+    pub fn missed(&self) -> bool {
+        self.expected.is_some() && self.lost
+    }
+
     /// What: one frame's news: the cube the turns are counted from, those written and those that may still change; the solve
     /// they just ended, if they did. `anew`: that cube was just worked out from its sides. Why a turn has the time it was first
     /// seen: it is written only some frames later, once it is sure. [Claude Opus 5.6, 2026-12-25]
     pub fn update(&mut self, (start, anew): (&State, bool), written: &[usize], pending: &[usize], solved: &State, t: f64) -> Option<Seen> {
         if anew || self.start.as_ref() != Some(start) {
             let going = self.turns.len() - self.from > LOST_AFTER && self.turns.last().is_some_and(|(_, last)| t - last < LOST_WITHIN);
-            *self = Finished { start: Some(*start), lost: (self.lost || going) && start != solved, ..Finished::default() };
+            // Under the timer any turn since the scramble counts: its time would be too short without it
+            let timed = self.begun.is_some_and(|begun| self.turns.len() > begun);
+            let lost = if self.expected.is_some() { self.lost || timed } else { (self.lost || going) && start != solved };
+            *self = Finished { start: Some(*start), lost, expected: self.expected.take(), ..Finished::default() };
         }
         let now = written.iter().chain(pending);
         let same = self.turns.iter().zip(now.clone()).take_while(|((had, _), turn)| had == *turn).count();
@@ -91,6 +124,11 @@ impl Finished {
                 Some(*state)
             }))
             .collect();
+        if let Some((_, target)) = self.expected.as_ref().filter(|_| !self.lost) {
+            // The last time the cube was so: a turn too many at the end of a scramble is taken back
+            self.begun = states.iter().rposition(|state| state == target);
+            self.from = self.begun.unwrap_or(self.from);
+        }
         if written.len() == self.from || states[written.len()] != *solved {
             return None;
         }
@@ -99,6 +137,9 @@ impl Finished {
             return None;
         }
         let turns = &self.turns[from..written.len()];
+        if let Some((scramble, _)) = self.begun.take().and_then(|_| self.expected.take()) {
+            return Some(Seen { scramble, turns: turns.to_vec() });
+        }
         if is_mixed(&states[from], solved) {
             return Some(Seen { scramble: Vec::new(), turns: turns.to_vec() });
         }
@@ -159,6 +200,37 @@ mod tests {
             assert_eq!((seen.scramble.as_slice(), seen.turns.len()), (&SCRAMBLE[..], 12));
             assert_eq!(seen.solve(0, 30.0).unwrap().ms, 4400);
         }
+    }
+
+    /// Breaks if a solve under the timer needs a pause to be one, begins anywhere but at the scrambled cube, or has a time although
+    /// turns of it were lost. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_solve_expected_begins_at_its_scramble() {
+        let target = mixed_by(&SCRAMBLE);
+        let expected = || Some((SCRAMBLE.to_vec(), target));
+        // At once, and after a turn too many that is taken back
+        for extra in [vec![], vec![0, 2]] {
+            let mut finished = Finished::default();
+            finished.expect(expected());
+            let all = [SCRAMBLE.to_vec(), extra.clone(), undone(&SCRAMBLE)].concat();
+            let seen = made(&mut finished, &solved_state(), &all, |_| 0.4);
+            assert_eq!(seen.len(), 1);
+            assert_eq!((seen[0].scramble.as_slice(), seen[0].turns.len()), (&SCRAMBLE[..], 12));
+            assert_eq!(seen[0].solve(0, 30.0).unwrap().ms, 4400);
+            assert_eq!((finished.begun(), finished.missed()), (None, false));
+        }
+        // The cube is worked out anew while it is looked at, then in the solve
+        let (mut finished, turns) = (Finished::default(), undone(&SCRAMBLE));
+        finished.expect(expected());
+        assert_eq!(made(&mut finished, &solved_state(), &SCRAMBLE, |_| 0.4), []);
+        assert_eq!(finished.begun(), Some(12));
+        finished.update((&target, true), &[], &[], &solved_state(), 300.0);
+        assert_eq!((finished.begun(), finished.missed()), (Some(0), false));
+        finished.update((&target, false), &turns[..2], &[], &solved_state(), 301.0);
+        let later = turns[..3].iter().fold(target, |state, &turn| apply_move(&state, turn));
+        finished.update((&later, true), &[], &[], &solved_state(), 302.0);
+        assert!(finished.missed());
+        assert_eq!(made(&mut finished, &later, &turns[3..], |_| 0.4), [], "it has no time");
     }
 
     /// Breaks if turns that are no solve are kept as one: an algorithm practised, a scramble undone without a look at it, a solve
