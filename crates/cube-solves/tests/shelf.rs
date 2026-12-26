@@ -303,6 +303,7 @@ fn a_folder_in_use_is_told() {
 
 /// Breaks if a folder whose name the database would read as settings is used, or anything is put elsewhere.
 #[test]
+#[cfg_attr(windows, ignore = "Windows allows no question mark in a folder's name")]
 fn a_question_mark_in_the_folders_name_is_refused() {
     let folder = Folder::new("what?sync_mode=none");
     let shelf = folder.shelf();

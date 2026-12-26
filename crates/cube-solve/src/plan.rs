@@ -590,9 +590,17 @@ mod tests {
             let planned = plan(&[cube], &allowed, &AtomicBool::new(false));
             checked(&cube, &allowed, &planned.plan.unwrap());
             let free = planned.fewest_free.unwrap().free();
+            // One less than was found. What is done by hand is looked for as long as `FINISH`, so another time a move less can be
+            // found: within the limit then, or none and the number it would take. [Claude Opus 5.6, 2026-12-26]
             allowed.free = free - 1;
             let less = plan(&[cube], &allowed, &AtomicBool::new(false));
-            assert_eq!((less.plan, less.fewest_free.map(|plan| plan.free())), (None, Some(free)), "{sets:?}");
+            let told = less.fewest_free.expect("what it would take is told").free();
+            assert_eq!(less.plan.is_some(), told <= allowed.free, "{sets:?}: {told} of {}", allowed.free);
+            assert!(less.plan.is_none_or(|plan| plan.free() <= allowed.free), "{sets:?}");
+            // A mixed cube always takes a move of its own
+            allowed.free = 0;
+            let none = plan(&[cube], &allowed, &AtomicBool::new(false));
+            assert!(none.plan.is_none() && none.fewest_free.is_some_and(|plan| plan.free() > 0), "{sets:?}");
         }
     }
 
