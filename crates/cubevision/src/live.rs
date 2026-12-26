@@ -314,7 +314,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     say("");
     // As the site's live mode: the detector looks at one frame in 3 while the reader reads the cube
     let margin = detector.crop_margin();
-    let mut follower = CubeFollower::new(detector, 3);
+    let mut follower = CubeFollower::new(detector, 3).look_again();
     follower.boxes = BoxTracker::new(REMEMBER, 0.6);
     let mut watch = Watch::of(kind.clone(), start);
     let mut agreement = Agreement::default();

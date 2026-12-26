@@ -60,6 +60,70 @@ pub fn detect_with_zoom(detector: &mut (impl Detector + ?Sized), frame: &Frame, 
     }
 }
 
+/// How far each point of a softened picture is mixed with those around it, as shares of the picture's longer side; tried in turn.
+/// Why two: large shapes on the stickers need the stronger one, and a small cube is lost in it
+const SOFT: [f64; 2] = [1.0 / 180.0, 1.0 / 90.0];
+/// Of so many pictures without a cube, one is looked at again softened: that look costs as much as the first
+const AGAIN: u32 = 3;
+/// How sure the detector must be of a cube in a softened picture. Why more than usual: of 612 photographs without a cube it saw one in
+/// 34 more once they were softened, never surer than 0.7; of the drawn cubes found so nearly all were above 0.8
+const SURELY: f32 = 0.8;
+/// The longer side a picture is shrunk towards before it is softened, by whole steps: more than the detector sees of it
+const ENOUGH: usize = 640;
+
+/// A picture shrunk to one in so many points each way, each the mean of those it stands for. [Claude Opus 5.6, 2026-12-26]
+fn shrunk(frame: &Frame, by: usize) -> (Vec<u8>, usize, usize) {
+    let (width, height) = (frame.width / by, frame.height / by);
+    let mut out = vec![255; width * height * 4];
+    for (y, row) in out.chunks_exact_mut(width * 4).enumerate() {
+        for (x, point) in row.chunks_exact_mut(4).enumerate() {
+            for (c, v) in point.iter_mut().take(3).enumerate() {
+                let lines = (0..by).map(|dy| ((y * by + dy) * frame.width + x * by) * 4 + c);
+                let sum: u32 = lines.flat_map(|from| (0..by).map(move |dx| from + dx * 4)).map(|i| u32::from(frame.data[i])).sum();
+                *v = (sum / (by * by) as u32) as u8;
+            }
+        }
+    }
+    (out, width, height)
+}
+
+/// What: a picture with each point the mean of those up to `reach` away. Why: shapes and patterns on the stickers melt into their
+/// colour, and the detector, which learnt cubes of plain stickers, finds them. How: a sum that moves along each line and column, so
+/// that it takes as long for any reach. [Claude Opus 5.6, 2026-12-26]
+pub fn softened(frame: &Frame, reach: usize) -> Vec<u8> {
+    let (width, height) = (frame.width, frame.height);
+    let mut out = frame.data.to_vec();
+    // Along the lines, then a line at a time down the columns, as a picture lies in memory
+    for (row, from) in out.chunks_exact_mut(width * 4).zip(frame.data.chunks_exact(width * 4)) {
+        let mut sum = [0u32; 3];
+        let near = |i: usize| i.saturating_sub(reach)..(i + reach + 1).min(width);
+        near(0).for_each(|k| (0..3).for_each(|c| sum[c] += u32::from(from[k * 4 + c])));
+        for i in 0..width {
+            let n = near(i).len() as u32;
+            (0..3).for_each(|c| row[i * 4 + c] = (sum[c] / n) as u8);
+            for c in 0..3 {
+                sum[c] += from.get((i + reach + 1) * 4 + c).map_or(0, |v| u32::from(*v));
+                sum[c] -= if i >= reach { u32::from(from[(i - reach) * 4 + c]) } else { 0 };
+            }
+        }
+    }
+    let from = out.clone();
+    let line = |y: usize| &from[y * width * 4..][..width * 4];
+    let mut sums = vec![0u32; width * 4];
+    (0..(reach + 1).min(height)).for_each(|y| sums.iter_mut().zip(line(y)).for_each(|(sum, v)| *sum += u32::from(*v)));
+    for (y, row) in out.chunks_exact_mut(width * 4).enumerate() {
+        let n = ((y + reach + 1).min(height) - y.saturating_sub(reach)) as u32;
+        row.iter_mut().zip(&sums).for_each(|(v, sum)| *v = (sum / n) as u8);
+        if y + reach + 1 < height {
+            sums.iter_mut().zip(line(y + reach + 1)).for_each(|(sum, v)| *sum += u32::from(*v));
+        }
+        if y >= reach {
+            sums.iter_mut().zip(line(y - reach)).for_each(|(sum, v)| *sum -= u32::from(*v));
+        }
+    }
+    out
+}
+
 fn iou(a: &BoxF, b: &BoxF) -> f64 {
     let ix = ((a.x + a.w).min(b.x + b.w) - a.x.max(b.x)).max(0.0);
     let iy = ((a.y + a.h).min(b.y + b.h) - a.y.max(b.y)).max(0.0);
@@ -133,12 +197,46 @@ pub struct CubeFollower<D: Detector> {
     every: u32,
     since: u32,
     reading: bool,
+    /// Pictures in a row without a cube, if they are looked at again softened (`look_again`)
+    without: Option<u32>,
+    /// Which of `SOFT` found the cube last, or is tried next
+    soft: usize,
 }
 
 impl<D: Detector> CubeFollower<D> {
     /// `every`: 3 live, as the site; 1 for a video, where every frame is looked at
     pub fn new(detector: D, every: u32) -> Self {
-        CubeFollower { boxes: BoxTracker::default(), detector, every, since: 0, reading: false }
+        CubeFollower { boxes: BoxTracker::default(), detector, every, since: 0, reading: false, without: None, soft: 0 }
+    }
+
+    /// What: from now on some of the pictures in which no cube is found are looked at a second time, softened, so that cubes with
+    /// shapes or patterns on their stickers are found too. Why not always: videos are read as ChronoCube reads them.
+    /// [Claude Opus 5.6, 2026-12-26]
+    pub fn look_again(mut self) -> Self {
+        self.without = Some(0);
+        self
+    }
+
+    /// The cube in a picture softened, if it is this one's turn. [Claude Opus 5.6, 2026-12-26]
+    fn again(&mut self, frame: &Frame, hint: Option<&BoxF>) -> Result<Option<Detection>> {
+        let Some(without) = &mut self.without else { return Ok(None) };
+        *without += 1;
+        // A cube followed is looked for at once, as each of its pictures counts
+        if hint.is_none() && !without.is_multiple_of(AGAIN) {
+            return Ok(None);
+        }
+        let by = (frame.width.max(frame.height) / ENOUGH).max(1);
+        let (small, width, height) = shrunk(frame, by);
+        let reach = (SOFT[self.soft] * width.max(height) as f64).round().max(1.0) as usize;
+        let soft = softened(&Frame { data: &small, width, height }, reach);
+        let scaled = |b: &BoxF, by: f64| BoxF { x: b.x * by, y: b.y * by, w: b.w * by, h: b.h * by };
+        let hint = hint.map(|b| scaled(b, 1.0 / by as f64));
+        let found = detect_with_zoom(&mut self.detector, &Frame { data: &soft, width, height }, hint.as_ref())?;
+        let found = found.filter(|found| found.score >= SURELY);
+        if found.is_none() {
+            self.soft = (self.soft + 1) % SOFT.len();
+        }
+        Ok(found.map(|found| Detection { boxed: scaled(&found.boxed, by as f64), ..found }))
     }
 
     pub fn detector(&self) -> &D {
@@ -164,7 +262,10 @@ impl<D: Detector> CubeFollower<D> {
         } else {
             self.since = 0;
             let hint = self.boxes.current();
-            let detection = detect_with_zoom(&mut self.detector, frame, hint.as_ref())?;
+            let detection = match detect_with_zoom(&mut self.detector, frame, hint.as_ref())? {
+                Some(found) => Some(found),
+                None => self.again(frame, hint.as_ref())?,
+            };
             self.boxes.update(detection.map(|d| d.boxed))
         };
         self.reading = false;

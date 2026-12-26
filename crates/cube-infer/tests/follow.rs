@@ -2,7 +2,9 @@ mod common;
 
 use anyhow::Result;
 use common::*;
-use cube_infer::follow::{BoxTracker, CubeFollower, Detection, Detector, Look, SMALL_CUBE, ZOOM, detect_with_zoom, is_small, zoom_region};
+use cube_infer::follow::{
+    BoxTracker, CubeFollower, Detection, Detector, Look, SMALL_CUBE, ZOOM, detect_with_zoom, is_small, softened, zoom_region,
+};
 use cube_infer::{BoxF, Frame};
 use serde_json::Value;
 
@@ -200,4 +202,65 @@ fn a_cube_lost_is_kept_eight_frames() {
     }
     assert_eq!(tracker.update(None), None);
     assert_eq!(tracker.current(), None);
+}
+
+/// A detector that sees a cube only in pictures without sharp edges, this sure of it
+struct Dim {
+    sure: f32,
+    sizes: Vec<usize>,
+}
+
+impl Detector for Dim {
+    fn crop_margin(&self) -> f64 {
+        1.0
+    }
+
+    fn look(&mut self, looks: &[Look]) -> Result<Vec<Option<Detection>>> {
+        let see = |look: &Look| {
+            self.sizes.push(look.frame.width);
+            let row = &look.frame.data[..look.frame.width * 4];
+            let sharp = row.chunks_exact(4).zip(row.chunks_exact(4).skip(1)).any(|(a, b)| a[0].abs_diff(b[0]) > 100);
+            let side = look.frame.width as f64 / 2.0;
+            (!sharp).then_some(Detection { boxed: BoxF { x: side / 2.0, y: 0.0, w: side, h: side }, score: self.sure })
+        };
+        Ok(looks.iter().map(see).collect())
+    }
+}
+
+/// Breaks if a cube with stripes on its stickers is not looked for a second time, softened; is told at the wrong place; if a video is
+/// read that way too; or if the second look is taken at every picture, or believed when it is not sure. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn a_cube_with_patterns_is_looked_for_again_softened() {
+    let (width, height) = (1280, 720);
+    let striped: Vec<u8> = (0..width * height).flat_map(|i| [if i % width / 4 % 2 == 0 { 0 } else { 240 }, 0, 0, 255]).collect();
+    let frame = Frame { data: &striped, width, height };
+    let run = |sure: f32, again: bool| {
+        let follower = CubeFollower::new(Dim { sure, sizes: Vec::new() }, 1);
+        let mut follower = if again { follower.look_again() } else { follower };
+        let found: Vec<Option<BoxF>> = (0..6).map(|_| follower.crop(&frame).unwrap()).collect();
+        (found, follower.detector().sizes.clone())
+    };
+    let (found, sizes) = run(0.9, true);
+    // The third picture is the first looked at twice; the cube is where it is in the picture as it came
+    assert_eq!((&found[..2], found[2].map(|b| (b.x, b.w))), (&[None, None][..], Some((320.0, 640.0))));
+    assert_eq!(sizes[..4], [1280, 1280, 1280, 640]);
+    assert!(run(0.7, true).0.iter().all(Option::is_none), "not sure enough");
+    assert_eq!(run(0.9, false), (vec![None; 6], vec![1280; 6]));
+}
+
+/// Breaks if a softened point is not the mean of those around it, at the edges too. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn a_softened_point_is_the_mean_around_it() {
+    let (width, height) = (13, 9);
+    let data: Vec<u8> = (0..width * height * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 37 % 251) as u8 }).collect();
+    for reach in [1, 3, 20] {
+        let soft = softened(&Frame { data: &data, width, height }, reach);
+        for (x, y) in [(0, 0), (6, 4), (12, 8), (12, 0), (3, 7)] {
+            let near = |at: usize, end: usize| at.saturating_sub(reach)..(at + reach + 1).min(end);
+            let line = |y: usize| near(x, width).map(|x| u32::from(data[(y * width + x) * 4])).sum::<u32>() / near(x, width).len() as u32;
+            let mean = near(y, height).map(line).sum::<u32>() / near(y, height).len() as u32;
+            assert_eq!(u32::from(soft[(y * width + x) * 4]), mean, "reach {reach}, point {x} {y}");
+            assert_eq!(soft[(y * width + x) * 4 + 3], 255);
+        }
+    }
 }
