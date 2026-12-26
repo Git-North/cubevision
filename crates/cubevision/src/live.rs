@@ -328,7 +328,10 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         }
         let Some(image) = frames.next()? else { continue };
         let taught = lamp.teaching();
-        lamp.heed(&asked.lamp)?;
+        lamp.heed(&asked.lamp);
+        if let Some(note) = lamp.note.take() {
+            shared.lock().unwrap().note = Some(note);
+        }
         if taught != lamp.teaching() {
             rest = Rest::default();
         }
@@ -639,7 +642,11 @@ impl LiveScreen {
 
     fn start_again(&mut self) {
         self.asked.reset.store(true, Ordering::Relaxed);
-        self.timer.stale = self.timer.on;
+        // Its scramble waits for the cube too. [Claude Opus 5.6, 2026-12-26]
+        if self.timer.on {
+            self.timer.wait();
+            *self.asked.timer.lock().unwrap() = None;
+        }
         self.start = self.told.clone();
         self.cube.set(self.start.clone());
         self.played = 0;
@@ -660,7 +667,8 @@ impl LiveScreen {
     /// The timer switched on or off; the solution makes room for it: nobody wants to be told it then. [Claude Opus 5.6, 2026-12-26]
     fn switch_timer(&mut self, on: bool, ctx: &egui::Context) {
         let folder = self.saver.as_ref().and_then(|_| crate::saving::folder());
-        self.timer.switch(on, &self.cube.cube(), folder, ctx);
+        let known = self.shared.lock().unwrap().known && !self.asked.reset.load(Ordering::Relaxed);
+        self.timer.switch(on, known.then(|| self.cube.cube()).as_ref(), folder, ctx);
         if on {
             self.guide.choices.shown = false;
             self.guide.forget();
@@ -750,9 +758,6 @@ impl Screen for LiveScreen {
         } else if again {
             self.start_again();
         }
-        if std::mem::take(&mut self.timer.stale) {
-            self.switch_timer(true, ctx);
-        }
         if let Some(path) = self.timer.ready() {
             self.shared.lock().unwrap().timed = None;
             *self.asked.timer.lock().unwrap() = Some(Some(path));
@@ -839,6 +844,9 @@ impl Screen for LiveScreen {
             }
         }
         self.played = confirmed.len();
+        if known && self.timer.stale {
+            self.switch_timer(true, ctx);
+        }
         let mut mirror = self.mirror.load(Ordering::Relaxed);
         // Turned as the camera sees it, flipped if its picture is, or white on top and green in front. [Claude Opus 5.6, 2026-12-24]
         let seen = held.filter(|_| self.look.spin());
@@ -1094,8 +1102,12 @@ mod tests {
         screen.shared.lock().unwrap().timed = Some(Phase::Scrambling { done: 0, half: false });
         assert!(drawn(&mut screen, &ctx, 7.0).contains("Scramble your cube"));
         assert!(path.turns.len() > 10);
-        // Looked at anew, the cube gets a scramble of its own
+        // Looked at anew, the cube gets a scramble of its own, but only once it is known
         click(&mut screen, &ctx, "Start again");
+        drawn(&mut screen, &ctx, 6.0);
+        assert!(screen.timer.stale && screen.asked.timer.lock().unwrap().is_none());
+        screen.asked.reset.store(false, Ordering::Relaxed);
+        screen.shared.lock().unwrap().known = true;
         while screen.asked.timer.lock().unwrap().is_none() {
             drawn(&mut screen, &ctx, 6.0);
             assert!(since.elapsed().as_secs() < 20, "no scramble was asked for");

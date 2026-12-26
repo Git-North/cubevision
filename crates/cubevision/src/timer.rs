@@ -69,7 +69,10 @@ impl Path {
                 Some(*state)
             }))
             .collect();
-        Some(Path { scramble, turns, states })
+        // A cube that can't be solved, one with a twisted corner, is given turns too, but they lead elsewhere.
+        // [Claude Opus 5.6, 2026-12-26]
+        let path = Path { scramble, turns, states };
+        (*path.target() == state_of(&Cube::from_stickers(to.stickers()))).then_some(path)
     }
 
     /// The cube once it is scrambled
@@ -185,7 +188,7 @@ pub fn dice() -> impl FnMut(usize) -> usize {
 #[derive(Default)]
 pub struct Panel {
     pub on: bool,
-    /// The cube is looked at anew: the scramble begins again with it
+    /// The cube is not known yet, or looked at anew: the scramble is drawn once it is known. [Claude Opus 5.6, 2026-12-26]
     pub stale: bool,
     path: Option<Path>,
     next: Option<Job<Path>>,
@@ -193,6 +196,12 @@ pub struct Panel {
     times: Vec<f64>,
     best: Option<Best>,
     kept: Option<Job<(Vec<f64>, Option<Solve>)>>,
+    folder: Option<std::path::PathBuf>,
+    /// The saved times are in `times`; the best saved solve is no longer the best; the best time before the solve just made.
+    /// [Claude Opus 5.6, 2026-12-26]
+    loaded: bool,
+    beaten: bool,
+    before: Option<f64>,
     race: bool,
     /// The last phase whose end was written down
     over: bool,
@@ -227,24 +236,43 @@ impl Best {
 }
 
 impl Panel {
-    /// The timer switched on for this cube, or off. `folder`: the saved solves, None: none are kept. [Claude Opus 5.6, 2026-12-26]
-    pub fn switch(&mut self, on: bool, cube: &Cube, folder: Option<std::path::PathBuf>, ctx: &egui::Context) {
-        self.on = on;
-        (self.path, self.next, self.over) = (None, None, false);
+    /// What: the timer switched on for this cube, or off. `folder`: the saved solves, None: none are kept. Why the cube can be None:
+    /// one not known yet would get the scramble of a solved one, and be told it is wrong. [Claude Opus 5.6, 2026-12-26]
+    pub fn switch(&mut self, on: bool, cube: Option<&Cube>, folder: Option<std::path::PathBuf>, ctx: &egui::Context) {
+        self.wait();
+        (self.on, self.stale) = (on, on && cube.is_none());
         if on {
-            self.scramble(cube, ctx);
-            if let Some(folder) = folder.filter(|_| self.kept.is_none()) {
-                self.kept = Some(Job::start(ctx, move || {
-                    let solves = cube_solves::Shelf::new(folder, 0.0).look().map_err(|e| format!("{e:#}"))?;
-                    let best = solves.iter().min_by_key(|solve| solve.ms).cloned();
-                    Ok((solves.iter().rev().map(Solve::seconds).collect(), best))
-                }));
+            self.folder = folder;
+            if let Some(cube) = cube {
+                self.scramble(cube, ctx);
+            }
+            if self.kept.is_none() {
+                self.look(ctx);
             }
         }
     }
 
-    /// Another scramble, from the cube as it is. [Claude Opus 5.6, 2026-12-26]
+    /// No scramble until the cube is known again. [Claude Opus 5.6, 2026-12-26]
+    pub fn wait(&mut self) {
+        (self.path, self.next, self.over, self.stale) = (None, None, false, self.on);
+    }
+
+    /// The saved solves looked up, aside. [Claude Opus 5.6, 2026-12-26]
+    fn look(&mut self, ctx: &egui::Context) {
+        let Some(folder) = self.folder.clone() else { return };
+        self.kept = Some(Job::start(ctx, move || {
+            let solves = cube_solves::Shelf::new(folder, 0.0).look().map_err(|e| format!("{e:#}"))?;
+            let best = solves.iter().min_by_key(|solve| solve.ms).cloned();
+            Ok((solves.iter().rev().map(Solve::seconds).collect(), best))
+        }));
+    }
+
+    /// What: another scramble, from the cube as it is. Why the best solve is looked up here: right after a solve it may not be
+    /// saved yet. [Claude Opus 5.6, 2026-12-26]
     pub fn scramble(&mut self, cube: &Cube, ctx: &egui::Context) {
+        if self.loaded && std::mem::take(&mut self.beaten) {
+            self.look(ctx);
+        }
         let cube = cube.clone();
         self.next = Some(Job::start(ctx, move || Path::drawn(&cube, dice()).ok_or_else(|| "no scramble was found".to_owned())));
     }
@@ -255,21 +283,34 @@ impl Panel {
         self.next = Some(Job::start(ctx, move || path.from(&cube).ok_or_else(|| "no way there was found".to_owned())));
     }
 
-    /// A scramble that is ready, for the reading thread. [Claude Opus 5.6, 2026-12-26]
+    /// What: a scramble that is ready, for the reading thread. One that failed leaves none, and the panel says so.
+    /// [Claude Opus 5.6, 2026-12-26]
     pub fn ready(&mut self) -> Option<Path> {
-        if let Some(Ok((times, best))) = self.kept.as_mut().and_then(Job::take) {
-            // Solves made since the job began are in front already
-            self.times.extend(times);
-            self.best = best.as_ref().map(Best::of);
+        if let Some(kept) = self.kept.as_mut().and_then(Job::take) {
+            if let Ok((times, best)) = kept {
+                // Solves made since the job began are in front already; looked up again, all of them are
+                if !self.loaded {
+                    self.times.extend(times);
+                }
+                self.best = best.as_ref().map(Best::of);
+            }
+            self.loaded = true;
         }
-        let path = self.next.as_mut()?.take()?.ok()?;
-        (self.path, self.over, self.next) = (Some(path.clone()), false, None);
-        Some(path)
+        let drawn = self.next.as_mut()?.take()?;
+        (self.path, self.over, self.next) = (drawn.ok(), false, None);
+        self.path.clone()
     }
 
     /// What: the panel, `phase` as the camera sees it; `cube`: the cube now. [Claude Opus 5.6, 2026-12-26]
     pub fn show(&mut self, ui: &mut egui::Ui, phase: Option<&Phase>, cube: &Cube, known: bool) {
         let ctx = ui.ctx().clone();
+        if known && !self.stale && self.path.is_none() && self.next.is_none() {
+            ui.label(theme::muted("No scramble was found for this cube."));
+            if ui.button("Try again").clicked() {
+                self.scramble(cube, &ctx);
+            }
+            return;
+        }
         let (Some(path), Some(phase), None) = (self.path.clone(), phase, &self.next) else {
             ui.label(theme::muted(if known { "Drawing a scramble…" } else { "Show the camera your cube first." }));
             return;
@@ -287,7 +328,8 @@ impl Panel {
             }
             Phase::Astray { done, back } => {
                 chips(ui, &path, *done);
-                let headline = "That turn isn't in the scramble";
+                // Without turns that led here the cube was worked out anew
+                let headline = if back.is_empty() { "Your cube isn't on the scramble" } else { "That turn isn't in the scramble" };
                 theme::banner(ui, theme::WARNING, headline, |ui| {
                     let turns: Vec<&str> = back.iter().map(|&turn| MOVES[turn]).collect();
                     if (1..=BACK).contains(&back.len()) {
@@ -317,11 +359,15 @@ impl Panel {
             }
             Phase::Solved(seconds) => {
                 if !std::mem::replace(&mut self.over, true) {
+                    self.before = self.times.iter().copied().min_by(f64::total_cmp);
+                    self.beaten |= self.before.is_none_or(|before| *seconds < before);
                     self.times.insert(0, *seconds);
                 }
                 ui.label(theme::strong(time(*seconds), 52.0));
-                if let Some(best) = &self.best {
-                    let gap = seconds - best.seconds;
+                // Against all times before it, those of today too: the best saved solve is looked up only with the next scramble.
+                // [Claude Opus 5.6, 2026-12-26]
+                if let Some(before) = self.before {
+                    let gap = seconds - before;
                     let words =
                         if gap < 0.0 { format!("Your new best, by {}", time(-gap)) } else { format!("{} behind your best", time(gap)) };
                     ui.label(theme::muted(words));
@@ -335,8 +381,11 @@ impl Panel {
         if !matches!(phase, Phase::Solving { .. }) {
             self.numbers(ui);
             ui.horizontal(|ui| {
-                let hover = "A new one from where your cube is now (Space)";
-                if ui.button("New scramble").on_hover_text(hover).clicked() || ui.input(|i| i.key_pressed(egui::Key::Space)) {
+                // Space only once the solve is over: hands used to other timers press it on a scrambled cube, and it was lost.
+                // [Claude Opus 5.6, 2026-12-26]
+                let over = matches!(phase, Phase::Solved(_) | Phase::Missed);
+                let hover = if over { "A new one from where your cube is now (Space)" } else { "A new one from where your cube is now" };
+                if ui.button("New scramble").on_hover_text(hover).clicked() || over && ui.input(|i| i.key_pressed(egui::Key::Space)) {
                     self.scramble(cube, &ctx);
                 }
                 if self.best.is_some() {
@@ -363,7 +412,7 @@ impl Panel {
     #[cfg(test)]
     pub fn staged(ctx: &egui::Context) -> Panel {
         let mut panel = Panel::default();
-        panel.switch(true, &Cube::solved(), None, ctx);
+        panel.switch(true, Some(&Cube::solved()), None, ctx);
         while panel.ready().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -527,7 +576,7 @@ mod tests {
         theme::install(&ctx);
         let mut panel = Panel::default();
         assert_eq!(panel.ready(), None);
-        panel.switch(true, &Cube::solved(), None, &ctx);
+        panel.switch(true, Some(&Cube::solved()), None, &ctx);
         assert!(drawn(&mut panel, &ctx, None, vec![]).contains("Drawing a scramble"));
         let path = waited(&mut panel);
         let saved = |slower: f64| crate::stats::tests::example(0, slower, "");
@@ -553,9 +602,72 @@ mod tests {
         assert!(drawn(&mut panel, &ctx, Some(&Phase::Missed), vec![]).contains("no time"));
         let space =
             egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        drawn(&mut panel, &ctx, Some(&Phase::Ready), vec![space.clone()]);
+        assert!(panel.next.is_none(), "a scrambled cube is not thrown away by a habit");
         drawn(&mut panel, &ctx, Some(&Phase::Solved(12.5)), vec![space]);
         assert_ne!(waited(&mut panel).scramble, path.scramble);
         assert!(drawn(&mut panel, &ctx, Some(&Phase::Solved(9.0)), vec![]).contains("Your new best"));
+        // The next is held against that one, not against the saved one it beat
+        panel.over = false;
+        assert!(drawn(&mut panel, &ctx, Some(&Phase::Solved(9.5)), vec![]).contains("0.50 s behind your best"));
+    }
+
+    /// Breaks if a new best is not the one raced from the next scramble on, or the saved times are counted twice then.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_new_best_is_the_one_raced() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let folder = std::env::temp_dir().join(format!("cubevision-timer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let shelf = cube_solves::Shelf::new(folder.clone(), 0.0);
+        let saved = |at: i64, slower: f64| crate::stats::tests::example(at, slower, "");
+        shelf.import(&[saved(0, 1.0)], 0).unwrap();
+        let mut panel = Panel::default();
+        panel.switch(true, Some(&Cube::solved()), Some(folder.clone()), &ctx);
+        let until = |panel: &mut Panel, done: &dyn Fn(&Panel) -> bool| {
+            let since = Instant::now();
+            while !done(panel) {
+                panel.ready();
+                assert!(since.elapsed().as_secs() < 20, "it never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut panel, &|panel| panel.loaded && panel.path.is_some());
+        let first = panel.best.as_ref().unwrap().seconds;
+        let faster = saved(600, 0.5);
+        shelf.import(std::slice::from_ref(&faster), 0).unwrap();
+        assert!(drawn(&mut panel, &ctx, Some(&Phase::Solved(faster.seconds())), vec![]).contains("Your new best"));
+        panel.scramble(&Cube::solved(), &ctx);
+        until(&mut panel, &|panel| panel.best.as_ref().unwrap().seconds < first);
+        assert_eq!(panel.best.as_ref().unwrap().seconds, faster.seconds());
+        assert_eq!(panel.times, [faster.seconds(), first]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Breaks if a cube no scramble starts from leaves the panel waiting for ever, or one not known yet gets a scramble.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_scramble_that_fails_is_told() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut panel = Panel::default();
+        panel.switch(true, None, None, &ctx);
+        assert!(panel.stale && panel.next.is_none());
+        assert!(!drawn(&mut panel, &ctx, None, vec![]).contains("No scramble was found"), "it is only not known yet");
+        // One corner twisted: no turns solve it
+        let mut stickers = *Cube::solved().stickers();
+        (stickers[8], stickers[9], stickers[20]) = (stickers[9], stickers[20], stickers[8]);
+        panel.switch(true, Some(&Cube::from_stickers(stickers)), None, &ctx);
+        let since = Instant::now();
+        while panel.next.is_some() {
+            assert_eq!(panel.ready(), None);
+            assert!(since.elapsed().as_secs() < 20, "it never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(drawn(&mut panel, &ctx, None, vec![]).contains("No scramble was found"));
+        panel.switch(false, None, None, &ctx);
+        assert!(!panel.on && !panel.stale);
     }
 
     /// Breaks if the numbers of chance are not below their limit, or leave some out.

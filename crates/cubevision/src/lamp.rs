@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use cube_infer::light::{Light, Sample, learn, score};
+use cube_infer::light::{Light, Sample, learn, score, share};
 use cube_infer::output::Reader;
 use eframe::egui;
 use serde_json::{Value, json};
@@ -92,6 +92,8 @@ pub enum Stage {
 #[derive(Default)]
 pub struct Lamp {
     pub light: Light,
+    /// What the file did not take, to be told once. [Claude Opus 5.6, 2026-12-26]
+    pub note: Option<String>,
     file: Option<PathBuf>,
     lesson: Option<Lesson>,
 }
@@ -141,23 +143,28 @@ impl Lesson {
 
 impl Lamp {
     pub fn new(file: Option<PathBuf>) -> Lamp {
-        Lamp { light: load(file.as_deref()), file, lesson: None }
+        Lamp { light: load(file.as_deref()), note: None, file, lesson: None }
+    }
+
+    /// What: this light from now on, and kept for the next start. Why a file that can't be written is only told: it stopped the
+    /// camera and the whole live mode, though the light works without it. [Claude Opus 5.6, 2026-12-26]
+    fn change(&mut self, light: Light) {
+        self.light = light;
+        if let Some(Err(e)) = self.file.as_deref().map(|file| keep(file, &light)) {
+            self.note = Some(format!("Your colours are only changed until you quit: {e:#}"));
+        }
     }
 
     /// What the window asked for since the last frame. [Claude Opus 5.6, 2026-12-26]
-    pub fn heed(&mut self, asked: &Mutex<Vec<Ask>>) -> Result<()> {
+    pub fn heed(&mut self, asked: &Mutex<Vec<Ask>>) {
         for ask in std::mem::take(&mut *asked.lock().unwrap()) {
             match ask {
                 Ask::Begin => self.lesson = Some(Lesson::default()),
                 Ask::Leave => self.lesson = None,
-                Ask::Forget => {
-                    self.light = Light::default();
-                    self.file.as_deref().map_or(Ok(()), |file| keep(file, &self.light))?;
-                }
+                Ask::Forget => self.change(Light::default()),
                 other => self.lesson.iter_mut().for_each(|lesson| lesson.ask(other)),
             }
         }
-        Ok(())
     }
 
     pub fn teaching(&self) -> bool {
@@ -169,24 +176,25 @@ impl Lamp {
     pub fn see(&mut self, crop: Option<Vec<u8>>, reader: &mut dyn Reader, mut told: impl FnMut(Stage)) -> Result<()> {
         let Some(lesson) = &mut self.lesson else { return Ok(()) };
         lesson.see(crop);
+        let mut learnt = None;
         if lesson.stage() == Stage::Learning(0.0) {
             told(Stage::Learning(0.0));
             let samples: Vec<&Sample> = lesson.samples.iter().collect();
             let light = learn(reader, &samples, |share| told(Stage::Learning(share)))?;
-            let before = score(reader, &samples, &Light::default())?.exp();
-            let after = score(reader, &samples, &light)?.exp();
+            let before = share(score(reader, &samples, &Light::default())?);
+            let after = share(score(reader, &samples, &light)?);
             lesson.outcome = Some(match (light.is_none(), after >= CLEAR) {
                 (_, false) => Outcome::Unclear,
                 (true, true) => Outcome::Fine(after),
                 (false, true) => Outcome::Better(before, after),
             });
             // Unclear: a light that makes no sense of the colours is not kept, and one learnt before stays
-            if after >= CLEAR {
-                self.light = light;
-                self.file.as_deref().map_or(Ok(()), |file| keep(file, &light))?;
-            }
+            learnt = (after >= CLEAR).then_some(light);
         }
         told(lesson.stage());
+        if let Some(light) = learnt {
+            self.change(light);
+        }
         Ok(())
     }
 }
@@ -299,7 +307,7 @@ mod tests {
         let mut last = Stage::Learning(0.0);
         let mut sides = Vec::new();
         for _ in 0..400 {
-            lamp.heed(&asked).unwrap();
+            lamp.heed(&asked);
             lamp.see(Some(vec![100, 100, 100, 255]), reader, |stage| last = stage).unwrap();
             match &last {
                 Stage::Over(outcome) => {
@@ -329,11 +337,33 @@ mod tests {
         assert!(matches!(outcome, Outcome::Better(before, after) if before < 0.1 && after > 0.8), "{outcome:?}");
         assert!(lamp.light.gains[2] > 1.25, "{:?}", lamp.light);
         assert_eq!(Lamp::new(Some(file.clone())).light, lamp.light);
-        lamp.heed(&Mutex::new(vec![Ask::Leave, Ask::Forget])).unwrap();
+        lamp.heed(&Mutex::new(vec![Ask::Leave, Ask::Forget]));
         assert!(lamp.light.is_none() && !lamp.teaching() && !file.exists());
         // Forgotten twice is no error
-        lamp.heed(&Mutex::new(vec![Ask::Forget])).unwrap();
+        lamp.heed(&Mutex::new(vec![Ask::Forget]));
+        assert_eq!(lamp.note, None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Breaks if a file that can't be written ends the lesson, and with it live mode, or is not told. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_light_that_cannot_be_kept_still_counts() {
+        let dir = folder("full");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the folder should be
+        std::fs::write(dir.join("no-folder"), "").unwrap();
+        let mut lamp = Lamp::new(Some(dir.join("no-folder").join("light.json")));
+        assert!(matches!(taught(&mut lamp, &mut Lit { needs: 130 }), Outcome::Better(..)));
+        assert!(lamp.light.gains[2] > 1.25, "{:?}", lamp.light);
+        assert!(lamp.note.take().is_some_and(|note| note.contains("until you quit")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Breaks if a side read perfectly is told as more than all of it. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn nothing_is_read_more_than_surely() {
+        assert!(share(1.01f64.ln()) <= 1.0 && share(0.01f64.ln()) < 1e-9);
+        assert!((share(0.51f64.ln()) - 0.5).abs() < 1e-9);
     }
 
     /// Breaks if colours read well are changed, or a light is kept that did not make them clear.

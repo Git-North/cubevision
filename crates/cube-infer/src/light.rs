@@ -99,8 +99,17 @@ pub fn score(reader: &mut dyn Reader, samples: &[&Sample], light: &Light) -> Res
         })
         .collect();
     let out = reader.read(&crops.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
-    let sum: f64 = out.iter().zip(samples).map(|(out, sample)| (surely(out, sample.side as usize) + 0.01).ln()).sum();
+    let sum: f64 = out.iter().zip(samples).map(|(out, sample)| (surely(out, sample.side as usize) + FLOOR).ln()).sum();
     Ok(sum / samples.len().max(1) as f64)
+}
+
+/// Added to each sample's share, as nothing has no logarithm
+const FLOOR: f64 = 0.01;
+
+/// How surely the samples were read on the whole, 0 to 1, from their score. Why what was added is taken off again: a perfect
+/// reading was told as 101 %. [Claude Opus 5.6, 2026-12-26]
+pub fn share(score: f64) -> f64 {
+    (score.exp() - FLOOR).clamp(0.0, 1.0)
 }
 
 /// Steps of the first look, as powers of this
