@@ -42,6 +42,12 @@ pub struct Start {
     pub screen: Snapshot,
 }
 
+/// The button that shows a solve without anything to read
+const EXAMPLE: &str = "Watch an example solve";
+
+/// Said under the cube that shows the scramble
+const SCRAMBLED: &str = "The cube after your scramble, white on top and green in front. Hold yours the same way to check it.";
+
 /// Something run aside, and what it gave or why it failed
 enum Job<T> {
     Idle,
@@ -84,6 +90,8 @@ impl<T: Send + 'static> Job<T> {
 struct Home {
     /// What lists the cameras. Why given: the tests must not touch the computer's own. [Claude Opus 5.6, 2026-12-22]
     list_cameras: fn() -> Vec<(u32, String)>,
+    /// The scramble the cube shows (None: no whole one is typed, the cube turns on its own)
+    scrambled: Option<String>,
     /// The program's folder, where the released zip keeps its runtimes
     beside: PathBuf,
     models: PathBuf,
@@ -164,6 +172,7 @@ impl Home {
         let mut cube = CubeView::new(Cube::solved());
         cube.quarter_seconds = 0.45;
         Home {
+            scrambled: None,
             have_models: fetch::present(&models),
             runtime: needs::runtime_problem(engine, &beside),
             beside,
@@ -198,6 +207,18 @@ impl Home {
             && let Err(e) = self.settings.save(file)
         {
             eprintln!("note: the settings were not saved: {e:#}");
+        }
+    }
+
+    /// What: the first screen's cube set to the scramble typed, or let turn on its own again when that is none. Why: a
+    /// wrong scramble, or a cube turned by it wrongly, is found out only once the whole video has been read; next to the
+    /// real cube it is seen at once. [Claude Opus 5.6, 2026-12-22]
+    fn follow_scramble(&mut self) {
+        let typed = self.settings.scramble.trim();
+        let typed = crate::colours::scramble(typed).is_ok().then(|| typed.to_owned());
+        if typed != self.scrambled {
+            self.cube.set(Cube::solved().apply(typed.as_deref().unwrap_or_default()));
+            self.scrambled = typed;
         }
     }
 
@@ -271,9 +292,10 @@ impl Home {
             self.typed = path.display().to_string();
             self.video = Some(path);
         }
-        // The cube of the first screen turns on its own, slowly
+        self.follow_scramble();
+        // The cube of the first screen turns on its own, slowly, until it has a scramble to show
         let time = ctx.input(|i| i.time);
-        if time >= self.turn_at && !self.cube.busy() {
+        if self.scrambled.is_none() && time >= self.turn_at && !self.cube.busy() {
             let m = self.next_random(18) as usize;
             self.cube.play(MOVES[m]);
             self.turn_at = time + 1.6;
@@ -287,8 +309,13 @@ impl Home {
             let height = ui.available_height();
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(egui::vec2(left, height), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    // The same width whatever is said under the cube: a longer line pushed the right side. [Claude Opus 5.6, 2026-12-22]
+                    ui.set_width(left);
                     let size = left.min(height * 0.58);
                     self.cube.show(ui, size);
+                    if self.scrambled.is_some() {
+                        ui.add(egui::Label::new(theme::faint(SCRAMBLED)).wrap());
+                    }
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new("cubevision").font(egui::FontId::new(44.0, theme::semibold())).color(theme::TEXT));
                     ui.add(
@@ -393,7 +420,13 @@ impl Home {
                 ui.label(egui::RichText::new("That file was not found.").color(theme::ERROR));
             }
             let can = ready && self.gstreamer.is_none() && valid && video.is_some();
-            if theme::primary(ui, can, "Find the moves", theme::VIDEO).clicked()
+            // The example beside it, in the mode it is an example of; it needs nothing. [Claude Opus 5.6, 2026-12-22]
+            let (find, example) =
+                ui.horizontal(|ui| (theme::primary(ui, can, "Find the moves", theme::VIDEO).clicked(), ui.button(EXAMPLE).clicked())).inner;
+            if example {
+                next = Some(Box::new(ReplayScreen::new(crate::example::shown(), ctx)));
+            }
+            if find
                 && let Some(video) = video
                 && self.use_engine(ctx)
             {
@@ -641,7 +674,7 @@ impl ReadingScreen {
 /// What a solve found in a video shows in its replay
 pub fn shown(request: &Request, solve: Solve, snapshot: Snapshot) -> Shown {
     Shown {
-        video: request.video.clone(),
+        video: Some(request.video.clone()),
         title: request.video.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         scramble: request.scramble.clone(),
         ms_per_frame: crate::solve::ms_per_frame(solve.read_seconds, solve.frames_read),
@@ -882,7 +915,9 @@ mod tests {
             home.download_failed = Some("the disk is full".into());
         };
         let lacking = words(&nowhere, nothing);
-        for said in ["needs GStreamer", "videoflip", "needs ONNX Runtime", "ORT_DYLIB_PATH", "Download the models", "the disk is full"] {
+        for said in
+            [EXAMPLE, "needs GStreamer", "videoflip", "needs ONNX Runtime", "ORT_DYLIB_PATH", "Download the models", "the disk is full"]
+        {
             assert!(lacking.contains(said), "{said} is not said:\n{lacking}");
         }
         assert!(!lacking.contains("No camera was found"), "{lacking}");
@@ -894,6 +929,29 @@ mod tests {
         for said in ["needs GStreamer", "needs ONNX Runtime", "Download the models", "restarts cubevision"] {
             assert!(!whole.contains(said), "{said} is said for nothing:\n{whole}");
         }
+    }
+
+    /// Breaks if the cube does not follow the scramble typed, half a scramble or a wrong one is shown as if it were whole,
+    /// or an empty box leaves the cube scrambled. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_cube_shows_the_scramble_typed() {
+        let mut home = Home::new(std::env::temp_dir().join("cubevision-no-models"), false, Vec::new);
+        home.file = None;
+        let mut typed = |scramble: &str| {
+            home.settings.scramble = scramble.into();
+            home.follow_scramble();
+            (home.cube.cube().colors(), home.scrambled.clone())
+        };
+        let solved = Cube::solved().colors();
+        assert_eq!(typed(""), (solved, None));
+        assert_eq!(typed(" R U2 F' "), (Cube::solved().apply("R U2 F'").colors(), Some("R U2 F'".into())));
+        assert_eq!(typed("R U2 F' Q"), (solved, None));
+        assert_eq!(typed("R"), (Cube::solved().apply("R").colors(), Some("R".into())));
+        assert_eq!(typed(""), (solved, None));
+        // Said under the cube, and only then
+        let nowhere = std::env::temp_dir().join("cubevision-no-models");
+        assert!(words(&nowhere, |home| home.settings.scramble = "R U2 F'".into()).contains(SCRAMBLED));
+        assert!(!words(&nowhere, |home| home.settings.scramble = String::new()).contains(SCRAMBLED));
     }
 
     /// Breaks if looking again does not find GStreamer (the tests run where it is), or takes a folder without models

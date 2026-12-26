@@ -18,8 +18,8 @@ use crate::window::{Next, Screen, Snapshot};
 
 /// What the window shows besides the result itself
 pub struct Shown {
-    /// The video, shown next to the cube
-    pub video: PathBuf,
+    /// The video, shown next to the cube (None: the example, which has none)
+    pub video: Option<PathBuf>,
     pub title: String,
     pub scramble: String,
     pub device: String,
@@ -69,6 +69,20 @@ fn pictures(video: PathBuf, wanted: Arc<Mutex<f64>>, out: Latest<Image>, stop: A
         }
     }
 }
+
+/// The speeds offered, slowest first (1: as filmed)
+const SPEEDS: [f64; 4] = [0.25, 0.5, 1.0, 2.0];
+
+/// The speed one step faster or slower than `speed` among those offered; the last one stays. [Claude Opus 5.6, 2026-12-22]
+fn next_speed(speed: f64, faster: bool) -> f64 {
+    let found = if faster { SPEEDS.iter().find(|&&s| s > speed) } else { SPEEDS.iter().rev().find(|&&s| s < speed) };
+    found.copied().unwrap_or(speed)
+}
+
+/// What the keys do, as told on the screen. Why there: the arrows were told only by buttons' tooltips. Why their names:
+/// the window's fonts have no arrows, which were drawn as empty boxes. [Claude Opus 5.6, 2026-12-22]
+const KEYS: [(&str, &str); 5] =
+    [("Space", "play"), ("Left Right", "a move"), ("Up Down", "speed"), ("Home End", "the ends"), ("Esc", "leave")];
 
 /// The colour a stage is drawn in: the cross white as most cubers make it, the pairs green, the last layer's
 /// two steps yellow then orange
@@ -162,8 +176,8 @@ impl ReplayScreen {
         let cube = CubeView::new(replay.cube_at(0));
         let clock = replay.span().0;
         let (wanted, frames, stop) = (Arc::new(Mutex::new(clock)), Latest::new(), Arc::new(AtomicBool::new(false)));
-        {
-            let (video, wanted, frames, stop, ctx) = (shown.video.clone(), wanted.clone(), frames.clone(), stop.clone(), ctx.clone());
+        if let Some(video) = shown.video.clone() {
+            let (wanted, frames, stop, ctx) = (wanted.clone(), frames.clone(), stop.clone(), ctx.clone());
             std::thread::spawn(move || pictures(video, wanted, frames, stop, ctx));
         }
         let stages = stages(&shown.result.reconstruction);
@@ -245,20 +259,36 @@ impl Screen for ReplayScreen {
         }
         let solve_start = self.shown.result.reconstruction.start;
         let (from, to) = self.replay.span();
+        let (up, down, first, last) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Home),
+                i.key_pressed(egui::Key::End),
+            )
+        });
+        if up || down {
+            self.play.speed = next_speed(self.play.speed, up);
+        }
+        if first || last {
+            self.seek(if first { from } else { to });
+        }
 
         let title = self.shown.title.clone();
         let home = theme::top_bar(ctx, "Video", theme::VIDEO, |ui| {
             ui.label(theme::faint(title));
         });
-        theme::foot(
-            ctx,
-            &[
+        let facts = if self.shown.video.is_some() {
+            vec![
                 crate::solve::models_line(&self.shown.device, self.shown.ms_per_frame),
                 format!("Frames read: {} of {}", self.shown.result.read_frames, self.shown.result.frames),
                 format!("Stickers read that fit the moves: {:.1} %", self.shown.result.agreement * 100.0),
                 if self.shown.mirrored { "The video is mirrored".to_owned() } else { String::new() },
-            ],
-        );
+            ]
+        } else {
+            vec![crate::example::ABOUT.to_owned()]
+        };
+        theme::foot(ctx, &facts);
 
         let bar = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left: 18, right: 18, top: 2, bottom: 6 });
         egui::TopBottomPanel::bottom("bar").frame(bar).show_separator_line(false).show(ctx, |ui| {
@@ -288,7 +318,7 @@ impl Screen for ReplayScreen {
                 }
                 ui.add_space(8.0);
                 ui.label(theme::faint("Speed"));
-                for speed in [0.25, 0.5, 1.0, 2.0] {
+                for speed in SPEEDS {
                     if ui.selectable_label(self.play.speed == speed, format!("×{speed}")).clicked() {
                         self.play.speed = speed;
                     }
@@ -387,7 +417,16 @@ impl Screen for ReplayScreen {
         }
         let centre = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left: 18, right: 12, top: 4, bottom: 4 });
         egui::CentralPanel::default().frame(centre).show(ctx, |ui| {
-            // The video and the cube side by side, the same height
+            // Under the moves, always in view: at the foot of the facts, all but the first were out of it. Two rows where
+            // one is too narrow. [Claude Opus 5.6, 2026-12-22]
+            egui::TopBottomPanel::bottom("keys").frame(egui::Frame::new()).show_separator_line(false).show_inside(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let in_a_row = if ui.available_width() < 640.0 { 3 } else { KEYS.len() };
+                for row in KEYS.chunks(in_a_row) {
+                    ui.horizontal(|ui| row.iter().for_each(|(name, does)| theme::key(ui, name, does)));
+                }
+            });
+            // The video and the cube side by side, the same height; the cube alone in the middle. [Claude Opus 5.6, 2026-12-22]
             let height = (ui.available_height() * 0.6).min(ui.available_width() * 0.5);
             ui.horizontal(|ui| {
                 if let Some(picture) = &self.picture {
@@ -400,7 +439,11 @@ impl Screen for ReplayScreen {
                         egui::Label::new(theme::muted(format!("The video cannot be shown: {error}"))).wrap(),
                     );
                 }
-                self.cube.show(ui, height.min(ui.available_width()));
+                let size = height.min(ui.available_width());
+                if self.shown.video.is_none() {
+                    ui.add_space((ui.available_width() - size) / 2.0);
+                }
+                self.cube.show(ui, size);
             });
             ui.add_space(4.0);
             let mut go = None;
@@ -427,5 +470,45 @@ impl Screen for ReplayScreen {
             }
         });
         if home || escape { Next::Home } else { Next::Stay }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if the keys are told with signs the window's fonts lack: they were drawn as empty boxes. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_keys_can_be_drawn() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let drawn = |text: &str| ctx.fonts(|fonts| fonts.has_glyphs(&egui::FontId::new(12.5, theme::medium()), text));
+        for (name, does) in KEYS {
+            assert!(drawn(name) && drawn(does), "{name}: {does}");
+        }
+        assert!(!drawn("←"), "the fonts have arrows now: they could be used");
+    }
+
+    /// Breaks if the keys skip a speed or go past the fastest or the slowest. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_speed_goes_one_step_at_a_time() {
+        let steps = |from: f64, faster| std::iter::successors(Some(from), |&s| Some(next_speed(s, faster))).take(5).collect::<Vec<_>>();
+        assert_eq!(steps(0.25, true), [0.25, 0.5, 1.0, 2.0, 2.0]);
+        assert_eq!(steps(2.0, false), [2.0, 1.0, 0.5, 0.25, 0.25]);
+    }
+
+    /// Breaks if the up arrow does not play faster, or the down arrow slower. [Claude Opus 5.6, 2026-12-22]
+    #[test]
+    fn the_arrows_change_the_speed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = ReplayScreen::new(crate::example::shown(), &ctx);
+        let mut press = |key| {
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |ctx| assert_eq!(screen.show(ctx), Next::Stay));
+            screen.play.speed
+        };
+        assert_eq!([egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowDown].map(&mut press), [2.0, 1.0, 0.5]);
     }
 }

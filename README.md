@@ -163,6 +163,8 @@ On Windows the release's zip holds everything. `cubevision.exe` opens the window
   OpenVINO for Intel graphics and processors); the program takes the one the engine needs, and starts
   itself again when the engine is changed after a mode has run. On a first start, Intel graphics get
   OpenVINO and the others DirectML.
+- "Watch an example solve" plays a solve that comes with the program: no camera, video or models needed.
+- The cube on that screen shows the scramble typed, to check the real cube against it.
 - What a mode lacks is said on that screen with the way to get it: GStreamer for the video and camera modes (on Windows a button
   installs it with winget; elsewhere the command to type is shown), ONNX Runtime where none is found, the models when the
   folder is empty or not whole (a button downloads them; a download that fails leaves what was there as it was).

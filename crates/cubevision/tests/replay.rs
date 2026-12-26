@@ -287,12 +287,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let ctx = egui::Context::default();
-        cubevision::theme::install(&ctx);
         let result = analyze_readings(&frames(), SCRAMBLE, &AnalyzeOptions::default()).unwrap();
         let shown = Shown {
             // Not there: the screen says so in the picture's place and shows the rest
-            video: std::env::temp_dir().join(format!("cubevision-{}-no-such-video.mp4", std::process::id())),
+            video: Some(std::env::temp_dir().join(format!("cubevision-{}-no-such-video.mp4", std::process::id()))),
             title: "solve.mp4".into(),
             scramble: SCRAMBLE.into(),
             device: "CPU".into(),
@@ -302,6 +300,12 @@ impl Rig {
             result,
             snapshot: Snapshot::default(),
         };
+        Rig::of(shown)
+    }
+
+    fn of(shown: Shown) -> Self {
+        let ctx = egui::Context::default();
+        cubevision::theme::install(&ctx);
         let screen = ReplayScreen::new(shown, &ctx);
         Rig { ctx, screen, time: 0.0 }
     }
@@ -370,4 +374,44 @@ fn the_replay_obeys_its_keys() {
     assert_eq!(button(&rig.frame(0.01, None).1), Some(before), "Space again stops it");
     assert_eq!(rig.frame(0.01, None).0, Next::Stay);
     assert_eq!(rig.frame(0.01, Some(egui::Key::Escape)).0, Next::Home);
+}
+
+/// The solve's time shown under the replay ("0.42", next to "of 0.33 s")
+fn shown_time(words: &str) -> f64 {
+    let lines: Vec<&str> = words.lines().collect();
+    let of = lines.iter().position(|line| line.starts_with("of ") && line.ends_with(" s")).expect("the solve's time");
+    let near = [of.checked_sub(1), Some(of + 1)].into_iter().flatten();
+    near.filter_map(|i| lines.get(i)?.parse().ok()).next().unwrap_or_else(|| panic!("no time shown:\n{words}"))
+}
+
+/// Breaks if End and Home do not lead to the solve's end and start, or the keys are not told on the screen. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn the_replay_goes_to_its_ends_and_tells_its_keys() {
+    let mut rig = Rig::new();
+    rig.frame(0.0, None);
+    rig.frame(0.01, Some(egui::Key::End));
+    let end = rig.frame(0.001, None).1;
+    let whole = format!("of {:.2} s", shown_time(&end));
+    assert!(shown_time(&end) > 0.2 && end.lines().any(|line| line == whole), "{whole} is not the solve's time:\n{end}");
+    rig.frame(0.01, Some(egui::Key::Home));
+    let start = rig.frame(0.001, None).1;
+    assert_eq!(shown_time(&start), 0.0, "{start}");
+    for told in ["Space", "play", "Left Right", "Up Down", "speed", "the ends", "leave"] {
+        assert!(start.contains(told), "{told} is not told:\n{start}");
+    }
+}
+
+/// Breaks if the example needs a video, tells of frames nobody read, or does not show its stages. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn the_example_plays_without_a_video() {
+    let mut rig = Rig::of(cubevision::example::shown());
+    rig.frame(0.0, None);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let words = rig.frame(0.01, None).1;
+    for said in [cubevision::example::ABOUT, "10.60", "40 moves", "OLL", "PLL", "Example"] {
+        assert!(words.contains(said), "{said} is not shown:\n{words}");
+    }
+    for said in ["cannot be shown", "Frames read", "Models on", "Stickers read"] {
+        assert!(!words.contains(said), "{said} is said of the example:\n{words}");
+    }
 }
