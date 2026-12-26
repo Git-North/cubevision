@@ -850,7 +850,8 @@ mod tests {
     use std::net::TcpStream;
 
     const SCRAMBLE: &str = "R U2 F' L D2 B R' U F2 L'";
-    const LONG: Duration = Duration::from_secs(10);
+    /// Only what hangs takes so long: a computer busy with other tests was seen to need more than 10. [Claude Opus 5.6, 2026-12-26]
+    const LONG: Duration = Duration::from_secs(60);
 
     fn config(width: usize, height: usize, crop: Option<(u32, u32, u32, u32)>) -> CameraConfig {
         CameraConfig { index: 0, width: width as u32, height: height as u32, fps: 30, crop, controls: None, source: None }
@@ -1094,8 +1095,8 @@ mod tests {
         Ok(Camera { stop, thread: Some(thread) })
     }
 
-    /// As `Sure`, but it takes its time: far more than the camera, also on a computer that is busy with other tests, where a sleep of
-    /// 2 ms was seen to take 13. [Claude Opus 5.6, 2026-12-26]
+    /// As `Sure`, but it takes its time: five times the camera's, and each frame is read twice, as in a mirror too. No longer: some 250
+    /// frames wait by the time the solve stops, and with 20 ms the answer came after the client had left. [Claude Opus 5.6, 2026-12-26]
     struct Slow;
 
     impl Reader for Slow {
@@ -1106,7 +1107,7 @@ mod tests {
             Sure.ordered()
         }
         fn read(&mut self, crops: &[&[u8]]) -> Result<Vec<ReaderOutput>> {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(10));
             Sure.read(crops)
         }
     }

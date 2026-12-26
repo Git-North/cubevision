@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 recorded=$(awk '$1 == "version" { print $2 }' "$data/algsets.lock")
 version=${1:-$recorded}
-if [ "$version" = latest ]; then
+if [[ "$version" = latest ]]; then
   version=$(curl -sSf --max-time 60 "$from/meta.json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["latest"])')
 fi
 case $version in "" | *[!0-9A-Za-z.-]*) echo "not a version: $version" >&2; exit 1 ;; esac
@@ -31,7 +31,7 @@ print("version", sys.argv[2])
 for file in sorted(work.glob("src/*/index.ts")):
     print(hashlib.sha256(file.read_bytes()).hexdigest(), file.relative_to(work))
 PY
-if [ "$version" = "$recorded" ] && ! diff "$data/algsets.lock" "$work/lock" >&2; then
+if [[ "$version" = "$recorded" ]] && ! diff "$data/algsets.lock" "$work/lock" >&2; then
   echo "the files of $version are not those recorded in $data/algsets.lock: nothing was changed" >&2
   exit 1
 fi
