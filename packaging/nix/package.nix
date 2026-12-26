@@ -48,7 +48,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "cubevision";
-  version = "0.5.0";
+  version = "0.6.0";
 
   # Only what the build reads, so a change under packaging/ does not rebuild it.
   src = lib.fileset.toSource {

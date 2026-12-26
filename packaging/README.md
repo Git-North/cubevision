@@ -7,7 +7,7 @@ builds is `packaging/nix/package.nix`.
 |---|---|---|
 | Linux, macOS | Nix flake (`flake.nix`, `nix/package.nix`), built from source | written; built and checked on macOS |
 | macOS (and Linuxbrew) | Homebrew formula, in the user's tap `Git-North/homebrew-lavabo` (not in this repo) | `brew install --HEAD git-north/lavabo/cubevision` until the first tag; written by the tap session |
-| Windows | Scoop manifest, in the universal bucket (`Git-North/homebrew-lavabo`, `bucket/`), not in this repo | draft validated against Scoop's schema; the zip comes from `release.yml` (not run yet) |
+| Windows | Scoop manifest, in the universal bucket (`Git-North/homebrew-lavabo`, `bucket/`), not in this repo | draft validated against Scoop's schema; the zip comes from `release.yml` |
 | Windows | winget `gstreamerproject.gstreamer` | the in-app fallback in `needs.rs`: the media session's job |
 
 ```sh
@@ -67,8 +67,8 @@ their DLLs together), the layout `settings.rs` expects.
 - when the release is published it sets the formula's tag and sha256 in the tap with the tap's `bin/update-cask`,
   with a token from the tap's GitHub App (variable `TAP_APP_CLIENT_ID`, secret `TAP_APP_PRIVATE_KEY`, to be added to this repository by the user), only for the newest release, and warns and skips otherwise.
 
-It never creates a tag. Linted with `actionlint`; **not run**, so the ONNX Runtime wheels' DLL layout and the zip are
-untested. It builds the app, so it needs the GStreamer media PR to have landed before a real release.
+It never creates a tag. The first tag of this repository's own is `v0.6.0`: those up to `v0.5.0` came with the fork and are
+10FX's.
 
 ## Not tested
 

@@ -12,10 +12,11 @@ CPU alone. This fork adds a solver with a teacher, a cube builder, lessons, a ti
 > makes labelled images of a real cube. Underneath, five crates rewrite ChronoCube's vision in Rust and
 > are checked against it. The [roadmap](#roadmap) says what comes in which order.
 >
-> **Try it on Windows in two minutes:** download `cubevision-windows-x64.zip` from the
-> [latest release](https://github.com/10FX/cubevision/releases/latest), unzip it and double-click
-> `cubevision.exe`. Choose Live, hold a solved cube in front of the camera, white on top, green facing
-> it, and turn it. Nothing to install for the camera modes; the live mode saves no image.
+> **Try it on Windows:** download `cubevision-windows-x64.zip` from the
+> [releases](https://github.com/Git-North/cubevision/releases), unzip it and double-click `cubevision.exe`.
+> Its first screen says what is still missing, GStreamer for the camera and the models, and gets both for you.
+> Choose Live, hold a cube in front of the camera and turn it. The live mode saves no image. What changed is in
+> the [changelog](CHANGELOG.md).
 
 ## Contents
 
