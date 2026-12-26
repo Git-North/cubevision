@@ -39,7 +39,8 @@ fn paint(rig: &mut Rig<BuildScreen>, side: &str, right: f32, down: f32) {
 fn wait(rig: &mut Rig<BuildScreen>, words: &str) {
     let since = Instant::now();
     while !rig.says(words) {
-        assert!(since.elapsed() < Duration::from_secs(60), "{words} never came: {:?}", rig.all());
+        // Only a hang takes so long: the tables take a minute where the tests are measured. [Claude Opus 5.6, 2026-12-26]
+        assert!(since.elapsed() < Duration::from_secs(300), "{words} never came: {:?}", rig.all());
         std::thread::sleep(Duration::from_millis(5));
         rig.frame(Vec::new());
     }

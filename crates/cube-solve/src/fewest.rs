@@ -178,12 +178,12 @@ fn of_length(cubes: &[Pieces], length: usize, table: &Table, threads: usize, sto
 /// whether it is proven. Ends early, with what it has, once `stop` is set. `gentle` is asked often: true while something else
 /// needs the graphics card within milliseconds. [Claude Opus 5.6, 2026-12-25]
 pub fn fewest(ask: &Ask, stop: &AtomicBool, gentle: &(dyn Fn() -> bool + Sync), tell: &(dyn Fn(&Report) + Sync)) -> Report {
-    let open = |table: &Table| if ask.gpu { gpu::get(table) } else { None };
+    let open = |table: &Arc<Table>| if ask.gpu { gpu::get(table) } else { None };
     fewest_with(ask, stop, gentle, tell, (&open, FROM))
 }
 
 /// What opens the graphics card, given the table it needs; None: there is none to use
-type Open<'a> = &'a dyn Fn(&Table) -> Option<Arc<Gpu>>;
+type Open<'a> = &'a dyn Fn(&Arc<Table>) -> Option<Arc<Gpu>>;
 
 /// As `fewest`, with what opens the graphics card and the first length it searches: a test gives its own.
 /// [Claude Opus 5.6, 2026-12-25]

@@ -56,8 +56,7 @@ pub fn give_up() {
 impl Gpu {
     fn open() -> Result<Gpu, String> {
         let options = DecodeOptions::default();
-        let card =
-            Card::open(sizes(&options, |len| super::sequences::sequences(len, options.slices).moves.len()).largest(), cube_gpu::SWAPPING)?;
+        let card = Card::open(sizes(&options, |len| super::sequences::sequences(len, options.slices).moves.len()).largest())?;
         let shader = card.device.create_shader_module(wgpu::include_wgsl!("pass.wgsl"));
         let entry = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,

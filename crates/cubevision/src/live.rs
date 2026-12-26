@@ -1310,7 +1310,8 @@ mod tests {
         screen.guide.choices.shown = true;
         let since = Instant::now();
         while screen.guide.plan().is_none() || screen.guide.searching() {
-            assert!(since.elapsed() < Duration::from_secs(60), "no solution");
+            // Only a hang takes so long: the tables take a minute where the tests are measured. [Claude Opus 5.6, 2026-12-26]
+            assert!(since.elapsed() < Duration::from_secs(300), "no solution");
             drawn(&mut screen, &ctx, 0.1);
         }
         let words = drawn(&mut screen, &ctx, 0.2);
