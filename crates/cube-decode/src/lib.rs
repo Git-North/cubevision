@@ -4,6 +4,7 @@
 pub mod decode;
 pub mod delayed;
 pub mod help;
+pub mod kind;
 pub mod live;
 pub mod mirror;
 pub mod motion;
@@ -12,7 +13,10 @@ pub mod pipeline;
 pub mod present;
 pub mod reading;
 pub mod reconstruct;
+pub mod scan;
+pub mod spin;
 pub mod state;
 pub mod truth;
+pub mod watch;
 
 pub use reading::{FaceReading, FrameReadings, Motion, Reading, State, TimedMove};

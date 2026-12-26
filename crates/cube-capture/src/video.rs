@@ -57,6 +57,8 @@ pub struct VideoReader {
     path: PathBuf,
     /// Where the reading started, seconds
     start: f64,
+    /// Why the decoder stopped, once it said so: the frames it made before are still handed over
+    failed: Option<String>,
     /// Whether there is nothing more to read: the end or a failure was reached, which stays so for later calls
     empty: bool,
     read: u64,
@@ -104,8 +106,13 @@ impl VideoReader {
     pub fn open(path: &Path, options: &VideoOptions) -> Result<VideoReader> {
         media::init()?;
         let start = if options.start.is_finite() { options.start.max(0.0) } else { 0.0 };
-        let absolute = std::path::absolute(path).with_context(|| format!("{} cannot be found", path.display()))?;
-        let uri = gst::glib::filename_to_uri(&absolute, None).with_context(|| format!("{} cannot be made a URI", path.display()))?;
+        // Said here: GStreamer's own word for it is "Resource not found". [Claude Opus 5.6, 2026-12-23]
+        if matches!(path.try_exists(), Ok(false)) {
+            bail!("There's no file at {}. If it was moved or renamed, choose it again.", path.display());
+        }
+        let unusable = || format!("GStreamer can't open a file at {}. Move it to another folder and choose it again", path.display());
+        let absolute = std::path::absolute(path).with_context(unusable)?;
+        let uri = gst::glib::filename_to_uri(&absolute, None).with_context(unusable)?;
         let info = Self::look(path, &uri, options)?;
 
         let decode = gst::ElementFactory::make("uridecodebin")
@@ -115,7 +122,7 @@ impl VideoReader {
             .property("caps", gst::Caps::builder("video/x-raw").any_features().build())
             .property("expose-all-streams", false)
             .build()
-            .context("GStreamer has no uridecodebin")?;
+            .with_context(|| format!("GStreamer is missing its part uridecodebin. {}", media::INCOMPLETE))?;
         // Every frame is wanted: the decoder waits when the reader is behind; the clock only paces when asked
         let sink = gst_app::AppSink::builder().max_buffers(4).drop(false).sync(options.realtime).build();
         let pipeline = gst::Pipeline::new();
@@ -129,6 +136,7 @@ impl VideoReader {
             info,
             path: path.to_path_buf(),
             start,
+            failed: None,
             empty: false,
             read: 0,
             skip_before: None,
@@ -141,14 +149,23 @@ impl VideoReader {
     /// What: what the file holds, from the Discoverer. [Claude Sonnet 5.5, 2026-12-18]
     fn look(path: &Path, uri: &str, options: &VideoOptions) -> Result<VideoInfo> {
         let discoverer = pbutils::Discoverer::new(gst::ClockTime::from_seconds(DISCOVERING.as_secs()))?;
-        let found =
-            discoverer.discover_uri(uri).map_err(|e| anyhow::anyhow!("{} cannot be read as a video: {}", path.display(), e.message()))?;
+        let found = discoverer.discover_uri(uri).map_err(|e| {
+            anyhow::anyhow!(
+                "{} couldn't be opened as a video. If other apps can play it, install all of GStreamer's plugins. If they can't, \
+                 the file is damaged or isn't a video. {}",
+                path.display(),
+                media::said(e.message())
+            )
+        })?;
         let Some(stream) = found.video_streams().into_iter().next() else {
-            bail!("{} has no video stream", path.display());
+            bail!("There's no video in {}, only sound or other data. Choose another file.", path.display());
         };
         let (mut width, mut height) = (stream.width(), stream.height());
         if width == 0 || height == 0 || width > 16384 || height > 16384 {
-            bail!("{} has no usable frame size ({width}×{height})", path.display());
+            bail!(
+                "{} can't be read, because it gives {width}×{height} as the size of its picture. Try to export the video again.",
+                path.display()
+            );
         }
         let tagged = stream.tags().and_then(|tags| tags.get::<gst::tags::ImageOrientation>().map(|v| v.get().to_string()));
         let rotation = tagged.as_deref().map_or(0, rotation);
@@ -176,10 +193,7 @@ impl VideoReader {
     fn begin(&mut self) -> Result<()> {
         let pipeline = &self.pipeline.0;
         let bus = pipeline.bus().context("the pipeline has no bus")?;
-        let said = |bus: &gst::Bus, path: &Path| {
-            let why = media::bus_error(bus).unwrap_or_else(|| "GStreamer said nothing".into());
-            anyhow::anyhow!("no frame could be read from {}: {why}", path.display())
-        };
+        let said = |bus: &gst::Bus, path: &Path| unreadable(path, media::bus_error(bus));
         if pipeline.set_state(gst::State::Paused).is_err() {
             return Err(said(&bus, &self.path));
         }
@@ -225,7 +239,6 @@ impl VideoReader {
     /// [Claude Sonnet 5.5, 2026-12-18]
     pub fn next_image(&mut self) -> Result<Option<Image>> {
         let bus = self.pipeline.0.bus().context("the pipeline has no bus")?;
-        let mut failure = None;
         let waiting = std::time::Instant::now();
         while !self.empty {
             if self.stop.as_ref().is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -233,35 +246,57 @@ impl VideoReader {
             }
             if waiting.elapsed() > HUNG {
                 self.empty = true;
-                bail!("{} gave no frame for {} s: the decoder is stuck", self.path.display(), HUNG.as_secs());
+                bail!(
+                    "Reading {} got stuck, with no new picture for {} s. Try again. If it stops at the same place, the file is probably damaged there.",
+                    self.path.display(),
+                    HUNG.as_secs()
+                );
             }
-            if let Some(sample) = self.sink.try_pull_sample(gst::ClockTime::from_mseconds(50)) {
+            // Whether the decoder is done is asked before the queue is looked at: asked after, a frame that came in between,
+            // with the end or a failure right behind it, was thrown away. [Claude Opus 5.6, 2026-12-23]
+            if self.failed.is_none() {
+                self.failed = media::bus_error(&bus);
+            }
+            let over = self.failed.is_some() || self.sink.is_eos();
+            let wait = if over { gst::ClockTime::ZERO } else { gst::ClockTime::from_mseconds(50) };
+            if let Some(sample) = self.sink.try_pull_sample(wait) {
                 if dropped(self.skip_before, media::stream_ms(&sample)) {
                     continue;
                 }
-                let (data, width, height) = media::pixels(&sample)?;
+                let (data, width, height) = media::pixels(&sample).with_context(|| {
+                    format!("A picture of {} couldn't be read. Try again, or export the video again", self.path.display())
+                })?;
                 let t = self.time(&sample);
                 self.read += 1;
                 return Ok(Some(Image { data, width, height, t }));
             }
-            failure = media::bus_error(&bus);
-            if failure.is_some() || self.sink.is_eos() {
+            if over {
                 break;
             }
         }
         // The end stays the end: a caller that asks again gets it at once, not after another wait
         self.empty = true;
         // Before the first frame an end is a failure; after it, a cut-off file ends as a whole one does
-        match (self.read, failure) {
+        match (self.read, self.failed.take()) {
             // A file cut off (or broken) after some frames still ends, as before; the reason is not lost
             (n, Some(why)) if n > 0 => {
                 eprintln!("note: {} ended early after {n} frames: {why}", self.path.display());
                 Ok(None)
             }
-            (0, why) => bail!("no frame could be read from {}{}", self.path.display(), why.map(|w| format!(": {w}")).unwrap_or_default()),
+            (0, why) => Err(unreadable(&self.path, why)),
             _ => Ok(None),
         }
     }
+}
+
+/// What to say of a file that is a video, but whose pictures don't come: why, in GStreamer's words, when it gave any. [Claude Opus 5.6, 2026-12-23]
+fn unreadable(path: &Path, why: Option<String>) -> anyhow::Error {
+    let why = why.map_or_else(|| "(GStreamer gave no reason)".to_owned(), |why| media::said(&why));
+    anyhow::anyhow!(
+        "No picture could be read from {}. If other apps can play it, install all of GStreamer's plugins. If they can't, the file \
+         is damaged. {why}",
+        path.display()
+    )
 }
 
 /// What: whether a frame at `ms` comes before the start asked, when the file could not be sought (`before` is that

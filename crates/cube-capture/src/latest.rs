@@ -60,6 +60,14 @@ impl<T> Latest<T> {
         }
     }
 
+    /// The value, left where it is. [Claude Opus 5.6, 2026-12-24]
+    pub fn peek(&self) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.shared.0.lock().unwrap().value.clone()
+    }
+
     /// Whether a value waits to be taken
     pub fn has_value(&self) -> bool {
         self.shared.0.lock().unwrap().value.is_some()

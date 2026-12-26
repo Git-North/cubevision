@@ -74,9 +74,8 @@ pub fn ms_per_frame(seconds: f64, frames: usize) -> Option<f64> {
 }
 
 /// What: the line the replay shows about the models: the device they ran on and, when known, the time per frame.
-/// Why: so a user sees which provider they got and can compare it with another (Core ML is a choice on the Mac, as
-/// it measured slower than the processor); the time is the whole reading of a frame, the video's decoding
-/// included, not the models alone. [Claude Sonnet 5.5, 2026-12-22]
+/// Why: so a user sees which provider they got and can compare it with another; the time is the whole
+/// reading of a frame, the video's decoding included, not the models alone. [Claude Opus 5.6, 2026-12-24]
 pub fn models_line(device: &str, ms_per_frame: Option<f64>) -> String {
     match ms_per_frame {
         Some(ms) => format!("Models on {device}: {ms:.0} ms a frame read (video decoding included)"),
@@ -138,7 +137,7 @@ pub fn solve(
     let read = frames.finish();
     let read_seconds = reading.elapsed().as_secs_f64();
     if read.frames.is_empty() {
-        bail!("{} holds no frame", request.video.display());
+        bail!("There are no pictures in {}. Choose another video.", request.video.display());
     }
     if let Some(file) = &request.dump {
         std::fs::write(file, serde_json::to_string(&crate::json::frames(&read.frames))?)
@@ -151,7 +150,7 @@ pub fn solve(
     let options = AnalyzeOptions { hold: Some(request.hold.to_string()), cross: request.cross, ..AnalyzeOptions::default() };
     let Some(result) = analyze_readings(&read.frames, &request.scramble, &options) else {
         bail!(
-            "no face of a cube could be read in {} ({} frames, the cube found in {})",
+            "No cube could be read in {}. Make sure the cube is large, well lit and sharp in the picture. ({} pictures looked at, a cube found in {})",
             request.video.display(),
             read.frames.len(),
             read.found
@@ -161,9 +160,9 @@ pub fn solve(
     // A scramble that is not the video's: the readings fit no cube that follows from it
     let mismatch = crate::json::mismatch(&result);
     let warning = if mismatch {
-        Some("the scramble does not seem to be this video's: the moves found explain too little of what was read, and are not given")
+        Some("the scramble doesn't seem to match the video, so no moves are given")
     } else if !result.solved {
-        Some("the moves found do not end on a solved cube: some turns could not be followed (see gaps)")
+        Some("the moves found don't end on a solved cube, so some turns are missing (see gaps)")
     } else {
         None
     };

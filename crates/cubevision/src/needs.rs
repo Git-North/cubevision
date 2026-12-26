@@ -48,7 +48,7 @@ fn runtime_lacking(own: Option<PathBuf>, elsewhere: impl FnOnce() -> Result<Path
     }
     match elsewhere() {
         Ok(path) if path.components().count() > 1 && !path.is_file() => {
-            Some(format!("{} is not there: ORT_DYLIB_PATH must name ONNX Runtime's library", path.display()))
+            Some(format!("ORT_DYLIB_PATH is set to {}, but there's no file there. Set it to ONNX Runtime's library.", path.display()))
         }
         Ok(_) => None,
         Err(e) => Some(format!("{e:#}")),
@@ -80,9 +80,9 @@ pub fn install_gstreamer() -> Result<()> {
         Ok(out) => {
             let said = String::from_utf8_lossy(&out.stdout);
             let last = said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no message").trim().to_owned();
-            bail!("winget could not install GStreamer: {last}")
+            bail!("winget couldn't install GStreamer. Try the command below in a terminal. (winget said: {last})")
         }
-        Err(e) => bail!("winget could not be run: {e}"),
+        Err(e) => bail!("winget couldn't be started. Get GStreamer from gstreamer.freedesktop.org instead. ({e})"),
     }
 }
 
@@ -117,7 +117,7 @@ mod tests {
         assert_eq!(runtime_lacking(None, || Ok(own.clone())), None);
         assert_eq!(runtime_lacking(None, || Ok("onnxruntime.dll".into())), None);
         std::fs::remove_dir_all(&beside).unwrap();
-        assert!(runtime_lacking(None, || Ok(own)).is_some_and(|why| why.contains("is not there")));
+        assert!(runtime_lacking(None, || Ok(own)).is_some_and(|why| why.contains("there's no file there")));
         assert_eq!(runtime_command(), platform::runtime_command());
     }
 

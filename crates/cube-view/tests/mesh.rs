@@ -1,7 +1,7 @@
 //! The cube's triangles: what breaks if one fails is the shape or the order of what the GPU is handed.
 //! [Claude Sonnet 5.5, 2026-12-18]
 
-use cube_view::geometry::{Quad, default_view, quads, view};
+use cube_view::geometry::{Quad, Turning, default_view, quads, view};
 use cube_view::mesh::{INDICES_PER_QUAD, MAX_QUADS, VERTICES_PER_QUAD, Vertex, all_indices, build, corners, quad_indices};
 
 fn square() -> Quad {
@@ -45,6 +45,8 @@ fn a_thin_sliver_does_not_throw_its_fringe_far() {
     for v in corners(&sliver, 100.0) {
         assert!(v.position.iter().all(|p| p.abs() < 1.0), "{v:?}");
     }
+    // And it is drawn as faint as it is thin, a twentieth of a pixel here, not as a full line. [Claude Opus 5.6, 2026-12-23]
+    assert!(corners(&sliver, 100.0)[..4].iter().all(|v| v.colour[3] < 20), "{:?}", corners(&sliver, 100.0));
 }
 
 #[test]
@@ -76,7 +78,7 @@ fn a_cube_at_rest_and_one_mid_turn_fit_the_buffer() {
     // Mid-turn, from the front, from every side: never more than the buffer holds
     for yaw in (0..360).step_by(30) {
         for pitch in [-89.0, 0.0, 89.0] {
-            let turning = quads(&colours, Some((1, 0.7)), &view(yaw as f32, pitch));
+            let turning = quads(&colours, Some(Turning::of_face(1, 0.7)), &view(yaw as f32, pitch));
             assert!(turning.len() <= MAX_QUADS);
             build(&turning, 400.0, &mut out);
             assert!(out.len() <= MAX_QUADS * VERTICES_PER_QUAD);

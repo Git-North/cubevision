@@ -23,8 +23,6 @@ pub struct Clip {
     pub height: u32,
     /// When each frame is shown, ns: one frame for each
     pub times_ns: Vec<u64>,
-    /// The file's orientation tag ("rotate-90"…), as a phone writes it
-    pub orientation: Option<&'static str>,
     /// "x264enc" or "x265enc"
     pub encoder: &'static str,
     /// mp4 or matroska (the latter also holds a second of sound, to try a file with an audio stream)
@@ -39,7 +37,7 @@ pub fn at_30_fps(frames: impl Iterator<Item = u64>) -> impl Iterator<Item = u64>
 impl Clip {
     /// `frames` frames at 30 fps, h264 in an mp4
     pub fn new(width: u32, height: u32, frames: u64) -> Clip {
-        Clip { width, height, times_ns: at_30_fps(0..frames).collect(), orientation: None, encoder: "x264enc", mux: "mp4mux" }
+        Clip { width, height, times_ns: at_30_fps(0..frames).collect(), encoder: "x264enc", mux: "mp4mux" }
     }
 }
 
@@ -58,6 +56,22 @@ fn i420(width: u32, height: u32, n: u64) -> Vec<u8> {
     data.extend((0..w * h / 4).map(|i| (60 + i % 90) as u8));
     data.extend((0..w * h / 4).map(|i| (160 - i % 90) as u8));
     data
+}
+
+/// What: marks an mp4 as filmed sideways, to be shown a quarter turn clockwise, as a phone does: in the matrix of the track's
+/// header, with the picture's `height` as the shift. Why in the file's bytes: GStreamer only writes it since some version, and the
+/// 1.24 of Ubuntu made a file without it, though it reads the mark well. [Claude Opus 5.6, 2026-12-24]
+#[allow(dead_code)]
+pub fn film_sideways(path: &Path, height: u32) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let header = bytes.windows(4).position(|name| name == b"tkhd").expect("the track's header") + 4;
+    // Its version says how long the times before the matrix are
+    let matrix = header + if bytes[header] == 0 { 40 } else { 52 };
+    let one = 1i32 << 16;
+    for (i, value) in [0, one, 0, -one, 0, 0, height as i32 * one, 0, 1 << 30].into_iter().enumerate() {
+        bytes[matrix + 4 * i..matrix + 4 * i + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
 }
 
 /// What: writes the clip to `path` and waits until the file is whole. Why `faststart`: the file's index comes
@@ -86,11 +100,6 @@ pub fn encode(path: &Path, clip: &Clip) {
     let pipeline = gst::Pipeline::new();
     let convert = make("videoconvert");
     let mut chain = vec![source.clone().upcast::<gst::Element>(), convert, encoder, parser];
-    if let Some(tag) = clip.orientation {
-        let inject = make("taginject");
-        inject.set_property("tags", format!("image-orientation={tag}"));
-        chain.push(inject);
-    }
     chain.push(mux.clone());
     pipeline.add_many(&chain).unwrap();
     pipeline.add(&sink).unwrap();

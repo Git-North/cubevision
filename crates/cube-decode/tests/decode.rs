@@ -105,9 +105,32 @@ fn readings_back_in_time_do_not_panic() {
 
 #[test]
 fn readings_ending_before_the_last_decode_as_typescript() {
-    // Such a reading weighs less than nothing: nothing may be left out on the strength of how well it could be read
-    for (k, solve) in fixture("backwards.json")["solves"].as_array().unwrap().iter().enumerate().take(8) {
+    // Such a reading weighs less than nothing: nothing may be left out on the strength of how well it could be read. The ninth
+    // breaks when the search ends in the middle of a state's sequences. [Claude Opus 5.6, 2026-12-25]
+    for (k, solve) in fixture("backwards.json")["solves"].as_array().unwrap().iter().enumerate().take(9) {
         let got = decode_solve(&state(&solve["start"]), &readings(&solve["readings"]), &DecodeOptions::default());
         same_decode(&format!("solve {k}"), &got, &solve["decode"]);
+    }
+}
+
+/// Breaks if the moves depend on how many processors share the work, or on whether a graphics card does it (where there is one):
+/// a video would be read otherwise on another computer. With a stretch left out as well, which is joined across the gap.
+/// [Claude Opus 5.6, 2026-12-25]
+#[test]
+fn any_number_of_processors_and_the_graphics_card_find_the_same() {
+    let (_, video) = video_fixtures().remove(3);
+    let start = cube_decode::state::state_of(&cube_core::Cube::solved().apply(video["scramble"].as_str().unwrap()));
+    let whole = readings(&video["readings"]);
+    let half = whole.len() / 2;
+    let holed = [&whole[..half - 6], &whole[half + 6..]].concat();
+    for (name, readings) in [("whole", whole), ("holed", holed)] {
+        let with = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| decode_solve(&start, &readings, &DecodeOptions { gpu: false, ..DecodeOptions::default() }))
+        };
+        let alone = with(1);
+        assert!(!alone.search.moves.is_empty(), "{name}");
+        [2, 5].into_iter().for_each(|threads| assert_eq!(with(threads), alone, "{name}, {threads} processors"));
+        assert_eq!(decode_solve(&start, &readings, &DecodeOptions::default()), alone, "{name}, the graphics card");
     }
 }

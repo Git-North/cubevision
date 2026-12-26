@@ -10,9 +10,13 @@ use cube_decode::pipeline::VisionResult;
 use cube_view::CubeView;
 use eframe::egui;
 
-use cube_decode::reconstruct::Phase;
+use cube_decode::reconstruct::{PAUSE, Phase};
 
-use crate::replay::{Change, Playback, Replay, Stage, stages, written};
+use crate::coach::{self, Lesson};
+use crate::cubes::{self, Look};
+use crate::learn_window::drawn;
+use crate::map_window::cross_chart;
+use crate::replay::{Change, Playback, Replay, Stage, finished_with, link, pauses, stages, stillness, written};
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -132,6 +136,12 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
             egui::Stroke::new(1.0_f32, theme::PLASTIC.gamma_multiply(0.7)),
         );
     }
+    // The pauses, as a pale line along the top. [Claude Opus 5.6, 2026-12-23]
+    let pauses = pauses(turns);
+    for &(start, end) in &pauses {
+        let still = egui::Rect::from_min_max(egui::pos2(x_of(start) + 1.0, bar.top()), egui::pos2(x_of(end) - 1.0, bar.top() + 4.0));
+        painter.rect_filled(still, 2.0, theme::TEXT.gamma_multiply(0.8));
+    }
     let x = x_of(clock);
     painter.line_segment(
         [egui::pos2(x, bar.top() - 4.0), egui::pos2(x, bar.bottom() + 4.0)],
@@ -142,8 +152,10 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
     if let Some(at) = response.hover_pos() {
         let t = time_at(at.x);
         if let Some(stage) = stages.iter().find(|stage| t >= stage.from && t < stage.to) {
+            let still = pauses.iter().find(|(start, end)| t >= *start && t < *end);
+            let still = still.map_or(String::new(), |(start, end)| format!("\nPaused here for {:.2} s", (end - start) / 1000.0));
             response.on_hover_text_at_pointer(format!(
-                "{}: {:.2} s, {} moves",
+                "{}: {:.2} s, {} moves{still}",
                 stage.name(),
                 (stage.to - stage.from) / 1000.0,
                 stage.moves
@@ -151,6 +163,36 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
         }
     }
     asked
+}
+
+/// What the solve can teach: its cross next to the shortest one, and the cases it met with a way to solve each. [Claude Opus 5.6, 2026-12-23]
+fn teach(ui: &mut egui::Ui, lesson: &Lesson) {
+    if lesson.cross.is_none() && lesson.met.is_empty() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.label(theme::title("How to improve this solve"));
+    if let Some(found) = &lesson.cross {
+        ui.add(egui::Label::new(theme::muted(coach::cross_words(found))).wrap());
+        if found.made.len() > found.best.len() {
+            cross_chart(ui, found, 96.0);
+            ui.add(egui::Label::new(theme::faint("Turns left until the cross is done. The green line is the shortest solution")).wrap());
+        }
+    }
+    for met in &lesson.met {
+        ui.horizontal_top(|ui| {
+            let colours = drawn(met.set, &met.case.cube());
+            if met.set.open.is_none() {
+                cube_view::top(ui, 62.0, &colours, egui::Sense::hover());
+            } else {
+                cube_view::still(ui, 62.0, &colours, egui::Sense::hover());
+            }
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(theme::muted(met.words())).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(&met.case.algs[0]).monospace().size(13.0)).wrap());
+            });
+        });
+    }
 }
 
 pub struct ReplayScreen {
@@ -162,16 +204,21 @@ pub struct ReplayScreen {
     stop: Arc<AtomicBool>,
     replay: Replay,
     stages: Vec<Stage>,
+    /// What the solve can teach
+    lesson: Lesson,
     cube: CubeView,
+    look: Arc<Look>,
     /// Where the replay stands
     play: Playback,
     last: Option<f64>,
     /// When the solve was last copied, in the window's clock: said for a moment
     copied: Option<f64>,
+    /// The turn the list of moves was last brought to, and the room the list had then
+    in_view: (usize, egui::Vec2),
 }
 
 impl ReplayScreen {
-    pub fn new(shown: Shown, ctx: &egui::Context) -> Self {
+    pub fn new(shown: Shown, look: Arc<Look>, ctx: &egui::Context) -> Self {
         let replay = Replay::new(&shown.scramble, &shown.result);
         let cube = CubeView::new(replay.cube_at(0));
         let clock = replay.span().0;
@@ -181,6 +228,7 @@ impl ReplayScreen {
             std::thread::spawn(move || pictures(video, wanted, frames, stop, ctx));
         }
         let stages = stages(&shown.result.reconstruction);
+        let lesson = coach::lesson(&replay, &shown.result);
         ReplayScreen {
             shown,
             wanted,
@@ -190,9 +238,12 @@ impl ReplayScreen {
             play: Playback::new(&replay),
             replay,
             stages,
+            lesson,
             cube,
+            look,
             last: None,
             copied: None,
+            in_view: (0, egui::Vec2::ZERO),
         }
     }
 
@@ -234,7 +285,7 @@ impl Screen for ReplayScreen {
         self.shown.snapshot.tick(ctx);
         let now = ctx.input(|i| i.time);
         self.tick(now);
-        self.cube.held = self.replay.orientation(self.play.clock);
+        self.cube.held = if self.look.spin() { self.replay.orientation(self.play.clock) } else { self.replay.still() };
         *self.wanted.lock().unwrap() = self.play.clock;
         if let Some(image) = self.frames.take() {
             let picture = egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.data);
@@ -276,13 +327,15 @@ impl Screen for ReplayScreen {
 
         let title = self.shown.title.clone();
         let home = theme::top_bar(ctx, "Video", theme::VIDEO, |ui| {
-            ui.label(theme::faint(title));
+            let why_not = (!self.replay.follows()).then_some("This solve has no information on how the cube was held");
+            self.look.controls(ui, why_not);
+            ui.add(egui::Label::new(theme::faint(title)).truncate());
         });
         let facts = if self.shown.video.is_some() {
             vec![
                 crate::solve::models_line(&self.shown.device, self.shown.ms_per_frame),
                 format!("Frames read: {} of {}", self.shown.result.read_frames, self.shown.result.frames),
-                format!("Stickers read that fit the moves: {:.1} %", self.shown.result.agreement * 100.0),
+                format!("Stickers that match the moves: {:.1} %", self.shown.result.agreement * 100.0),
                 if self.shown.mirrored { "The video is mirrored".to_owned() } else { String::new() },
             ]
         } else {
@@ -310,10 +363,10 @@ impl Screen for ReplayScreen {
                     }
                     self.play.playing = !self.play.playing;
                 }
-                if ui.button("Back a move").on_hover_text("Left arrow").clicked() {
+                if ui.button("Previous move").on_hover_text("Left arrow").clicked() {
                     self.step(false);
                 }
-                if ui.button("On a move").on_hover_text("Right arrow").clicked() {
+                if ui.button("Next move").on_hover_text("Right arrow").clicked() {
                     self.step(true);
                 }
                 ui.add_space(8.0);
@@ -348,8 +401,10 @@ impl Screen for ReplayScreen {
                         ui.label(theme::muted("seconds"));
                     });
                     ui.label(theme::muted(format!("{} moves, {:.2} turns a second", rec.moves, rec.tps)));
+                    ui.label(theme::muted(stillness(rec)))
+                        .on_hover_text("Pauses of half a second or more. They're the pale lines on the bar below");
                     if let Some(warning) = &self.shown.warning {
-                        theme::banner(ui, theme::WARNING, "Not followed to the end", |ui| {
+                        theme::banner(ui, theme::WARNING, "Some moves are missing", |ui| {
                             ui.add(egui::Label::new(warning.as_str()).wrap());
                         });
                     }
@@ -358,7 +413,7 @@ impl Screen for ReplayScreen {
                     theme::card(ui, None, |ui| {
                         ui.set_width(ui.available_width());
                         egui::Grid::new("stages").num_columns(4).spacing([14.0, 8.0]).show(ui, |ui| {
-                            for (stage, split) in self.stages.iter().zip(&rec.splits) {
+                            for (i, (stage, split)) in self.stages.iter().zip(&rec.splits).enumerate() {
                                 let now = self.play.clock >= stage.from && self.play.clock < stage.to;
                                 ui.horizontal(|ui| {
                                     let (sticker, _) = ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
@@ -372,8 +427,26 @@ impl Screen for ReplayScreen {
                                         go = Some(stage.from);
                                     }
                                 });
+                                if let Some(before) = finished_with(&self.stages, i) {
+                                    ui.label(theme::faint("with"));
+                                    ui.label(theme::faint(before.name())).on_hover_text("It was already solved when that step ended");
+                                    ui.end_row();
+                                    continue;
+                                }
                                 ui.label(format!("{:.2} s", split.duration / 1000.0));
-                                ui.label(theme::muted(format!("{} moves", split.moves)));
+                                // Never cut: a column of a grid starts narrow, and "moves" was broken in two. [Claude Opus 5.6, 2026-12-23]
+                                let moves = egui::Label::new(theme::muted(format!("{} moves", split.moves))).extend();
+                                if stage.still < PAUSE {
+                                    ui.add(moves);
+                                } else {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.add(moves);
+                                        let still = theme::faint(format!("{:.2} s pause", stage.still / 1000.0));
+                                        ui.add(egui::Label::new(still).extend())
+                                            .on_hover_text("The pause before the first turn of this step");
+                                    });
+                                }
                                 ui.add(egui::Label::new(theme::faint(split.alg.as_str())).wrap());
                                 ui.end_row();
                             }
@@ -382,8 +455,13 @@ impl Screen for ReplayScreen {
                     stage_asked = go;
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Copy the solve").on_hover_text("The scramble and each stage's moves, as text").clicked() {
+                        if ui.button("Copy the solve").on_hover_text("Copy the scramble and the moves as text").clicked() {
                             ctx.copy_text(written(&self.shown.scramble, rec));
+                            self.copied = Some(now);
+                        }
+                        // To show the solve to someone without the video. [Claude Opus 5.6, 2026-12-23]
+                        if ui.button("Copy a link").on_hover_text("Copy a link that plays this solve on the Twizzle website").clicked() {
+                            ctx.copy_text(link(&r.hold, &self.shown.scramble, rec));
                             self.copied = Some(now);
                         }
                         if self.copied.is_some_and(|at| now - at < 2.0) {
@@ -407,8 +485,9 @@ impl Screen for ReplayScreen {
                     ui.label(theme::faint(format!("Wide moves: {wide}; slices: {slices}")));
                     if !r.gaps.is_empty() {
                         let at: Vec<String> = r.gaps.iter().map(|g| format!("{:.1} s", g / 1000.0)).collect();
-                        ui.label(theme::faint(format!("Turns not followed around: {}", at.join(", "))));
+                        ui.label(theme::faint(format!("Some turns may be missing around {}", at.join(", "))));
                     }
+                    teach(ui, &self.lesson);
                 });
             });
 
@@ -426,28 +505,35 @@ impl Screen for ReplayScreen {
                     ui.horizontal(|ui| row.iter().for_each(|(name, does)| theme::key(ui, name, does)));
                 }
             });
-            // The video and the cube side by side, the same height; the cube alone in the middle. [Claude Opus 5.6, 2026-12-22]
+            // The video and the cube side by side, the same height, in the middle together. [Claude Opus 5.6, 2026-12-23]
             let height = (ui.available_height() * 0.6).min(ui.available_width() * 0.5);
+            let (second, still) = (self.look.second(), self.replay.still());
             ui.horizontal(|ui| {
                 if let Some(picture) = &self.picture {
                     let size = picture.size_vec2();
-                    let scale = (height / size.y).min((ui.available_width() - height) / size.x).max(0.05);
+                    // Two cubes take what a wide picture leaves, and at least 40 % of the width. [Claude Opus 5.6, 2026-12-23]
+                    let cubes = if second == cubes::Second::None { height } else { height.max(ui.available_width() * 0.4) };
+                    let scale = (height / size.y).min((ui.available_width() - cubes) / size.x).max(0.05);
+                    let left = ui.available_width() - size.x * scale - ui.spacing().item_spacing.x;
+                    let cubes = if second == cubes::Second::None { height } else { left.min(height * 2.0) };
+                    let both = size.x * scale + ui.spacing().item_spacing.x + cubes;
+                    ui.add_space(((ui.available_width() - both) / 2.0).max(0.0));
                     ui.add(egui::Image::new(egui::load::SizedTexture::new(picture.id(), size * scale)).corner_radius(10.0));
                 } else if let Some(error) = self.frames.error() {
                     ui.add_sized(
                         [ui.available_width() - height, height],
-                        egui::Label::new(theme::muted(format!("The video cannot be shown: {error}"))).wrap(),
+                        egui::Label::new(theme::muted(format!("Can't show the video. {error}"))).wrap(),
                     );
                 }
-                let size = height.min(ui.available_width());
-                if self.shown.video.is_none() {
-                    ui.add_space((ui.available_width() - size) / 2.0);
-                }
-                self.cube.show(ui, size);
+                let two = second != cubes::Second::None;
+                let width = if self.shown.video.is_none() || two { ui.available_width() } else { height.min(ui.available_width()) };
+                cubes::show(ui, &mut self.cube, egui::vec2(width, height), second, &still);
             });
             ui.add_space(4.0);
             let mut go = None;
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let room = ui.available_size();
+            // However little room is left, no more than that: egui's least height ran over the keys. [Claude Opus 5.6, 2026-12-23]
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     for (i, moves) in self.replay.written.iter().enumerate() {
@@ -457,7 +543,14 @@ impl Screen for ReplayScreen {
                             _ => Chip::Ahead,
                         };
                         for token in moves {
-                            if theme::chip(ui, token, kind).on_hover_text("Go to this move").clicked() {
+                            let chip = theme::chip(ui, token, kind);
+                            // The list follows the replay: in a small window the move being made was out of view.
+                            // Only as it changes, or the window does, so the list can still be scrolled by hand. [Claude Opus 5.6, 2026-12-23]
+                            if i + 1 == self.play.made && self.in_view != (self.play.made, room) {
+                                chip.scroll_to_me(None);
+                                self.in_view = (self.play.made, room);
+                            }
+                            if chip.on_hover_text("Go to this move").clicked() {
                                 go = Some(i + 1);
                             }
                         }
@@ -503,12 +596,53 @@ mod tests {
     fn the_arrows_change_the_speed() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let mut screen = ReplayScreen::new(crate::example::shown(), &ctx);
+        let mut screen = ReplayScreen::new(crate::example::shown(), Arc::default(), &ctx);
         let mut press = |key| {
             let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
             let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |ctx| assert_eq!(screen.show(ctx), Next::Stay));
             screen.play.speed
         };
         assert_eq!([egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowDown].map(&mut press), [2.0, 1.0, 0.5]);
+    }
+
+    /// Breaks if, beside a tall video, the cubes hang lower than it or the moves run over the names of the keys, as they did
+    /// in the smallest window; or if the moves do so in a window made smaller still. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_tall_video_leaves_room_for_the_moves() {
+        fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect().intersect(clip))),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, clip, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for (size, second) in [
+            (egui::vec2(900.0, 600.0), cubes::Second::Behind),
+            (egui::vec2(1240.0, 780.0), cubes::Second::Behind),
+            (egui::vec2(900.0, 420.0), cubes::Second::None),
+        ] {
+            let mut screen = ReplayScreen::new(crate::example::shown(), Arc::new(cubes::Look::new(true, second)), &ctx);
+            let picture = egui::ColorImage::filled([108, 192], egui::Color32::GRAY);
+            screen.picture = Some(ctx.load_texture("a tall video", picture, Default::default()));
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                let shapes = ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes;
+                out.clear();
+                shapes.iter().for_each(|clipped| texts(&clipped.shape, clipped.clip_rect, &mut out));
+                assert_eq!(crate::legible::hard_to_read(&shapes), [""; 0]);
+            }
+            let at = |name: &str| out.iter().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {out:?}")).1;
+            let keys = at("Space").top();
+            // The first moves of the example, left of the facts
+            for (text, seen) in out.iter().filter(|(text, seen)| ["z2", "D2", "L", "R2"].contains(&text.as_str()) && seen.is_positive()) {
+                assert!(seen.bottom() <= keys, "{size}: {text} at {seen:?} is over the keys at {keys}");
+            }
+            if second == cubes::Second::Behind {
+                assert!(at("Front").bottom() < size.y * 0.55, "{size}: the cubes hang low, {:?}", at("Front"));
+            }
+        }
     }
 }

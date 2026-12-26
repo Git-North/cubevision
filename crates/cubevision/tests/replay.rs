@@ -99,7 +99,11 @@ fn without_an_orientation_read_the_cube_is_held_as_the_solve_is_written() {
         }
     }
     // The turns played are plain face turns: each one is shown turning
-    assert!(replay.turns.iter().all(|t| cube_view::widget::face_turn(t).is_some()), "{:?}", replay.turns);
+    assert!(
+        replay.turns.iter().all(|t| cube_view::widget::sliding(t).is_some_and(|turn| turn.1 == [true, false, false])),
+        "{:?}",
+        replay.turns
+    );
 }
 
 /// The frames of a video of the decoder's fixtures
@@ -217,6 +221,46 @@ fn playing_hands_over_the_turns_as_their_time_comes() {
     assert_eq!(play.seek(&replay, 1e9), Change::Set(4));
 }
 
+/// Breaks if the cube on screen is another one than the replay's own, however it got there: played through, stepped back in the
+/// middle of a turn, or sent elsewhere by a click on the bar. With slices and wide moves, which slide. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn the_cube_shown_is_the_replays_wherever_it_is_sent() {
+    use cubevision::replay::{Change, Playback};
+    let turns: Vec<String> = "M U' r2 E' Rw' S f D2 M2 y Lw' B".split(' ').map(str::to_owned).collect();
+    let times: Vec<f64> = (1..=turns.len()).map(|i| i as f64 * 300.0).collect();
+    let replay = Replay::of(Cube::solved().apply(SCRAMBLE), turns, times);
+    let mut play = Playback::new(&replay);
+    let mut cube = cube_view::CubeView::new(replay.cube_at(0));
+    let follow = |cube: &mut cube_view::CubeView, change: Change| match change {
+        Change::Nothing => {}
+        Change::Play(turns) => replay.turns[turns].iter().for_each(|turn| cube.play(turn)),
+        Change::Set(made) => cube.set(replay.cube_at(made)),
+    };
+    let (mut now, mut slid) = (0.0, 0);
+    let mut frame = |play: &mut Playback, cube: &mut cube_view::CubeView, change: Option<Change>| {
+        now += 1.0 / 60.0;
+        let change = change.unwrap_or_else(|| play.tick(&replay, 1.0 / 60.0));
+        follow(cube, change);
+        slid += usize::from(cube.advance(now).is_some_and(|turning| turning.layers[1]));
+        // Once what it was handed is played, and at once for the cube it will be
+        assert_eq!(cube.cube().stickers(), replay.cube_at(play.made).stickers(), "after {} turns", play.made);
+    };
+    for i in 0..400 {
+        let change = match i {
+            // In the middle of a turn: back, on, back twice, then to a place far ahead and one behind
+            60 | 90 | 91 => Some(play.step(&replay, false)),
+            62 | 63 => Some(play.step(&replay, true)),
+            100 => Some(play.seek(&replay, 2500.0)),
+            120 => Some(play.seek(&replay, 700.0)),
+            _ => None,
+        };
+        play.playing |= matches!(i, 75 | 95 | 121);
+        frame(&mut play, &mut cube, change);
+    }
+    assert!(play.made == replay.len() && !cube.busy(), "{} turns made", play.made);
+    assert!(slid > 40, "slices and wide moves turned on {slid} frames only");
+}
+
 #[test]
 fn a_result_for_another_scramble_is_not_given_as_a_solve() {
     let result = analyze_readings(&frames(), SCRAMBLE, &AnalyzeOptions::default()).unwrap();
@@ -274,8 +318,71 @@ fn a_solve_is_written_with_its_scramble_and_its_stages() {
     let text = cubevision::replay::written(" R U F ", &solve());
     assert_eq!(
         text,
-        "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second (read by cubevision)\n"
+        "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second\nNo pauses of 0.5 s or more (read by cubevision)\n"
     );
+}
+
+/// Breaks if a stage made along with an earlier one is shown as one of its own, with no moves and no time; if a stage with
+/// moves loses its line; or if the pauses drawn are not those added up. The example has two pairs made with its cross.
+/// [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn the_time_spent_still_and_the_stages_made_together_are_told() {
+    use cubevision::replay::{finished_with, pauses, stages, stillness, written};
+    let example = cubevision::example::shown().result;
+    let solve = &example.reconstruction;
+    let stages = stages(solve);
+    let with: Vec<Option<&str>> = (0..stages.len()).map(|i| finished_with(&stages, i).map(|stage| stage.name())).collect();
+    assert_eq!(with, [None, Some("Cross"), Some("Cross"), None, None, None, None]);
+    let text = written(cubevision::example::SCRAMBLE, solve);
+    assert!(text.contains("// Cross + Pair 1 + Pair 2 (0.67 s)\n") && text.contains("// Pair 3 (4.20 s)\n"), "{text}");
+    assert!(!text.contains("(0.00 s)"), "{text}");
+    let times: Vec<f64> = example.timed.iter().map(|turn| turn.t).collect();
+    let pauses = pauses(&times);
+    assert_eq!(pauses.first(), Some(&(2867.0, 4100.0)));
+    assert!((pauses.iter().map(|(from, to)| to - from).sum::<f64>() - solve.pause).abs() < 1e-6);
+    assert_eq!(stages[3].still, 4100.0 - 2867.0);
+    assert_eq!(stillness(solve), format!("Paused for {:.2} s ({:.0} %)", solve.pause / 1000.0, solve.pause / 106.0));
+    assert!(text.contains(&stillness(solve)));
+    // On the screen too
+    let mut rig = Rig::of(cubevision::example::shown());
+    rig.frame(0.0, None);
+    let words = rig.frame(0.01, None).1;
+    for said in [stillness(solve).as_str(), "with", "1.23 s pause"] {
+        assert!(words.lines().any(|line| line == said), "{said} is not shown:\n{words}");
+    }
+    assert!(!words.lines().any(|line| line == "0 moves"), "{words}");
+}
+
+/// Breaks if the link does not hold the whole solve: its scramble, then its moves, must end on a solved cube once read back,
+/// held as it was scrambled. That Twizzle opens it is not tried here. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn a_link_holds_the_whole_solve() {
+    use cubevision::replay::link;
+    let example = cubevision::example::shown().result.reconstruction;
+    let decoded = |part: &str| {
+        let mut bytes = Vec::new();
+        let mut rest = part.bytes();
+        while let Some(byte) = rest.next() {
+            bytes.push(match byte {
+                b'+' => b' ',
+                b'%' => u8::from_str_radix(&String::from_utf8(rest.by_ref().take(2).collect()).unwrap(), 16).unwrap(),
+                other => other,
+            });
+        }
+        String::from_utf8(bytes).unwrap()
+    };
+    let whole = link("", cubevision::example::SCRAMBLE, &example);
+    let (setup, alg) = whole.strip_prefix("https://alpha.twizzle.net/edit/?setup-alg=").unwrap().split_once("&alg=").unwrap();
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b"+%-._".contains(&b));
+    assert!(plain(setup) && plain(alg), "a sign that would cut the link: {whole}");
+    assert_eq!(decoded(setup), cubevision::example::SCRAMBLE);
+    let alg = decoded(alg);
+    assert!(alg.starts_with("z2 D2 L R2 F' L' F' // Cross + Pair 1 + Pair 2\n"), "{alg}");
+    let moves: Vec<&str> = alg.lines().map(|line| line.split("//").next().unwrap()).collect();
+    let end = cube_core::Cube::solved().apply(&decoded(setup)).apply(&moves.join(" "));
+    assert!(end.colors().chunks(9).all(|face| face.iter().all(|colour| *colour == face[0])), "it does not end solved: {alg}");
+    // Held otherwise to scramble: turned that way first
+    assert!(link("x2", "R U'", &solve()).contains("?setup-alg=x2+R+U%27&alg=x2+R+U+R%27+F+%2F%2F+Cross%0A"));
 }
 
 /// The replay's screen of the solve above, drawn without a window
@@ -283,6 +390,9 @@ struct Rig {
     ctx: egui::Context,
     screen: ReplayScreen,
     time: f64,
+    size: egui::Vec2,
+    /// What the last frame drew
+    drawn: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Rig {
@@ -306,8 +416,8 @@ impl Rig {
     fn of(shown: Shown) -> Self {
         let ctx = egui::Context::default();
         cubevision::theme::install(&ctx);
-        let screen = ReplayScreen::new(shown, &ctx);
-        Rig { ctx, screen, time: 0.0 }
+        let screen = ReplayScreen::new(shown, Default::default(), &ctx);
+        Rig { ctx, screen, time: 0.0, size: egui::vec2(1240.0, 900.0), drawn: Vec::new() }
     }
 
     /// A frame `after` seconds later in which `key` is pressed: what the screen asks for, and its words
@@ -315,7 +425,7 @@ impl Rig {
         self.time += after;
         let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 900.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             time: Some(self.time),
             events: key.map(press).into_iter().collect(),
             ..Default::default()
@@ -324,6 +434,7 @@ impl Rig {
         let drawn = self.ctx.run(input, |ctx| next = self.screen.show(ctx));
         let mut words = String::new();
         drawn.shapes.iter().for_each(|clipped| text(&clipped.shape, &mut words));
+        self.drawn = drawn.shapes;
         (next, words)
     }
 }
@@ -350,7 +461,7 @@ fn the_replay_tells_the_engine_and_the_time_per_frame() {
     let since = std::time::Instant::now();
     let words = loop {
         let (_, words) = rig.frame(0.01, None);
-        if words.contains("The video cannot be shown") {
+        if words.contains("Can't show the video") {
             break words;
         }
         assert!(since.elapsed().as_secs() < 20, "the video's failure is not said:\n{words}");
@@ -411,7 +522,32 @@ fn the_example_plays_without_a_video() {
     for said in [cubevision::example::ABOUT, "10.60", "40 moves", "OLL", "PLL", "Example"] {
         assert!(words.contains(said), "{said} is not shown:\n{words}");
     }
-    for said in ["cannot be shown", "Frames read", "Models on", "Stickers read"] {
+    for said in ["show the video", "Frames read", "Models on", "Stickers that match"] {
         assert!(!words.contains(said), "{said} is said of the example:\n{words}");
+    }
+}
+
+/// Breaks if the list of moves does not follow the replay in the smallest window, where it does not fit: the move being
+/// made was out of view. [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn the_list_follows_the_move_being_made() {
+    let shown = |shape: &egui::epaint::ClippedShape, words: &str| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == words);
+    // At its size from the start, then made that small once the replay is at its end
+    for before in [egui::vec2(900.0, 600.0), egui::vec2(1240.0, 900.0)] {
+        let mut rig = Rig::of(cubevision::example::shown());
+        rig.size = before;
+        rig.frame(0.0, None);
+        rig.frame(0.01, Some(egui::Key::End));
+        rig.frame(0.1, None);
+        rig.size = egui::vec2(900.0, 600.0);
+        // The list slides there
+        (0..20).for_each(|_| drop(rig.frame(0.1, None)));
+        // The solve's last move, the last "U2" drawn: whole, inside the part of the list that shows
+        let last = rig.drawn.iter().rfind(|shape| shown(shape, "U2")).expect("the last move is drawn");
+        let at = last.shape.visual_bounding_rect();
+        assert!(last.clip_rect.contains_rect(at), "the last move, {at:?}, is out of what shows, {:?}", last.clip_rect);
+        // On one line: a column too narrow broke the word
+        let moves = rig.drawn.iter().find(|shape| shown(shape, "10 moves")).expect("a stage's moves");
+        assert!(moves.shape.visual_bounding_rect().height() < 20.0, "{:?}", moves.shape.visual_bounding_rect());
     }
 }

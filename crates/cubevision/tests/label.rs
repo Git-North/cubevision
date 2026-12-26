@@ -232,32 +232,18 @@ fn a_session_never_writes_over_another() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Breaks if the share shown jumps with one bad frame, or never follows. Whether the cube is lost is told by `Watch`, tested
+/// in cube-decode. [Claude Opus 5.6, 2026-12-24]
 #[test]
-fn a_cube_that_keeps_fitting_badly_is_lost() {
-    use cubevision::live::{Agreement, LOST_AFTER};
-    let mut agreement = Agreement::default();
-    assert_eq!((agreement.level(), agreement.lost(100.0)), (None, false));
-    // Read well, then a few bad frames (a hand across): not lost
-    for i in 0..30 {
-        agreement.update(Some(0.9), i as f64 / 30.0);
-    }
-    agreement.update(Some(0.2), 1.0);
-    agreement.update(None, 1.1);
-    assert!(!agreement.lost(1.1 + LOST_AFTER + 1.0), "one bad frame");
-    // Badly for long: lost, once it has lasted
-    let mut t = 2.0;
-    while agreement.level().unwrap() >= cubevision::live::LOST_BELOW {
-        agreement.update(Some(0.3), t);
-        t += 1.0 / 30.0;
-    }
-    assert!(!agreement.lost(t));
-    assert!(agreement.lost(t + LOST_AFTER));
-    // Read well again: followed again
-    for _ in 0..60 {
-        agreement.update(Some(0.95), t);
-    }
-    assert!(!agreement.lost(t + 10.0));
-    agreement.update(Some(0.1), t);
+fn how_well_the_cube_fits_is_smoothed() {
+    let mut agreement = cubevision::live::Agreement::default();
+    assert_eq!(agreement.level(), None);
+    (0..30).for_each(|_| agreement.update(Some(0.9)));
+    agreement.update(Some(0.2));
+    agreement.update(None);
+    assert!(agreement.level().unwrap() > 0.8, "one bad frame");
+    (0..100).for_each(|_| agreement.update(Some(0.3)));
+    assert!(agreement.level().unwrap() < 0.35);
     agreement.reset();
     assert_eq!(agreement.level(), None);
 }

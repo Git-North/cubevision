@@ -6,30 +6,34 @@
 //!
 //! - `POST /arm {"scramble"}`: the camera opens (if it is not open yet) and waits for this scramble's solve
 //! - `POST /start`: the solve started now; the frames from a moment before on are read
-//! - `POST /stop`: the solve stopped now; answers, once read and decoded, with the result
+//! - `POST /stop`: the solve stopped now; answers, once read and decoded, with the result. On a computer slower than its
+//!   camera the frames wait, in memory and then on the disk, and are read after the stop: the answer takes that much longer
 //! - `POST /cancel`: the solve under way is dropped
-//! - `GET /status`, `GET /frame.jpg` (the camera's latest frame, to frame the cube), `GET /stream.mjpg` (the
+//! - `GET /status`: with `reading` (`framesLeft`, `secondsLeft`) while a solve's frames wait to be read, `GET /frame.jpg` (the camera's latest frame, to frame the cube), `GET /stream.mjpg` (the
 //!   camera live, as an MJPEG stream an `<img>` shows, at half size)
 
 use std::collections::VecDeque;
 use std::io::Read as _;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use cube_capture::{Camera as Capture, CameraRequest, CameraShape, Image, VideoOptions, VideoReader};
+use cube_capture::{Camera as Capture, CameraRequest, CameraShape, Image, Shot, VideoOptions, VideoReader};
 use cube_decode::pipeline::{AnalyzeOptions, VisionResult, analyze_readings};
 use cube_infer::follow::Detector;
 use cube_infer::models::Models;
 use cube_infer::output::Reader;
+use cube_solves::How;
 use serde_json::{Value, json};
 
 use crate::colours::{colour, hold};
 use crate::read::FrameLoop;
+use crate::saving::Saver;
+use crate::waiting::{Fate, Kept, LIMITS, Waiting};
 
 /// Frames read from this long before the start: the timer is started a moment after the hands leave it
 const PREROLL: Duration = Duration::from_millis(500);
@@ -91,51 +95,27 @@ impl CameraConfig {
     }
 }
 
-/// The most the frames waiting to be read may take together, bytes: about ten seconds of a 1280×720 camera. Why so
-/// many: a processor a little slower than the camera still reads a short solve whole, a moment after its stop.
-const MOST_WAITING: usize = 1 << 30;
-
-/// What: how much the frames sent and not read yet take together. Why: the messages wait in a queue without an end, so
-/// a computer slower than its camera (a processor alone reads about 6 frames a second of 30) filled its memory during
-/// a long solve, some 100 MB more each second. [Claude Opus 5.6, 2026-12-22]
-#[derive(Clone, Default)]
-struct Waiting(Arc<AtomicUsize>);
-
-impl Waiting {
-    /// A place for a frame of `bytes`, or None when it would take the waiting frames past `most`
-    fn place(&self, bytes: usize, most: usize) -> Option<Place> {
-        let taken = self.0.fetch_add(bytes, Ordering::Relaxed);
-        let place = Place { waiting: self.clone(), bytes };
-        // Given back at once when refused, as the place is dropped here
-        (taken + bytes <= most).then_some(place)
-    }
-}
-
-/// A waiting frame's place, given back when the frame has been read or thrown away
-struct Place {
-    waiting: Waiting,
-    bytes: usize,
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.waiting.0.fetch_sub(self.bytes, Ordering::Relaxed);
-    }
-}
+/// `/stop` gives up when nothing was read for this long: the decoder alone may take a minute, with no frame left to count
+const STUCK: Duration = Duration::from_secs(120);
+/// The longest the finding of a solve's moves is waited for: minutes on a slow computer, for a long solve
+const FINDING: Duration = Duration::from_secs(900);
+/// How often the terminal is told how much is left to read
+const TOLD_EVERY: Duration = Duration::from_secs(2);
 
 enum Msg {
-    /// When it came, the frame, and its place among those waiting (None: a test's)
-    Frame(Instant, Image, Option<Place>),
+    /// When it came, and the frame where it waits
+    Frame(Instant, Kept),
     CameraEnded(String),
     Arm(String, Sender<Result<Value>>),
-    Start(Instant, Sender<Result<Value>>),
+    /// When, and the solve's number among `Waiting`'s
+    Start(Instant, u64, Sender<Result<Value>>),
     Stop(Instant, Sender<Result<Value>>),
     Cancel(Sender<Result<Value>>),
     Status(Sender<Result<Value>>),
 }
 
 /// The camera's latest frame, for the preview
-type Latest = Arc<Mutex<Option<Image>>>;
+type Latest = Arc<Mutex<Option<Shot>>>;
 
 /// What: the camera that is open: the thread that reads its frames, or none in a test's stand-in. Why a flag and
 /// a join: dropping it must let the camera go before the next one is opened, and the thread looks at the flag
@@ -164,7 +144,7 @@ impl Drop for Camera {
 
 /// What a frame source gives the pump
 enum Next {
-    Frame(Image),
+    Frame(Shot),
     /// Nothing yet: the source is asked again
     Idle,
     /// The source is over
@@ -184,18 +164,30 @@ enum Pumped {
 
 /// What: asks `next` for frames and sends each on, as the latest and as a message; returns once the source ends or
 /// fails, nobody listens, or `stop` is set. Why a closure: the camera and a video played in its place are two
-/// sources of the same kind, and a test can drive it with frames made up. A frame that comes while those waiting take
-/// `most` bytes is shown in the preview but not read. [Claude Opus 5.6, 2026-12-22]
-fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Latest, stop: &AtomicBool, most: usize) -> Pumped {
-    let waiting = Waiting::default();
+/// sources of the same kind, and a test can drive it with frames made up. Why some are held back here: while the frames of
+/// one solve are still being read, those after it belong to none, and only the last second of them may matter, to a solve
+/// that starts next. [Claude Opus 5.6, 2026-12-23]
+fn pump(mut next: impl FnMut() -> Result<Next>, to: &Sender<Msg>, latest: &Latest, stop: &AtomicBool, waiting: &Waiting) -> Pumped {
+    let mut held: VecDeque<(Instant, Shot)> = VecDeque::new();
     while !stop.load(Ordering::Relaxed) {
         match next() {
-            Ok(Next::Frame(image)) => {
-                *latest.lock().unwrap() = Some(image.clone());
-                let Some(place) = waiting.place(image.data.len(), most) else { continue };
-                if to.send(Msg::Frame(Instant::now(), image, Some(place))).is_err() {
-                    return Pumped::Deaf;
+            Ok(Next::Frame(shot)) => {
+                *latest.lock().unwrap() = Some(shot.clone());
+                let at = Instant::now();
+                held.push_back((at, shot));
+                let mut again = VecDeque::new();
+                for (at, shot) in held.drain(..) {
+                    match if again.is_empty() { waiting.keep(shot, at) } else { Err(shot) } {
+                        Ok(kept) => {
+                            if to.send(Msg::Frame(at, kept)).is_err() {
+                                return Pumped::Deaf;
+                            }
+                        }
+                        Err(shot) => again.push_back((at, shot)),
+                    }
                 }
+                again.retain(|(then, _)| at.duration_since(*then) <= PREROLL * 2);
+                held = again;
             }
             Ok(Next::Idle) => {}
             Ok(Next::End) => return Pumped::Source("the video ended".into()),
@@ -250,7 +242,7 @@ fn set_controls(index: u32, controls: &str) -> bool {
 /// first frame is waited for, so an error comes from here. Why `v4l2-ctl` stays: camera controls are an optional
 /// extra, tried on any system and only noted when the program is missing or fails. Why GStreamer: it is the one
 /// way every system's cameras are read. [Claude Sonnet 5.5, 2026-12-18]
-fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest) -> Result<Camera> {
+fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest, waiting: Waiting) -> Result<Camera> {
     if let Some(controls) = config.controls.as_ref().filter(|_| config.source.is_none()) {
         set_controls(config.index, controls);
     }
@@ -265,8 +257,8 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest) -> Result
             reader.stop_when(stop.clone());
             let (crop, flag) = (config.crop, stop.clone());
             let thread = std::thread::spawn(move || {
-                let next = || Ok(reader.next_image()?.map_or(Next::End, |image| Next::Frame(cut(&image, crop, out))));
-                let ended = pump(next, &to, &latest, &flag, MOST_WAITING);
+                let next = || Ok(reader.next_image()?.map_or(Next::End, |image| Next::Frame(cut(&image, crop, out).into())));
+                let ended = pump(next, &to, &latest, &flag, &waiting);
                 said(ended, &to);
             });
             (video.display().to_string(), thread)
@@ -278,8 +270,8 @@ fn open_camera(config: &CameraConfig, to: Sender<Msg>, latest: Latest) -> Result
             let name = camera.format().name.clone();
             let flag = stop.clone();
             let thread = std::thread::spawn(move || {
-                let next = || Ok(camera.wait(Duration::from_millis(250))?.map_or(Next::Idle, Next::Frame));
-                let ended = pump(next, &to, &latest, &flag, MOST_WAITING);
+                let next = || Ok(camera.shot(Duration::from_millis(250))?.map_or(Next::Idle, Next::Frame));
+                let ended = pump(next, &to, &latest, &flag, &waiting);
                 said(ended, &to);
             });
             (name, thread)
@@ -314,9 +306,9 @@ fn result(r: &VisionResult, mismatch: bool, start_at: f64, device: &str, seconds
         })
         .collect();
     let warning = if mismatch {
-        Some("the scramble does not seem to be this solve's")
+        Some("the scramble doesn't seem to match this solve")
     } else if !r.solved {
-        Some("some turns could not be followed: the moves found do not end on a solved cube")
+        Some("the moves found don't end on a solved cube, so some turns are missing")
     } else {
         None
     };
@@ -339,13 +331,25 @@ fn result(r: &VisionResult, mismatch: bool, start_at: f64, device: &str, seconds
     })
 }
 
+/// What: a solve that was read whole goes to the saved ones, with the timer's own time. Why not the time of its turns: it is the
+/// one the cuber saw on the timer. [Claude Opus 5.6, 2026-12-25]
+fn keep(saver: Option<&Saver>, r: &VisionResult, scramble: &str, mismatch: bool, took: Duration, fps: u32) {
+    let Some(saver) = saver.filter(|_| !mismatch) else { return };
+    let from = (How::Timer, cube_solves::solve::now(), f64::from(fps.max(1)));
+    match crate::finished::of_result(r, scramble, from, PREROLL.as_secs_f64() * 1000.0, took.as_secs_f64() * 1000.0) {
+        Some(Ok(solve)) => saver.save(solve),
+        Some(Err(e)) => eprintln!("the solve was not saved: {e:#}"),
+        None => {}
+    }
+}
+
 struct Armed {
     scramble: String,
     hold: &'static str,
 }
 
 /// What opens the camera: `open_camera`, or a stand-in in a test
-type Opener = fn(&CameraConfig, Sender<Msg>, Latest) -> Result<Camera>;
+type Opener = fn(&CameraConfig, Sender<Msg>, Latest, Waiting) -> Result<Camera>;
 
 /// What: the detector and reader, driven by the messages: the frames, and the timer's words. Why: generic over the
 /// two models and given the camera's opener so a test can drive it with stand-ins; `serve` passes the trained models
@@ -355,16 +359,18 @@ fn work<D: Detector, R: Reader>(
     device: String,
     config: CameraConfig,
     (inbox, to_self): (Receiver<Msg>, Sender<Msg>),
-    latest: Latest,
-    open: Opener,
+    (latest, waiting): (Latest, Waiting),
+    (open, saver): (Opener, Option<Saver>),
 ) {
     let mut camera: Option<Camera> = None;
     let mut camera_error: Option<String> = None;
     let mut armed: Option<Armed> = None;
-    let mut ring: VecDeque<(Instant, Image)> = VecDeque::new();
+    // As the camera sent them: most are dropped a second later, and need no picture made of them. [Claude Opus 5.6, 2026-12-25]
+    let mut ring: VecDeque<(Instant, Shot)> = VecDeque::new();
     let mut heard = Instant::now();
 
     struct Solve<'m, D: Detector, R: Reader> {
+        number: u64,
         frames: FrameLoop<&'m mut D, &'m mut R>,
         scramble: String,
         hold: &'static str,
@@ -373,6 +379,7 @@ fn work<D: Detector, R: Reader>(
         error: Option<anyhow::Error>,
     }
     let mut solve: Option<Solve<D, R>> = None;
+    let mut told = Instant::now();
 
     loop {
         let message = match inbox.recv_timeout(Duration::from_millis(250)) {
@@ -384,16 +391,18 @@ fn work<D: Detector, R: Reader>(
         // The solve ends once the frames after the stop are in, or the camera went quiet
         let ended = match (&solve, &message) {
             (Some(Solve { stop: Some((at, _)), .. }), Some(Msg::Frame(t, ..))) => *t > *at + POSTROLL,
-            (Some(Solve { stop: Some((at, _)), .. }), _) => now > *at + POSTROLL + Duration::from_secs(1),
+            // Another word than a frame says nothing of the frames: they may wait behind it. [Claude Opus 5.6, 2026-12-23]
+            (Some(Solve { stop: Some((at, _)), .. }), None | Some(Msg::CameraEnded(_))) => now > *at + POSTROLL + Duration::from_secs(1),
             _ => false,
         };
         if ended {
             let s = solve.take().expect("a solve");
-            let (_, reply) = s.stop.expect("stopped");
+            let (at, reply) = s.stop.expect("stopped");
             let answer = match s.error {
                 Some(e) => Err(e),
                 None => {
                     let decoding = Instant::now();
+                    waiting.finding(true);
                     let read = s.frames.finish();
                     let options = AnalyzeOptions { hold: Some(s.hold.to_string()), ..AnalyzeOptions::default() };
                     match analyze_readings(&read.frames, &s.scramble, &options) {
@@ -412,18 +421,25 @@ fn work<D: Detector, R: Reader>(
                                 r.solved,
                                 r.reconstruction.moves
                             );
+                            keep(saver.as_ref(), &r, &s.scramble, mismatch, at.saturating_duration_since(s.origin + PREROLL), config.fps);
                             Ok(result(&r, mismatch, start_at, &device, seconds, read.frames.len(), read.found))
                         }
                     }
                 }
             };
+            waiting.finding(false);
+            waiting.over(s.number);
             let _ = reply.send(answer);
         }
+        // By when its frames came, not by when they are read: a slow computer may read a short solve for minutes. [Claude Opus 5.6, 2026-12-23]
+        let filmed = if let Some(Msg::Frame(at, _)) = &message { *at } else { now };
         if let Some(s) = &solve
             && s.stop.is_none()
-            && now.duration_since(s.origin) > LONGEST
+            && (waiting.left() == 0 || matches!(message, Some(Msg::Frame(..))))
+            && filmed.saturating_duration_since(s.origin) > LONGEST
         {
             eprintln!("a solve ran past {} s without a stop: dropped", LONGEST.as_secs());
+            waiting.over(s.number);
             solve = None;
         }
         if camera.is_some() && solve.is_none() && heard.elapsed() > IDLE {
@@ -437,18 +453,38 @@ fn work<D: Detector, R: Reader>(
             heard = now;
         }
         match message {
-            // Its place is given back once the frame is read, or kept for the start of a solve
-            Msg::Frame(at, mut image, _place) => match &mut solve {
+            Msg::Frame(at, kept) => match &mut solve {
+                // Filmed before the start's moment: held back by the camera's thread, and sent once the solve began
+                Some(s) if at < s.origin => {}
                 Some(s) if s.stop.as_ref().is_none_or(|(stop, _)| at <= *stop + POSTROLL) => {
-                    image.t = at.duration_since(s.origin).as_secs_f64() * 1000.0;
-                    if s.error.is_none()
-                        && let Err(e) = s.frames.push(&image)
-                    {
-                        s.error = Some(e);
+                    // A solve that failed or was cancelled meanwhile is not read on: its frames only give their places back
+                    if s.error.is_none() {
+                        s.error = waiting.fate(s.number).map(|fate| match fate {
+                            Fate::Cancelled => anyhow::anyhow!("the solve was cancelled"),
+                            Fate::Failed(why) => anyhow::anyhow!("{why}"),
+                        });
+                    }
+                    if s.error.is_none() {
+                        let reading = Instant::now();
+                        // A broken picture is no reason to lose the solve: the frames beside it show the same turn
+                        let read = kept.image().and_then(|image| {
+                            let Some(mut image) = image else { return Ok(()) };
+                            image.t = at.duration_since(s.origin).as_secs_f64() * 1000.0;
+                            s.frames.push(&image).map(drop)
+                        });
+                        waiting.read_in(reading.elapsed());
+                        s.error = read.err();
+                    }
+                    let left = waiting.left();
+                    if s.stop.is_some() && left > 0 && told.elapsed() > TOLD_EVERY {
+                        told = Instant::now();
+                        eprintln!("still reading the solve: {left} frames left, about {} s", waiting.time_left().as_secs() + 1);
                     }
                 }
                 _ => {
-                    ring.push_back((at, image));
+                    if let Some(shot) = kept.shot() {
+                        ring.push_back((at, shot));
+                    }
                     while ring.front().is_some_and(|(t, _)| at.duration_since(*t) > PREROLL * 2) {
                         ring.pop_front();
                     }
@@ -465,7 +501,7 @@ fn work<D: Detector, R: Reader>(
                 let answer = (|| -> Result<Value> {
                     crate::colours::scramble(&scramble)?;
                     if camera.is_none() {
-                        camera = Some(open(&config, to_self.clone(), latest.clone())?);
+                        camera = Some(open(&config, to_self.clone(), latest.clone(), waiting.clone())?);
                         camera_error = None;
                     }
                     armed = Some(Armed { scramble, hold: hold(colour("white")?, colour("green")?)? });
@@ -473,15 +509,21 @@ fn work<D: Detector, R: Reader>(
                 })();
                 let _ = reply.send(answer);
             }
-            Msg::Start(at, reply) => {
+            Msg::Start(at, number, reply) => {
                 let answer = match (&armed, &camera) {
                     (None, _) => Err(anyhow::anyhow!("no scramble armed: POST /arm first")),
                     (_, None) => Err(anyhow::anyhow!("the camera is not open ({})", camera_error.as_deref().unwrap_or("arm again"))),
                     (Some(a), Some(_)) => {
                         // A solve under way is dropped: its stop never came
-                        drop(solve.take());
+                        if let Some(dropped) = solve.take() {
+                            waiting.over(dropped.number);
+                            if let Some((_, reply)) = dropped.stop {
+                                let _ = reply.send(Err(anyhow::anyhow!("another solve started")));
+                            }
+                        }
                         let origin = at.checked_sub(PREROLL).unwrap_or(at);
                         let mut s = Solve {
+                            number,
                             frames: FrameLoop::new(&mut *detector, &mut *reader, &a.scramble, Some(a.hold), 1),
                             scramble: a.scramble.clone(),
                             hold: a.hold,
@@ -489,12 +531,16 @@ fn work<D: Detector, R: Reader>(
                             stop: None,
                             error: None,
                         };
-                        for (t, mut image) in ring.drain(..) {
+                        for (t, shot) in ring.drain(..) {
                             if t < origin {
                                 continue;
                             }
-                            image.t = t.duration_since(origin).as_secs_f64() * 1000.0;
-                            if let Err(e) = s.frames.push(&image) {
+                            let read = shot.image().and_then(|image| {
+                                let Some(mut image) = image else { return Ok(()) };
+                                image.t = t.duration_since(origin).as_secs_f64() * 1000.0;
+                                s.frames.push(&image).map(drop)
+                            });
+                            if let Err(e) = read {
                                 s.error = Some(e);
                                 break;
                             }
@@ -503,6 +549,9 @@ fn work<D: Detector, R: Reader>(
                         Ok(json!({ "started": true }))
                     }
                 };
+                if answer.is_err() {
+                    waiting.over(number);
+                }
                 let _ = reply.send(answer);
             }
             Msg::Stop(at, reply) => match &mut solve {
@@ -512,7 +561,12 @@ fn work<D: Detector, R: Reader>(
                 }
             },
             Msg::Cancel(reply) => {
-                solve = None;
+                if let Some(dropped) = solve.take() {
+                    waiting.over(dropped.number);
+                    if let Some((_, reply)) = dropped.stop {
+                        let _ = reply.send(Err(anyhow::anyhow!("the solve was cancelled")));
+                    }
+                }
                 let _ = reply.send(Ok(json!({ "cancelled": true })));
             }
             Msg::Status(reply) => {
@@ -580,6 +634,44 @@ fn ask(to: &Sender<Msg>, make: impl FnOnce(Sender<Result<Value>>) -> Msg, wait: 
     rx.recv_timeout(wait).map_err(|_| anyhow::anyhow!("no answer within {} s", wait.as_secs()))?
 }
 
+/// What: the same for a stop, whose answer comes once every frame is read: it waits as long as the reading goes on. Why no
+/// fixed time: a slow computer needs minutes, and the result was lost to a limit of two. [Claude Opus 5.6, 2026-12-23]
+fn ask_until_read(to: &Sender<Msg>, make: impl FnOnce(Sender<Result<Value>>) -> Msg, waiting: &Waiting, stuck: Duration) -> Result<Value> {
+    let (tx, rx) = channel();
+    to.send(make(tx)).map_err(|_| anyhow::anyhow!("the reader stopped"))?;
+    let (mut left, mut since) = (waiting.left(), Instant::now());
+    let asked = Instant::now();
+    loop {
+        match rx.recv_timeout(stuck.min(Duration::from_millis(500))) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Disconnected) => bail!("the reader stopped"),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Finding the moves counts as going on too: it has no frames to count, and may take longer than an answer is waited
+        // for otherwise, so that arming the next solve failed meanwhile. Not for ever: it may be stuck itself. [Claude Opus 5.6, 2026-12-23]
+        if waiting.left() != left || (waiting.is_finding() && asked.elapsed() < FINDING) {
+            (left, since) = (waiting.left(), Instant::now());
+        }
+        if since.elapsed() >= stuck {
+            bail!("no answer within {} s", stuck.as_secs());
+        }
+    }
+}
+
+/// What: the status, with how much of a solve waits to be read. Why not asked of the reader while frames wait: the question
+/// would wait behind them, and the one thing to tell then is that it is still reading. [Claude Opus 5.6, 2026-12-23]
+fn status(to: &Sender<Msg>, waiting: &Waiting, quick: Duration) -> Result<Value> {
+    let left = waiting.left();
+    if left <= BEHIND && !waiting.is_finding() {
+        return ask(to, Msg::Status, quick);
+    }
+    let seconds = waiting.time_left().as_secs() + 1;
+    Ok(json!({ "camera": true, "solving": true, "reading": { "framesLeft": left, "secondsLeft": seconds } }))
+}
+
+/// More frames waiting than this, and the reader is behind the camera: a third of a second
+const BEHIND: usize = 10;
+
 fn jpeg(image: &Image) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     jpeg_encoder::Encoder::new(&mut out, 80).encode(&image.data, image.width as u16, image.height as u16, jpeg_encoder::ColorType::Rgba)?;
@@ -619,8 +711,8 @@ impl std::io::Read for Mjpeg {
             let wait = MJPEG_EVERY.saturating_sub(self.sent.elapsed());
             std::thread::sleep(wait);
             self.sent = Instant::now();
-            let image = self.latest.lock().unwrap().clone();
-            let Some(image) = image else {
+            let shot = self.latest.lock().unwrap().clone();
+            let Some(image) = shot.and_then(|shot| shot.image().ok().flatten()) else {
                 if self.shown.elapsed() > Duration::from_secs(5) {
                     return Ok(0);
                 }
@@ -640,7 +732,7 @@ impl std::io::Read for Mjpeg {
     }
 }
 
-fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>, latest: &Latest) {
+fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>, (latest, waiting): (&Latest, &Waiting)) {
     // The moment of a start or stop is when it came, before anything else is done
     let at = Instant::now();
     let Ok(origin) = allowed_origin(&request, origins) else {
@@ -669,10 +761,10 @@ fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>,
     }
     let quick = Duration::from_secs(20);
     match (method, path.as_str()) {
-        (tiny_http::Method::Get, "/status") => reply_json(request, origin, ask(to, Msg::Status, quick)),
+        (tiny_http::Method::Get, "/status") => reply_json(request, origin, status(to, waiting, quick)),
         (tiny_http::Method::Get, "/frame.jpg") => {
-            let image = latest.lock().unwrap().clone();
-            match image.map(|i| jpeg(&i)) {
+            let shot = latest.lock().unwrap().clone();
+            match shot.and_then(|shot| shot.image().ok().flatten()).map(|i| jpeg(&i)) {
                 Some(Ok(bytes)) => respond(request, origin, 200, bytes, "image/jpeg"),
                 _ => respond(request, origin, 404, b"{\"error\":\"the camera is not open\"}".to_vec(), "application/json"),
             }
@@ -698,13 +790,24 @@ fn handle(mut request: tiny_http::Request, origins: &[String], to: &Sender<Msg>,
                 .and_then(|_| serde_json::from_str::<Value>(&body).ok())
                 .and_then(|v| v["scramble"].as_str().map(str::to_owned));
             match scramble {
-                Some(scramble) => reply_json(request, origin, ask(to, |r| Msg::Arm(scramble, r), quick)),
+                // Armed for the next solve while this one is still read: answered in its turn
+                Some(scramble) => reply_json(request, origin, ask_until_read(to, |r| Msg::Arm(scramble, r), waiting, quick)),
                 None => reply_json(request, origin, Err(anyhow::anyhow!("the body is {{\"scramble\": \"…\"}}"))),
             }
         }
-        (tiny_http::Method::Post, "/start") => reply_json(request, origin, ask(to, |r| Msg::Start(at, r), quick)),
-        (tiny_http::Method::Post, "/stop") => reply_json(request, origin, ask(to, |r| Msg::Stop(at, r), Duration::from_secs(120))),
-        (tiny_http::Method::Post, "/cancel") => reply_json(request, origin, ask(to, Msg::Cancel, quick)),
+        // The camera's thread is told at once which frames to keep; the reader may still be busy with those before. [Claude Opus 5.6, 2026-12-23]
+        (tiny_http::Method::Post, "/start") => {
+            let number = waiting.start(at.checked_sub(PREROLL).unwrap_or(at));
+            reply_json(request, origin, ask_until_read(to, |r| Msg::Start(at, number, r), waiting, quick));
+        }
+        (tiny_http::Method::Post, "/stop") => {
+            waiting.stop(at + POSTROLL + Duration::from_millis(100));
+            reply_json(request, origin, ask_until_read(to, |r| Msg::Stop(at, r), waiting, STUCK));
+        }
+        (tiny_http::Method::Post, "/cancel") => {
+            waiting.cancel();
+            reply_json(request, origin, ask_until_read(to, Msg::Cancel, waiting, quick));
+        }
         _ => respond(request, origin, 404, b"{\"error\":\"not found\"}".to_vec(), "application/json"),
     }
 }
@@ -716,18 +819,21 @@ pub fn serve(models: Models, options: ServeOptions) -> Result<()> {
     eprintln!("cubevision serve: http://{address} (models on {}), for {}", models.device.name(), options.origins.join(", "));
     let (to, inbox) = channel();
     let latest: Latest = Arc::new(Mutex::new(None));
+    let cache = crate::platform::cache_dir(std::env::consts::OS, |name| std::env::var_os(name)).map(|dir| dir.join("cubevision"));
+    let waiting = Waiting::new(LIMITS, cache);
     {
-        let (to, latest, camera) = (to.clone(), latest.clone(), options.camera.clone());
+        let (to, latest, waiting, camera) = (to.clone(), latest.clone(), waiting.clone(), options.camera.clone());
+        let saver = Saver::usual(|told| eprintln!("saved solves: {told}"));
         std::thread::spawn(move || {
             let mut models = models;
             let device = models.device.name().to_owned();
-            work((&mut models.detector, &mut models.reader), device, camera, (inbox, to), latest, open_camera);
+            work((&mut models.detector, &mut models.reader), device, camera, (inbox, to), (latest, waiting), (open_camera, saver));
         });
     }
     let origins = Arc::new(options.origins);
     for request in server.incoming_requests() {
-        let (origins, to, latest) = (origins.clone(), to.clone(), latest.clone());
-        std::thread::spawn(move || handle(request, &origins, &to, &latest));
+        let (origins, to, latest, waiting) = (origins.clone(), to.clone(), latest.clone(), waiting.clone());
+        std::thread::spawn(move || handle(request, &origins, &to, (&latest, &waiting)));
     }
     Ok(())
 }
@@ -735,6 +841,7 @@ pub fn serve(models: Models, options: ServeOptions) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::waiting::Limits;
     use cube_core::Cube;
     use cube_infer::follow::{Detection, Look};
     use cube_infer::output::ReaderOutput;
@@ -743,7 +850,8 @@ mod tests {
     use std::net::TcpStream;
 
     const SCRAMBLE: &str = "R U2 F' L D2 B R' U F2 L'";
-    const LONG: Duration = Duration::from_secs(10);
+    /// Only what hangs takes so long: a computer busy with other tests was seen to need more than 10. [Claude Opus 5.6, 2026-12-26]
+    const LONG: Duration = Duration::from_secs(60);
 
     fn config(width: usize, height: usize, crop: Option<(u32, u32, u32, u32)>) -> CameraConfig {
         CameraConfig { index: 0, width: width as u32, height: height as u32, fps: 30, crop, controls: None, source: None }
@@ -807,6 +915,11 @@ mod tests {
                 })
                 .collect())
         }
+    }
+
+    /// The picture the preview would show
+    fn shown(latest: &Latest) -> Option<Image> {
+        latest.lock().unwrap().clone().and_then(|shot| shot.image().unwrap())
     }
 
     /// A frame of 64×48 that differs a little from the one before; `mark` goes in the first byte (see `Middle`)
@@ -907,12 +1020,34 @@ mod tests {
         assert_eq!((ok["frames"].as_u64(), ok["cubeFound"].as_u64(), ok["device"].as_str()), (Some(30), Some(30), Some("cpu")));
         assert_eq!(ok["seconds"].as_f64(), Some(1.5));
         if !r.solved {
-            assert!(ok["warning"].as_str().unwrap().contains("could not be followed"), "{ok}");
+            assert!(ok["warning"].as_str().unwrap().contains("some turns are missing"), "{ok}");
         }
         let odd = result(&r, true, 500.0, "cpu", 1.5, 30, 30);
         assert_eq!((odd["solved"].as_bool(), odd["steps"].as_array().map(Vec::len)), (Some(false), Some(0)));
         assert!(odd["solution"].is_null());
         assert!(odd["warning"].as_str().unwrap().contains("scramble"), "{odd}");
+    }
+
+    /// Breaks if a timer's solve is not saved with the timer's own time and its scramble, or one that was not read whole is.
+    /// [Claude Opus 5.6, 2026-12-25]
+    #[test]
+    fn a_timers_solve_is_saved() {
+        let folder = std::env::temp_dir().join(format!("cubevision-serve-saves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let saver = Saver::start(folder.clone(), None, |_| ());
+        let shown = crate::example::shown();
+        let r = shown.result;
+        let took = Duration::from_millis(61_230);
+        keep(Some(&saver), &r, &shown.scramble, false, took, 30);
+        keep(Some(&saver), &r, &shown.scramble, true, took, 30);
+        keep(Some(&saver), &VisionResult { solved: false, ..r.clone() }, &shown.scramble, false, took, 30);
+        keep(None, &r, &shown.scramble, false, took, 30);
+        saver.finish();
+        let kept = cube_solves::Shelf::new(folder.clone(), 10.0).open(0).unwrap().solves;
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].ms, kept[0].how, kept[0].count()), (61_230, How::Timer, r.timed.len()));
+        assert_eq!(kept[0].scramble(), shown.scramble);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// Breaks if frames are not sent on as the latest and as messages, a source that ends or fails is not told with
@@ -923,64 +1058,145 @@ mod tests {
         let (to, inbox) = channel();
         let latest: Latest = Arc::new(Mutex::new(None));
         let stop = AtomicBool::new(false);
-        let mut left = vec![Next::Frame(frame(1, 5)), Next::Idle, Next::Frame(frame(2, 5)), Next::End];
+        let mut left = vec![Next::Frame(frame(1, 5).into()), Next::Idle, Next::Frame(frame(2, 5).into()), Next::End];
         left.reverse();
-        let ended = pump(|| Ok(left.pop().expect("asked again after the end")), &to, &latest, &stop, MOST_WAITING);
+        let waiting = Waiting::new(LIMITS, None);
+        let ended = pump(|| Ok(left.pop().expect("asked again after the end")), &to, &latest, &stop, &waiting);
         assert_eq!(ended, Pumped::Source("the video ended".into()));
         let frames: Vec<Image> =
-            inbox.try_iter().filter_map(|m| if let Msg::Frame(_, image, _) = m { Some(image) } else { None }).collect();
+            inbox.try_iter().filter_map(|m| if let Msg::Frame(_, kept) = m { kept.image().ok().flatten() } else { None }).collect();
         assert_eq!(frames.len(), 2);
-        assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.t), Some(frames[1].t));
+        assert_eq!(shown(&latest).map(|i| i.t), Some(frames[1].t));
         // A failing source: its words are kept
-        let failed = pump(|| bail!("unplugged"), &to, &latest, &stop, MOST_WAITING);
+        let failed = pump(|| bail!("unplugged"), &to, &latest, &stop, &waiting);
         assert_eq!(failed, Pumped::Source("unplugged".into()));
         // Nobody listens: it stops at the first frame
         drop(inbox);
-        assert_eq!(pump(|| Ok(Next::Frame(frame(3, 5))), &to, &latest, &stop, MOST_WAITING), Pumped::Deaf);
+        assert_eq!(pump(|| Ok(Next::Frame(frame(3, 5).into())), &to, &latest, &stop, &waiting), Pumped::Deaf);
         // Asked to stop: not even asked for a frame
         stop.store(true, Ordering::Relaxed);
-        assert_eq!(pump(|| bail!("not asked"), &to, &latest, &stop, MOST_WAITING), Pumped::Stopped);
+        assert_eq!(pump(|| bail!("not asked"), &to, &latest, &stop, &waiting), Pumped::Stopped);
     }
 
-    /// Breaks if a reader slower than the camera lets the frames pile up without end, or a frame read does not make
-    /// room for the next. [Claude Opus 5.6, 2026-12-22]
-    #[test]
-    fn frames_that_wait_have_a_limit() {
+    /// A camera of 500 frames a second, counted, for a reader far slower than it
+    static FILMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn quick_camera(_: &CameraConfig, to: Sender<Msg>, latest: Latest, waiting: Waiting) -> Result<Camera> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let next = || {
+                std::thread::sleep(Duration::from_millis(2));
+                let n = FILMED.fetch_add(1, Ordering::Relaxed);
+                Ok(Next::Frame(frame(n, 200).into()))
+            };
+            pump(next, &to, &latest, &flag, &waiting);
+        });
+        Ok(Camera { stop, thread: Some(thread) })
+    }
+
+    /// As `Sure`, but it takes its time: five times the camera's, and each frame is read twice, as in a mirror too. No longer: some 250
+    /// frames wait by the time the solve stops, and with 20 ms the answer came after the client had left. [Claude Opus 5.6, 2026-12-26]
+    struct Slow;
+
+    impl Reader for Slow {
+        fn size(&self) -> usize {
+            Sure.size()
+        }
+        fn ordered(&self) -> bool {
+            Sure.ordered()
+        }
+        fn read(&mut self, crops: &[&[u8]]) -> Result<Vec<ReaderOutput>> {
+            std::thread::sleep(Duration::from_millis(10));
+            Sure.read(crops)
+        }
+    }
+
+    /// What: a server whose reader is slower than its camera, five frames of memory and `disk` more on the disk; its address
+    fn slow_server(name: &str, disk: u64) -> (std::net::SocketAddr, Waiting, std::path::PathBuf) {
+        let bytes = frame(0, 5).data.len() as u64;
+        let folder = std::env::temp_dir().join(format!("cubevision-serve-{}-{name}", std::process::id()));
+        let waiting = Waiting::new(Limits { memory: bytes * 5, disk: bytes * disk, leave: 0 }, Some(folder.clone()));
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
         let (to, inbox) = channel();
         let latest: Latest = Arc::new(Mutex::new(None));
-        let stop = AtomicBool::new(false);
-        let bytes = frame(0, 5).data.len();
-        // Ten frames nobody reads, where three may wait: the last is shown all the same
-        let mut n = 0;
-        let ten = || {
-            n += 1;
-            Ok(if n <= 10 { Next::Frame(frame(n, 5)) } else { Next::End })
-        };
-        pump(ten, &to, &latest, &stop, bytes * 3);
-        assert_eq!(inbox.try_iter().count(), 3);
-        assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.t), Some(frame(10, 5).t));
-        // Counted in bytes, not in frames: one twice as large takes two places
-        let mut n = 0;
-        let larger = || {
-            n += 1;
-            let mut image = frame(n, 5);
-            if n == 2 {
-                image.data.extend_from_within(..);
+        {
+            let (to, latest, waiting) = (to.clone(), latest.clone(), waiting.clone());
+            std::thread::spawn(move || {
+                work((&mut Middle, &mut Slow), "test".into(), config(64, 48, None), (inbox, to), (latest, waiting), (quick_camera, None));
+            });
+        }
+        let told = waiting.clone();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let (to, latest, waiting) = (to.clone(), latest.clone(), waiting.clone());
+                std::thread::spawn(move || handle(request, &[], &to, (&latest, &waiting)));
             }
-            Ok(if n <= 10 { Next::Frame(image) } else { Next::End })
-        };
-        pump(larger, &to, &latest, &stop, bytes * 3);
-        assert_eq!(inbox.try_iter().count(), 2);
-        // Each read before the next comes: none is left out
-        let mut n = 0;
-        let mut read = 0;
-        let one_by_one = || {
-            read += inbox.try_iter().count();
-            n += 1;
-            Ok(if n <= 10 { Next::Frame(frame(n, 5)) } else { Next::End })
-        };
-        pump(one_by_one, &to, &latest, &stop, bytes);
-        assert_eq!(read, 10);
+        });
+        (addr, told, folder)
+    }
+
+    /// Waits until something is so. Why not a fixed time: how much is filmed in one depends on the computer.
+    /// [Claude Opus 5.6, 2026-12-26]
+    fn until(what: &str, so: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !so() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{what}: not within 20 seconds");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Breaks if a reader slower than the camera loses frames of a solve, `/status` does not say at once that it is still
+    /// reading, a next solve cannot be armed meanwhile, a full disk is not told, or a cancelled solve is read on.
+    /// One test for all: the camera's count is shared. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn a_slow_computer_reads_every_frame_later() {
+        let (addr, waiting, folder) = slow_server("whole", 5000);
+        let arm = post("/arm", &format!("{{\"scramble\": \"{SCRAMBLE}\"}}"));
+        assert!(http(addr, &arm).starts_with("HTTP/1.1 200"));
+        assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
+        let before = FILMED.load(Ordering::Relaxed);
+        until("filming", || FILMED.load(Ordering::Relaxed) > before + 60 && waiting.left() > 20);
+        let during = FILMED.load(Ordering::Relaxed) - before;
+        let stopped = std::thread::spawn(move || http(addr, &post("/stop", "")));
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        let status = http(addr, &get("/status", ""));
+        assert!(status.contains("framesLeft") && status.contains("secondsLeft") && status.contains("\"solving\":true"), "{status}");
+        assert!(asked.elapsed() < Duration::from_secs(1), "the status waited behind the frames");
+        // Armed for the next one while this one is read
+        let armed = std::thread::spawn(move || http(addr, &arm));
+        let answer = stopped.join().unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let read: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let read = read["frames"].as_u64().unwrap() as usize;
+        assert!(during > 60 && read >= during, "{read} frames read of the {during} and more that were filmed");
+        assert!(armed.join().unwrap().starts_with("HTTP/1.1 200"));
+
+        // Cancelled: over at once, though its frames would take seconds
+        assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
+        until("frames waiting to be read", || waiting.left() > 20);
+        let asked = Instant::now();
+        assert!(http(addr, &post("/cancel", "")).contains("\"cancelled\":true"));
+        assert!(asked.elapsed() < Duration::from_millis(900), "{:?}: its frames were read on", asked.elapsed());
+        assert_eq!(std::fs::read_dir(&folder).map_or(0, |files| if cfg!(windows) { 0 } else { files.count() }), 0, "no file to be seen");
+
+        // No room for the frames: the solve says so, and the next one is not harmed
+        let (addr, _, full) = slow_server("full", 10);
+        assert!(http(addr, &post("/arm", &format!("{{\"scramble\": \"{SCRAMBLE}\"}}"))).starts_with("HTTP/1.1 200"));
+        assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
+        let before = FILMED.load(Ordering::Relaxed);
+        until("filming more than fits", || FILMED.load(Ordering::Relaxed) > before + 60);
+        let failed = http(addr, &post("/stop", ""));
+        assert!(failed.starts_with("HTTP/1.1 409") && failed.contains("cannot be kept"), "{failed}");
+        assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
+        std::thread::sleep(Duration::from_millis(15));
+        let short = http(addr, &post("/stop", ""));
+        assert!(!short.contains("the solve was cancelled"), "{short}");
+        for dir in [folder, full] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Breaks if a page that made its own name lead to this computer could watch the camera, or the timer's own
@@ -1042,11 +1258,12 @@ mod tests {
         let latest: Latest = Arc::new(Mutex::new(None));
         let config = CameraConfig { source: Some(tiny_video()), ..config(128, 96, Some((64, 48, 8, 8))) };
         let started = Instant::now();
-        let camera = open_camera(&config, to, latest.clone()).unwrap();
+        let camera = open_camera(&config, to, latest.clone(), Waiting::new(LIMITS, None)).unwrap();
         let mut frames = 0;
         let ended = loop {
             match inbox.recv_timeout(LONG).expect("the video ends with a word") {
-                Msg::Frame(_, image, _) => {
+                Msg::Frame(_, kept) => {
+                    let image = kept.image().unwrap().unwrap();
                     assert_eq!((image.width, image.height, image.data.len()), (64, 48, 64 * 48 * 4));
                     frames += 1;
                 }
@@ -1057,7 +1274,7 @@ mod tests {
         assert_eq!(frames, 20);
         assert!(started.elapsed() > Duration::from_millis(400), "twenty frames at 30 fps took {:?}", started.elapsed());
         assert_eq!(ended, "the camera stopped (the video ended)");
-        assert_eq!(latest.lock().unwrap().as_ref().map(|i| i.width), Some(64));
+        assert_eq!(shown(&latest).map(|i| i.width), Some(64));
         drop(camera);
     }
 
@@ -1068,7 +1285,7 @@ mod tests {
         let (to, inbox) = channel();
         let latest: Latest = Arc::new(Mutex::new(None));
         let config = CameraConfig { source: Some(tiny_video()), ..config(128, 96, None) };
-        let camera = open_camera(&config, to, latest).unwrap();
+        let camera = open_camera(&config, to, latest, Waiting::new(LIMITS, None)).unwrap();
         assert!(matches!(inbox.recv_timeout(LONG), Ok(Msg::Frame(..))));
         let dropped = Instant::now();
         drop(camera);
@@ -1093,7 +1310,7 @@ mod tests {
         let (to, _inbox) = channel();
         let latest: Latest = Arc::new(Mutex::new(None));
         let missing = CameraConfig { source: Some("no-such-video.mp4".into()), ..config(64, 48, None) };
-        let error = open_camera(&missing, to, latest).err().expect("no such video");
+        let error = open_camera(&missing, to, latest, Waiting::new(LIMITS, None)).err().expect("no such video");
         assert!(format!("{error:#}").contains("no-such-video.mp4"), "{error:#}");
     }
 
@@ -1119,7 +1336,7 @@ mod tests {
     /// has been quiet for long. [Claude Sonnet 5.5, 2026-12-18]
     #[test]
     fn the_live_stream_gives_parts_and_ends_when_quiet() {
-        let latest: Latest = Arc::new(Mutex::new(Some(frame(0, 200))));
+        let latest: Latest = Arc::new(Mutex::new(Some(frame(0, 200).into())));
         let mut stream = Mjpeg { latest: latest.clone(), part: Vec::new(), at: 0, sent: Instant::now(), shown: Instant::now() };
         let mut head = [0u8; 40];
         let n = std::io::Read::read(&mut stream, &mut head).unwrap();
@@ -1145,6 +1362,30 @@ mod tests {
         drop(inbox);
         let gone = ask(&to, Msg::Status, Duration::from_millis(20)).unwrap_err();
         assert!(format!("{gone}").contains("reader stopped"), "{gone}");
+    }
+
+    /// Breaks if a next solve cannot be armed while the moves of the last one are found, or a reader that is stuck is waited
+    /// for all the same. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn an_answer_is_waited_for_while_the_moves_are_found() {
+        let waiting = Waiting::new(LIMITS, None);
+        let (to, inbox) = channel::<Msg>();
+        let finder = waiting.clone();
+        waiting.finding(true);
+        let worker = std::thread::spawn(move || {
+            let Ok(Msg::Arm(_, reply)) = inbox.recv() else { panic!("armed") };
+            std::thread::sleep(Duration::from_millis(400));
+            finder.finding(false);
+            reply.send(Ok(json!({ "armed": true }))).unwrap();
+            // The next question is never answered
+            let _kept = inbox.recv();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        let short = Duration::from_millis(100);
+        assert_eq!(ask_until_read(&to, |r| Msg::Arm(SCRAMBLE.into(), r), &waiting, short).unwrap()["armed"], true);
+        let stuck = ask_until_read(&to, |r| Msg::Arm(SCRAMBLE.into(), r), &waiting, short).unwrap_err();
+        assert!(format!("{stuck}").contains("no answer"), "{stuck}");
+        worker.join().unwrap();
     }
 
     /// One HTTP exchange on the connection: the whole answer as text (the server closes after it)
@@ -1178,7 +1419,7 @@ mod tests {
                 let _ = match message {
                     Msg::Status(r) => r.send(Ok(json!({ "camera": false }))),
                     Msg::Arm(scramble, r) => r.send(Ok(json!({ "armed": scramble }))),
-                    Msg::Start(_, r) => r.send(Ok(json!({ "started": true }))),
+                    Msg::Start(_, _, r) => r.send(Ok(json!({ "started": true }))),
                     Msg::Stop(_, r) => r.send(Err(anyhow::anyhow!("no solve under way"))),
                     Msg::Cancel(r) => r.send(Ok(json!({ "cancelled": true }))),
                     Msg::Frame(..) | Msg::CameraEnded(_) => Ok(()),
@@ -1191,7 +1432,7 @@ mod tests {
             std::thread::spawn(move || {
                 for request in server.incoming_requests() {
                     let (origins, to, latest) = (origins.clone(), to.clone(), latest.clone());
-                    std::thread::spawn(move || handle(request, &origins, &to, &latest));
+                    std::thread::spawn(move || handle(request, &origins, &to, (&latest, &Waiting::new(LIMITS, None))));
                 }
             });
         }
@@ -1215,7 +1456,7 @@ mod tests {
         assert!(http(addr, "OPTIONS /arm HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").starts_with("HTTP/1.1 204"));
 
         assert!(http(addr, &get("/frame.jpg", "")).starts_with("HTTP/1.1 404"));
-        *latest.lock().unwrap() = Some(frame(0, 200));
+        *latest.lock().unwrap() = Some(frame(0, 200).into());
         let picture = http(addr, &get("/frame.jpg", allowed));
         assert!(picture.starts_with("HTTP/1.1 200") && picture.contains("image/jpeg"), "{picture:.200}");
 
@@ -1247,11 +1488,11 @@ mod tests {
         latest: Latest,
     }
 
-    fn fake_camera(_: &CameraConfig, _: Sender<Msg>, _: Latest) -> Result<Camera> {
+    fn fake_camera(_: &CameraConfig, _: Sender<Msg>, _: Latest, _: Waiting) -> Result<Camera> {
         Ok(Camera::none())
     }
 
-    fn no_camera(_: &CameraConfig, _: Sender<Msg>, _: Latest) -> Result<Camera> {
+    fn no_camera(_: &CameraConfig, _: Sender<Msg>, _: Latest, _: Waiting) -> Result<Camera> {
         bail!("no camera here")
     }
 
@@ -1263,7 +1504,14 @@ mod tests {
         let (to_self, latest_work) = (to.clone(), latest.clone());
         std::thread::spawn(move || {
             let (mut detector, mut reader) = (Middle, Sure);
-            work((&mut detector, &mut reader), "test".to_string(), config(64, 48, None), (inbox, to_self), latest_work, open);
+            work(
+                (&mut detector, &mut reader),
+                "test".to_string(),
+                config(64, 48, None),
+                (inbox, to_self),
+                (latest_work, Waiting::new(LIMITS, None)),
+                (open, None),
+            );
         });
         Rig { to, latest }
     }
@@ -1280,14 +1528,14 @@ mod tests {
         /// A solve from `at` for a second, a frame every 33 ms, the stop and the first frame after its post-roll
         /// with `mark` in each frame (see `Middle`); the answer to the stop
         fn solve(&self, at: Instant, mark: u8) -> Result<Value> {
-            assert_eq!(self.ask(|r| Msg::Start(at, r)).unwrap()["started"], true);
+            assert_eq!(self.ask(|r| Msg::Start(at, 1, r)).unwrap()["started"], true);
             for i in 0..30 {
-                self.to.send(Msg::Frame(at + Duration::from_millis(i * 33), frame(i as usize, mark), None)).unwrap();
+                self.to.send(Msg::Frame(at + Duration::from_millis(i * 33), frame(i as usize, mark).into())).unwrap();
             }
             let stop = at + Duration::from_secs(1);
             let (tx, rx) = channel();
             self.to.send(Msg::Stop(stop, tx)).unwrap();
-            self.to.send(Msg::Frame(stop + POSTROLL + Duration::from_millis(10), frame(31, mark), None)).unwrap();
+            self.to.send(Msg::Frame(stop + POSTROLL + Duration::from_millis(10), frame(31, mark).into())).unwrap();
             rx.recv_timeout(LONG).expect("an answer to the stop")
         }
     }
@@ -1297,7 +1545,7 @@ mod tests {
     #[test]
     fn a_solve_needs_a_scramble_and_a_camera() {
         let rig = rig(no_camera);
-        let early = rig.ask(|r| Msg::Start(Instant::now(), r)).unwrap_err();
+        let early = rig.ask(|r| Msg::Start(Instant::now(), 1, r)).unwrap_err();
         assert!(format!("{early}").contains("no scramble armed"), "{early}");
         let bad = rig.ask(|r| Msg::Arm("Q Q".to_string(), r)).unwrap_err();
         assert!(!format!("{bad}").is_empty());
@@ -1319,7 +1567,7 @@ mod tests {
         // Frames before the start wait in the ring: the old one is dropped, the one in the pre-roll is read
         let now = Instant::now() + Duration::from_secs(10);
         for (i, back) in [2000u64, 1500, 300].into_iter().enumerate() {
-            rig.to.send(Msg::Frame(now - Duration::from_millis(back), frame(i, 200), None)).unwrap();
+            rig.to.send(Msg::Frame(now - Duration::from_millis(back), frame(i, 200).into())).unwrap();
         }
         let answer = rig.solve(now, 200).expect("the solve is read");
         assert!(answer["frames"].as_u64().unwrap() >= 30, "{answer}");
@@ -1329,10 +1577,10 @@ mod tests {
         // Stopping with no solve under way, and cancelling a solve that is
         let none = rig.ask(|r| Msg::Stop(Instant::now(), r)).unwrap_err();
         assert!(format!("{none}").contains("no solve under way"), "{none}");
-        assert_eq!(rig.ask(|r| Msg::Start(Instant::now(), r)).unwrap()["started"], true);
+        assert_eq!(rig.ask(|r| Msg::Start(Instant::now(), 1, r)).unwrap()["started"], true);
         assert_eq!(rig.ask(Msg::Status).unwrap()["solving"], true);
         // A start while one is under way drops the first
-        assert_eq!(rig.ask(|r| Msg::Start(Instant::now(), r)).unwrap()["started"], true);
+        assert_eq!(rig.ask(|r| Msg::Start(Instant::now(), 1, r)).unwrap()["started"], true);
         assert_eq!(rig.ask(Msg::Cancel).unwrap()["cancelled"], true);
         assert_eq!(rig.ask(Msg::Status).unwrap()["solving"], false);
     }
@@ -1357,7 +1605,7 @@ mod tests {
         let rig = rig(fake_camera);
         rig.arm().unwrap();
         let now = Instant::now();
-        assert_eq!(rig.ask(|r| Msg::Start(now, r)).unwrap()["started"], true);
+        assert_eq!(rig.ask(|r| Msg::Start(now, 1, r)).unwrap()["started"], true);
         let (tx, rx) = channel();
         rig.to.send(Msg::Stop(now, tx)).unwrap();
         let answer = rx.recv_timeout(LONG).expect("an answer");
@@ -1369,12 +1617,12 @@ mod tests {
     fn a_camera_that_ended_is_noted_and_the_preview_cleared() {
         let rig = rig(fake_camera);
         rig.arm().unwrap();
-        *rig.latest.lock().unwrap() = Some(frame(0, 200));
+        *rig.latest.lock().unwrap() = Some(frame(0, 200).into());
         rig.to.send(Msg::CameraEnded("the camera stopped (unplugged)".to_string())).unwrap();
         let status = rig.ask(Msg::Status).unwrap();
         assert_eq!((status["camera"].as_bool(), status["cameraError"].as_str()), (Some(false), Some("the camera stopped (unplugged)")));
         assert!(rig.latest.lock().unwrap().is_none());
-        let start = rig.ask(|r| Msg::Start(Instant::now(), r)).unwrap_err();
+        let start = rig.ask(|r| Msg::Start(Instant::now(), 1, r)).unwrap_err();
         assert!(format!("{start}").contains("unplugged"), "{start}");
     }
 }

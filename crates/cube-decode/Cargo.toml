@@ -10,6 +10,10 @@ description = "From what a reader saw of a Rubik's Cube, frame after frame, to t
 [dependencies]
 cube-core = { path = "../cube-core" }
 rayon = "1"
+cube-gpu = { path = "../cube-gpu" }
+bytemuck = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+naga = { version = "25", features = ["wgsl-in"] }
+wgpu = { version = "25", default-features = false, features = ["wgsl", "metal", "dx12", "vulkan"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

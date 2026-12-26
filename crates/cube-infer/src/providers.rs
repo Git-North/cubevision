@@ -6,7 +6,7 @@
 //! `device.rs`, `models.rs`, `solve.rs`, `settings.rs` and `main.rs` read it instead of matching on a vendor.
 //! [Claude Sonnet 5.5, 2026-12-18]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ort::ep::{self, ExecutionProviderDispatch};
 
@@ -31,11 +31,15 @@ pub struct Provider {
     pub fp16: bool,
     /// A session fed batches of images works on it; false: one image at a time
     pub batches: bool,
+    /// Wants the size of a run known when a session opens, and no HardSwish in the model (`graph.rs`): cut into dozens of
+    /// pieces otherwise. Its compiled models are kept in a folder it is given (`kept.rs`)
+    pub fixed: bool,
     /// The folders of the released zip's `runtime` whose ONNX Runtime runs it, the preferred first; none:
     /// the system's ONNX Runtime is the one to use
     pub bundles: &'static [&'static str],
-    /// The provider `ort` gets for a device of this row; None: ONNX Runtime's own (the processor)
-    pub build: fn(Device) -> Option<ExecutionProviderDispatch>,
+    /// The provider `ort` gets for a device of this row, and for a `fixed` one the folder for its compiled models; None: ONNX
+    /// Runtime's own (the processor)
+    pub build: fn(Device, Option<&Path>) -> Option<ExecutionProviderDispatch>,
     /// What to set up before any thread starts (the environment is read then), if anything
     pub prepare: Option<unsafe fn()>,
 }
@@ -45,14 +49,17 @@ pub static PROVIDERS: [Provider; 6] = [
     Provider {
         vendor: "Apple Core ML",
         devices: &[(Device::CoreMl, "coreml"), (Device::CoreMlGpu, "coreml-gpu"), (Device::CoreMlNeuralEngine, "coreml-ane")],
-        auto: Device::CoreMl,
+        // As fast as all units together, which also compile for the Neural Engine: 1 s more at the first start
+        auto: Device::CoreMlGpu,
         systems: &["macos"],
-        // Measured on an M2 Max with both models: 34 to 45 ms a frame on Core ML against 29 ms on the processor, and
-        // 180 to 191 ms a batch of 8 against 138 ms. Slower than the processor, so it is a choice, not the default
-        in_auto: false,
-        // Core ML computes in fp16 on the GPU and the Neural Engine by itself from the fp32 model, as OpenVINO does
+        // Measured on an M2 Max, both models together: 7.4 ms for one image against 18.2 on the processor, 15 ms for a
+        // batch of 8 against 115, with the same answers. Not measured on an Intel Mac [Claude Opus 5.6, 2026-12-24]
+        in_auto: true,
+        // The fp32 weights: on the GPU its answers are the processor's to 0.000003, the Neural Engine rounds them to fp16 itself
+        // [Claude Opus 5.6, 2026-12-24]
         fp16: false,
         batches: true,
+        fixed: true,
         // No released zip carries it: the system's ONNX Runtime has the provider (Homebrew's does)
         bundles: &[],
         build: coreml,
@@ -66,8 +73,9 @@ pub static PROVIDERS: [Provider; 6] = [
         in_auto: true,
         fp16: true,
         batches: true,
+        fixed: false,
         bundles: &["cuda"],
-        build: |_| Some(ep::CUDA::default().build().error_on_failure()),
+        build: |_, _| Some(ep::CUDA::default().build().error_on_failure()),
         prepare: None,
     },
     Provider {
@@ -78,8 +86,9 @@ pub static PROVIDERS: [Provider; 6] = [
         in_auto: true,
         fp16: true,
         batches: true,
+        fixed: false,
         bundles: &["directml"],
-        build: |_| Some(ep::DirectML::default().build().error_on_failure()),
+        build: |_, _| Some(ep::DirectML::default().build().error_on_failure()),
         prepare: None,
     },
     Provider {
@@ -93,6 +102,7 @@ pub static PROVIDERS: [Provider; 6] = [
         // It caches one compiled model per file whatever the batch size: a batch session would load the program
         // of the single image
         batches: false,
+        fixed: false,
         bundles: &[],
         build: migraphx,
         prepare: Some(default_migraphx_cache),
@@ -107,6 +117,7 @@ pub static PROVIDERS: [Provider; 6] = [
         // conversion of the reader): the same network
         fp16: false,
         batches: true,
+        fixed: false,
         bundles: &["openvino"],
         build: openvino,
         prepare: None,
@@ -119,9 +130,10 @@ pub static PROVIDERS: [Provider; 6] = [
         in_auto: true,
         fp16: false,
         batches: true,
+        fixed: false,
         // Any of the runtimes runs it, the OpenVINO one is the lightest
         bundles: &["openvino", "directml", "cuda"],
-        build: |_| None,
+        build: |_, _| None,
         prepare: None,
     },
 ];
@@ -133,9 +145,9 @@ pub const AUTO_BUNDLES: [&str; 3] = ["directml", "cuda", "openvino"];
 impl Provider {
     /// The provider `ort` gets for `device`, a device of this row. A device of another row is a mistake of the
     /// caller and panics: it would run the wrong backend (said by a Sourcery review). [Claude Sonnet 5.5, 2026-12-22]
-    pub fn provider(&self, device: Device) -> Option<ExecutionProviderDispatch> {
+    pub fn provider(&self, device: Device, kept: Option<&Path>) -> Option<ExecutionProviderDispatch> {
         assert!(self.devices.iter().any(|(d, _)| *d == device), "{device:?} is not a device of {}", self.vendor);
-        (self.build)(device)
+        (self.build)(device, kept)
     }
 
     /// Whether this vendor is tried and offered on `os`
@@ -146,8 +158,7 @@ impl Provider {
 
 /// What: the devices tried, in order, when none is asked for, on `os`: each vendor that runs there and is in the
 /// automatic order once, the processor last. Why: a runtime check on the system's name, not a `cfg`, so one build
-/// holds every row and the test reads each system's order; Core ML is left out of it as it measured slower than
-/// the processor (see its row). [Claude Sonnet 5.5, 2026-12-22]
+/// holds every row and the test reads each system's order. [Claude Opus 5.6, 2026-12-24]
 pub fn auto_for(os: &str) -> Vec<Device> {
     PROVIDERS.iter().filter(|row| row.on(os) && row.in_auto).map(|row| row.auto).collect()
 }
@@ -180,7 +191,7 @@ fn migraphx_fp16(setting: Option<&str>) -> bool {
 }
 
 /// MIGraphX with the fp16 choice of the environment. [Claude Sonnet 5.5, 2026-12-18]
-fn migraphx(_: Device) -> Option<ExecutionProviderDispatch> {
+fn migraphx(_: Device, _: Option<&Path>) -> Option<ExecutionProviderDispatch> {
     let fp16 = migraphx_fp16(std::env::var("CUBE_MIGRAPHX_FP16").ok().as_deref());
     Some(ep::MIGraphX::default().with_fp16(fp16).build().error_on_failure())
 }
@@ -188,7 +199,7 @@ fn migraphx(_: Device) -> Option<ExecutionProviderDispatch> {
 /// OpenVINO on the processor, the GPU or the NPU, named by the device. Compiled models are kept: a GPU or an
 /// NPU takes seconds to compile them at each start otherwise. An NPU runs fixed shapes only: compiled again for
 /// each batch size met. [Claude Sonnet 5.5, 2026-12-18]
-fn openvino(device: Device) -> Option<ExecutionProviderDispatch> {
+fn openvino(device: Device, _: Option<&Path>) -> Option<ExecutionProviderDispatch> {
     let target = device.name().trim_start_matches("openvino-").to_uppercase();
     let cache = cache_dir("cubevision-openvino", std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir());
     let openvino = ep::OpenVINO::default().with_device_type(target).with_cache_dir(cache.display());
@@ -196,18 +207,27 @@ fn openvino(device: Device) -> Option<ExecutionProviderDispatch> {
     Some(openvino.build().error_on_failure())
 }
 
-/// Core ML on the compute units the device names, in the "NeuralNetwork" model format (`ort`'s default). Why that
-/// format: tried on a Mac with Homebrew's ONNX Runtime 1.32, the newer "MLProgram" format fails to build the
-/// reader's execution plan (error -14) on every compute unit, the older one loads and runs. Not in the automatic
-/// order: on an M2 Max it ran 34 to 45 ms a frame against 29 ms on the processor, so it is chosen in the
-/// settings or with `--device coreml`. [Claude Sonnet 5.5, 2026-12-22]
-fn coreml(device: Device) -> Option<ExecutionProviderDispatch> {
+/// What: Core ML on the compute units the device names, in the "MLProgram" model format. Why that one: the older
+/// "NeuralNetwork" cuts the reader into 72 pieces, this one into 12. It needs the input's size known (`fixed`): with the size
+/// left open the reader's plan fails to build (error -14). [Claude Opus 5.6, 2026-12-24]
+fn coreml(device: Device, kept: Option<&Path>) -> Option<ExecutionProviderDispatch> {
     let units = match device {
         Device::CoreMlGpu => ep::coreml::ComputeUnits::CPUAndGPU,
         Device::CoreMlNeuralEngine => ep::coreml::ComputeUnits::CPUAndNeuralEngine,
         _ => ep::coreml::ComputeUnits::All,
     };
-    Some(ep::CoreML::default().with_compute_units(units).build().error_on_failure())
+    let coreml = ep::CoreML::default().with_compute_units(units).with_model_format(ep::coreml::ModelFormat::MLProgram);
+    let coreml = match kept {
+        Some(dir) => coreml.with_model_cache_dir(dir.display()),
+        None => coreml,
+    };
+    Some(coreml.build().error_on_failure())
+}
+
+/// The folder of the compiled models of a `fixed` provider, one folder in it per model and batch size.
+/// [Claude Opus 5.6, 2026-12-24]
+pub fn kept_models() -> PathBuf {
+    cache_dir("cubevision-coreml", std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"), std::env::temp_dir())
 }
 
 /// What: the folder `name` of a vendor's compiled models: under XDG_CACHE_HOME, else ~/.cache, else the temporary
@@ -259,16 +279,14 @@ mod tests {
     }
 
     /// Breaks if the automatic order changes unseen on one of the three systems: the vendors that run there, once
-    /// each, the processor last, and Core ML never in it (slower than the processor on the Mac measured, so only
-    /// asked for) though it is offered on the Mac. [Claude Sonnet 5.5, 2026-12-22]
+    /// each, the processor last. [Claude Opus 5.6, 2026-12-24]
     #[test]
     fn each_system_has_its_own_automatic_order() {
         use Device::*;
         assert_eq!(auto_for("windows"), [Cuda, DirectMl, OpenVinoGpu, Cpu]);
         assert_eq!(auto_for("linux"), [Cuda, MiGraphX, OpenVinoGpu, Cpu]);
-        assert_eq!(auto_for("macos"), [Cpu]);
+        assert_eq!(auto_for("macos"), [CoreMlGpu, Cpu]);
         assert_eq!(auto().last(), Some(&Cpu));
-        assert!(Device::CoreMl.provider().on("macos") && !auto_for("macos").contains(&CoreMl));
     }
 
     /// Breaks if MIGraphX is given fp16 weights (it converts the fp32 model itself, the fp16 files would not load)
@@ -312,12 +330,12 @@ mod tests {
         for setting in [None, Some("0"), Some(""), Some("true")] {
             assert!(!migraphx_fp16(setting), "{setting:?}");
         }
-        assert!(Device::Cpu.provider().provider(Device::Cpu).is_none());
+        assert!(Device::Cpu.provider().provider(Device::Cpu, None).is_none());
         // A device handed to another vendor's row is refused, not built as that vendor's provider
-        assert!(std::panic::catch_unwind(|| Device::Cuda.provider().provider(Device::Cpu)).is_err());
+        assert!(std::panic::catch_unwind(|| Device::Cuda.provider().provider(Device::Cpu, None)).is_err());
         for row in PROVIDERS.iter().filter(|row| row.vendor != "Processor") {
             for (device, _) in row.devices {
-                assert!(row.provider(*device).is_some(), "{device:?}");
+                assert!(row.provider(*device, None).is_some(), "{device:?}");
             }
         }
     }

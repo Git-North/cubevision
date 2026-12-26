@@ -9,3 +9,8 @@ edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
 repository = "https://github.com/10FX/cubevision"
+
+# What: the solver built with optimisation in every build. Why: its tables have 140 million entries, and an unoptimised test
+# or debug window would wait minutes for them. [Claude Opus 5.6, 2026-12-24]
+[profile.dev.package.cube-solve]
+opt-level = 3

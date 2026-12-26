@@ -24,9 +24,13 @@ fn settings_come_back_as_saved() {
         engine: Some(Engine::IntelGpu),
         camera: 2,
         mirror: false,
+        spin: false,
+        second: cubevision::cubes::Second::Behind,
         scramble: "R U R' U'".into(),
         folder: Some(PathBuf::from("/videos")),
         note: "desk, lamp".into(),
+        save_solves: false,
+        repair: 12.5,
     };
     settings.save(&file).unwrap();
     assert_eq!(Settings::load(&file), settings);
@@ -41,7 +45,7 @@ fn a_missing_or_broken_file_gives_the_defaults() {
     // An engine this version does not know: not chosen
     std::fs::write(dir.join("old.json"), r#"{"engine": "quantum", "camera": 1}"#).unwrap();
     let old = Settings::load(&dir.join("old.json"));
-    assert_eq!((old.engine, old.camera, old.mirror), (None, 1, true));
+    assert_eq!((old.engine, old.camera, old.mirror, old.spin), (None, 1, true, true));
 }
 
 #[test]
@@ -91,8 +95,8 @@ fn engines_keep_their_names() {
     assert_eq!(Engine::of("npu"), None);
 }
 
-/// Breaks if a system is told of an engine it cannot have, or a Mac that its processor is the slow choice (it measured
-/// faster than Core ML). [Claude Opus 5.6, 2026-12-22]
+/// Breaks if a system is told of an engine it cannot have, or a Mac that its processor is slow (18 ms a frame measured, a
+/// camera gives one every 33). [Claude Opus 5.6, 2026-12-24]
 #[test]
 fn the_engines_words_follow_the_system() {
     assert!(Engine::advice("windows").contains("DirectML"));

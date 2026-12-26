@@ -1,0 +1,11 @@
+[package]
+name = "cube-teach"
+description = "Algorithms and lessons: the popular sets, each case checked on the cube, and what case a cube shows"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cube-core = { path = "../cube-core" }

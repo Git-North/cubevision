@@ -5,6 +5,7 @@
 //! gap by up to eight turns, else the moves on either side are kept and the gap told.
 
 mod bridge;
+mod gpu;
 mod pass;
 mod prepare;
 mod sequences;
@@ -46,6 +47,8 @@ pub struct DecodeOptions {
     /// No turn between two readings when nothing moved between them (Reading::moved); decoded without it too when it
     /// leaves the cube unsolved
     pub still: bool,
+    /// Whether the graphics card may do it: the same moves, sooner and with a third of the energy
+    pub gpu: bool,
 }
 
 impl Default for DecodeOptions {
@@ -62,6 +65,7 @@ impl Default for DecodeOptions {
             fresh: 0.5,
             alike_share: 0.5,
             still: true,
+            gpu: true,
         }
     }
 }
@@ -99,9 +103,10 @@ pub fn decode_solve(start: &State, readings: &[Reading], o: &DecodeOptions) -> D
     if !o.still || !readings.iter().any(|r| r.moved == Some(false)) {
         return decode_with(start, &readings, &free);
     }
-    // Both at once: the free one is needed whenever the gated one leaves the cube unsolved
-    let (gated, unrestricted) = rayon::join(|| decode_with(start, &readings, o), || decode_with(start, &readings, &free));
-    if gated.search.solved { gated } else { pick(gated, unrestricted) }
+    // The free one only when the gated one leaves the cube unsolved. Why not both at once: each uses every processor by itself,
+    // so the one not needed took half of them. [Claude Opus 5.6, 2026-12-25]
+    let gated = decode_with(start, &readings, o);
+    if gated.search.solved { gated } else { pick(gated, decode_with(start, &readings, &free)) }
 }
 
 struct Plan {

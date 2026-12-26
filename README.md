@@ -34,21 +34,54 @@ use (timer, reconstructions, community), use ChronoCube.
 
 ## What it does
 
-Two independent modes.
+Two modes that read a cube, a solver that follows it or needs no camera at all, and a place to learn.
 
-**Live: `cubevision live`.** Point the webcam at a solved cube, white on top and green in front, and
-turn it. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
+**Live: `cubevision live`.** Point the webcam at a cube, held any way you like, and turn it. A solved cube
+is followed at once. A mixed one is worked out first: turn the whole cube slowly until the camera has seen its
+sides. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
 tracker is sure of it, and a written move never changes afterwards. A 3D cube plays the moves. Faces
-are named by the colour of their centre, so you can hold and rotate the cube any way you like.
+are named by the colour of their centre, so you can hold and rotate the cube any way you like. The cube on
+screen is turned as the camera sees yours, mirrored if the picture is (a switch keeps it still), alone, with its back beside it, or next to one that
+stays still. It can also show its stickers as dots on nine circles, one for each layer, that slide as you turn.
 
 **Video: `cubevision video solve.mp4 --scramble "R U R' …"`.** Give a video of a solve and its scramble.
 cubevision returns every move of the solve, played on a 3D cube that turns as the cube did in the
 cuber's hands (the orientation read in the video), cross down from the first move, with a playback bar
 that keeps the cube and the move list in step (by move, at a quarter, half or full speed). It also gives
-the rotations, wide moves and slices, the CFOP steps and their times, and the turns per second. The video
-plays next to the cube, on the same clock. If the
+the rotations, wide moves and slices, the CFOP steps and their times, the turns per second, and
+how long the solve stood still: in all, before each step, and as pale lines on the playback bar. The video
+plays next to the cube, on the same clock. The solve can be copied as text, or as a link that plays it on the web. If the
 scramble was done with other colours on top and in front, say so with `--top` and `--front`. With
 `--json` you get the same result without a window.
+
+**Solving.** In live mode the switch "Solution" solves the cube from where it is, in one of two ways:
+
+- *Fewest moves.* A short solution (mostly 18 to 20 moves) is there within half a second. Then every shorter length is searched,
+  and only when none is left does the window say that there is no shorter solution. This can be switched off.
+- *With algorithms.* Cross, pairs and last layer, made of the sets under "Learning". Each set and each case can be switched on or
+  off, and the free moves limited: those that belong to no algorithm, such as the cross and turning the top into place. When no
+  solution is found within the limit, the fewest free moves found are told. At first the two-step OLL and PLL and F2L are on,
+  with 12 free moves; a solution then has about 38 moves.
+
+A turn of a face is one move, a half turn too; a slice counts as two. The moves are shown as chips and ticked off as the camera
+sees them. A teacher can be switched on: an arrow on the 3D cube shows the next turn, and the panel says how to hold the cube,
+which way to turn and what the step does. A wrong turn is told with the way back, and a cube too far off gets a new solution.
+
+**The cube builder.** Paint your cube on screen and get the same solution and teacher without a camera, going through it with
+Next and Back. The cube need not be a usual one: first paint what it looks like solved (one with 11 red stickers, say, or
+with blue opposite white, which is a preset), then how it is now. The builder counts each colour against what your cube has,
+fills in the stickers that can only have one colour, and says why a cube is impossible (a colour too many, a corner your cube
+does not have, one twisted by hand). Live mode follows a painted cube too, as long as its six middles have six colours.
+Pieces that look alike are treated as such: of all the cubes yours could be, the one solved soonest is solved.
+
+**Learning.** Without a camera or any download: lessons from the first solve to advanced methods, and the
+sets of algorithms cubers use (F2L for all four slots, OLL, PLL, both in two steps, COLL, CMLL, Winter and
+Summer Variation, ZBLS, ZBLL), each case with its picture, several ways to solve it, and practice against
+the clock; how often a case comes up is told for the sets that are met by chance (not for WV, SV and ZBLS).
+A filmed solve is compared with them: its cross with the shortest one, its last pair, OLL and PLL with the
+usual way. The cube's map explains it as a graph, with maps to click through and the sticker graph of nine circles to turn. The algorithms come from the
+MIT-licensed [@moishy/algsets](https://jsr.io/@moishy/algsets); each is played on the cube by the tests,
+which also prove the sets whole. `scripts/update-algorithms.sh latest` brings them up to date.
 
 ## How it works
 
@@ -108,7 +141,9 @@ and some faces can be read. The moves are found by **search** over cube states, 
 - **Live mode.** A tracker keeps several hypotheses about the cube's state and extends each one every
   frame by staying put or by one turn (two after frames where nothing could be read). One frame cannot
   always tell two turns apart; the next ones can. After 10 frames the leading hypothesis is written, and
-  the ones that contradict it are dropped.
+  the ones that contradict it are dropped. The tracker needs to know the cube it starts from. When what it follows
+  does not explain the sides seen, the cube is worked out from the sides instead (`cube-decode/src/scan.rs`): of all
+  cubes that can exist, the one that fits the readings best, taken only when no other comes near it.
 
 Two details make the search robust. A face read may be completely wrong (a grid seen across a hand,
 stickers swapped by blur), so every face read has a set probability of saying nothing about the cube: a
@@ -120,7 +155,40 @@ The reader sees a slice or a wide move as face turns (M looks like R L', Rw like
 a cube, a change of hold is a rotation (x, y, z), and a rotation at the moment of a turn makes a wide
 move or a slice with it (L + x = Rw).
 
-### 4. Hardware
+### 4. Solve the cube
+
+`crates/cube-solve` has no part in reading a cube; it is given one.
+
+- `quick` is the two-phase search: first to a cube that half turns of the sides and any turns of top and bottom can solve,
+  then that. It is run along the three axes, for the cube and for the one that undoes it.
+- `fewest` then searches length after length. For every way the corners can be twisted, the edges flipped and the middle
+  layer's four edges placed, a table has the fewest turns that undo it: 2,217,093,120 ways, kept as 140,908,410 because sixteen
+  ways to look at a cube make them alike, in 70 MB of memory. It is made in a few seconds at most, once in a run, and not saved. Looked
+  up along three axes it tells which beginnings cannot end in time. The test compares the table with the published count of
+  ways at each distance.
+- `plan` grows many solutions side by side, step by step, and keeps the best. Each algorithm is turned into what it does to the
+  pieces first, in the four holds that keep the cross down.
+- `follow` tells from the look of the cube how far it is on a solution, whether a turn is half made, and the way back
+  after up to three wrong ones.
+
+From 16 moves on the search runs on the graphics card, through wgpu, the same code on every system (`search.wgsl`). The processors
+do it where there is no card, where it can't hold the table, once it fails, and once it has proven slower than they are. A
+length the card did not finish is searched again from its start.
+
+How long "no shorter solution" takes depends on the cube. For a hard one (19 moves, `U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2
+U2 F2 D`) on an M2 Max, the time to rule out each length:
+
+| Moves | 12 threads | Graphics card | Graphics card, short jobs |
+|---|---|---|---|
+| 16 | 1.2 s | 0.6 s | 0.5 s |
+| 17 | 15 s | 4.2 s | 4.6 s |
+| 18 | 192 s | 42 s | 46 s |
+
+The jobs are short (6 ms, 9 at most) while the window is drawn or a camera read, 40 ms otherwise. Reading a picture takes 7.4 ms
+on that Mac alone, 11.5 ms beside a search with short jobs, and 18.6 ms beside one on all processors. On a virtual machine with
+four processors and no card, 17 moves took about 3 minutes.
+
+### 5. Hardware
 
 The models are trained once and exported to ONNX. The same file runs everywhere through
 [ONNX Runtime](https://onnxruntime.ai); only the execution provider changes:
@@ -134,15 +202,18 @@ The models are trained once and exported to ONNX. The same file runs everywhere 
 | AMD GPU | DirectML | MIGraphX | no |
 | Apple silicon, Intel Macs (macOS) | none | none | Core ML (processor, GPU, Neural Engine); tried on an M2 Max, see below |
 
-On a Mac the automatic order is the processor alone; on Windows CUDA, DirectML, OpenVINO's GPU, then the
+On a Mac the automatic order is Core ML on the GPU, then the processor; on Windows CUDA, DirectML, OpenVINO's GPU, then the
 processor; on Linux CUDA, MIGraphX, OpenVINO's GPU, then the processor (`crates/cube-infer/src/providers.rs`
 holds the table). Core ML needs an ONNX Runtime that has it: Homebrew's (`brew install onnxruntime`, then
 `ORT_DYLIB_PATH="$(brew --prefix)/lib/libonnxruntime.dylib"`, the prefix being `/opt/homebrew` on Apple silicon and
 `/usr/local` on an Intel Mac) does. `--device coreml|coreml-gpu|coreml-ane` picks the
-processor with all units, the GPU or the Neural Engine, and so does the engine choice in the settings. On an M2
-Max both models ran slower on Core ML than on the processor (34 to 45 ms a frame against 29 ms; a batch of 8
-180 to 191 ms against 138 ms), so the automatic order does not take it: the window shows the device and the
-time per frame, to compare the two on your own Mac.
+processor with all units, the GPU or the Neural Engine, and the settings offer the first. On an M2 Max both models
+together take 7.4 ms a frame on the GPU against 18.2 ms on the processor, and 15 ms against 115 ms for a batch of 8,
+with the same answers. Live reading, 30 pictures of 1280×720 a second, has the whole Mac draw 14 W on the GPU, 22 W on the
+Neural Engine and 65 W on the processor, against 9 W without it. While neither the cube nor the picture moves, only every
+fifth picture is read. An Intel Mac was not measured: the window shows the device and the time per frame, to compare
+the two on your own Mac. The compiled models are kept in `~/.cache/cubevision-coreml` (about 220 MB), which you can
+delete at any time.
 
 OpenVINO on Linux needs an ONNX Runtime built with it, and the stock one has none. The quickest source is the
 `onnxruntime-openvino` wheel from PyPI (Linux x86-64, bundles OpenVINO): `pip install onnxruntime-openvino`, then
@@ -163,6 +234,10 @@ On Windows the release's zip holds everything. `cubevision.exe` opens the window
   OpenVINO for Intel graphics and processors); the program takes the one the engine needs, and starts
   itself again when the engine is changed after a mode has run. On a first start, Intel graphics get
   OpenVINO and the others DirectML.
+- "Open the cube builder" solves a cube you paint: no camera, video or models needed. How to solve, the algorithms switched on and
+  a painted cube are kept in `solving.json` beside the settings.
+- "Open your solves" lists the solves finished in front of the camera, through a timer or in a video, with their moves,
+  times, best and average. See [Saved solves](#saved-solves).
 - "Watch an example solve" plays a solve that comes with the program: no camera, video or models needed.
 - The cube on that screen shows the scramble typed, to check the real cube against it.
 - What a mode lacks is said on that screen with the way to get it: GStreamer for the video and camera modes (on Windows a button
@@ -198,6 +273,8 @@ cargo run --release -p cubevision -- bench solve.mp4 --scramble "…"    # the t
 cargo run --release -p cubevision -- eval synth.mp4            # against synth.truth.json, a synthetic solve's truth
 cargo run --release -p cubevision -- check --device cuda       # do the models run there, and how fast
 cargo run --release -p cubevision -- label --note "desk, daylight"     # labelled images of a real cube
+cargo run --release -p cubevision                              # the window: the cube builder needs none of the above
+cargo run --release -p cube-solve --example fewest -- "R U2 F' L D B2"    # the fewest moves for a scramble, step by step (add `processor` to leave the graphics card out)
 ```
 
 `--device cpu|cuda|directml|openvino-cpu|openvino-gpu|openvino-npu|migraphx|coreml|coreml-gpu|coreml-ane` chooses where the models run; without
@@ -260,6 +337,31 @@ most with another (the four videos, each with its scramble and four others). Its
 
 The first OpenVINO start compiles the models for the GPU (a minute); it is kept for the next ones.
 
+### Saved solves
+
+A finished solve is saved once, on this computer only, in `cubevision/solves` of the user's data folder (`%LOCALAPPDATA%`,
+`~/Library/Application Support` or `~/.local/share`; `CUBEVISION_SOLVES` names another folder). It has the time, the scramble
+when it is known, the turns and the frames between them. `cubevision video` with `--json` or `--no-window` saves nothing.
+
+In live mode a solve begins with a mixed cube and ends with a solved one. A cube scrambled in front of the camera needs a pause of
+two seconds before the solve, or the two can't be told apart and nothing is saved.
+
+- `database/` is a [Stoolap](https://github.com/stoolap/stoolap) database. One program has it at a time; a solve finished
+  meanwhile waits in `waiting/` as a small file.
+- `backups/` has a file for each of the last seven days with new solves. Its format is our own
+  ([`backup.rs`](crates/cube-solves/src/backup.rs)) and needs no Stoolap. Reed-Solomon blocks, 10 % of its size unless the setting
+  says otherwise and 8 KB at the least, repair what a disk damages.
+- A database that can't be read is put aside under another name, and the newest good backup takes its place.
+- Deleting a solve also takes it out of the backups.
+
+Measured on 40 recorded solves of 64 turns on average, varied so that they don't repeat: 74 bytes a solve in a backup without
+repair data.
+
+| Solves | Database | Backup, 0 % | Backup, 10 % | Backup, 40 % |
+|---|---|---|---|---|
+| 100 | 23 KB | 9 KB | 18 KB | 18 KB |
+| 10,000 | 1.8 MB | 739 KB | 813 KB | 1.0 MB |
+
 ## Models
 
 | Model | Network | Input | Trained on |
@@ -320,6 +422,8 @@ how to run them by hand. The rest of this section builds from source.
   libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
   gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav`. Windows: `winget install
   gstreamerproject.gstreamer` (the runtime; building needs the official installer's development files).
+- On Linux, what a window needs, which every desktop has: X11 or Wayland, `libxkbcommon` (with `libxkbcommon-x11` on
+  X11) and a Vulkan or OpenGL driver. Mesa's software driver will do; what is missing is named at the start.
 - For CUDA, an NVIDIA driver recent enough for CUDA 13. On WSL2 the Windows driver is enough.
 - The models (see [Models](#models)).
 
@@ -448,8 +552,11 @@ probabilities a model gives:
 
 - A cell whose probabilities are not ones (a NaN, an infinity, a negative) counts as not seen, where
   JavaScript carries the NaN along. The live tracker and the mirror check do the same.
-- The decoder leaves out states that cannot enter its beam before scoring them, and runs its two
-  passes side by side: same result, several times faster.
+- The decoder leaves out states that cannot enter its beam before scoring them, runs its two passes side by side, and shares
+  each reading's work out among all processors, or gives it to the graphics card (`decode/gpu.rs`). Which states enter the beam
+  is settled in their order by one processor, with 64-bit numbers, so the result is the same to the last bit wherever the rest
+  was done. On an M2 Max the four test videos take 0.5 to 0.9 s and 10 to 20 J on 12 processors, 0.4 to 0.7 s and 4 to 7 J on
+  the graphics card, 0.13 s of that to open it once in a run.
 - Sorts are total: Rust's panic on an order that is not.
 
 ## From a frame to readings
@@ -510,7 +617,11 @@ crates/cube-decode/       from readings to moves (see the table below)
 crates/cube-infer/        the two models, the hardware, the cube's box and crops
 crates/cube-capture/      frames from a video file or a camera
 crates/cube-view/         the cube drawn in 3D and played move by move, for an egui window
-crates/cubevision/        the program: its window (first screen, live, video, label) and its commands
+crates/cube-teach/        the sets of algorithms, the lessons, the cube's map
+crates/cube-solve/        solutions: the fewest moves, or with the algorithms chosen
+crates/cube-solves/       finished solves on the disk: the database, the backups, the plain file
+crates/cube-gpu/          the graphics card for sums, and what happens when it fails
+crates/cubevision/        the program: its window (first screen, live, video, cube builder, learning, label) and its commands
 training/                 how the models are made: Blender renders, training, export (Python)
 .github/workflows/        CI: the tests on Linux and Windows, format, lint; the training tests
 docs/superpowers/specs/   the design (in French): modes, architecture, models, tests
@@ -529,6 +640,8 @@ spikes/capture-infer/     the prototype: models, video and webcam from Rust, wit
 | `present`, `reconstruct` | the solve written as a cuber writes it, cross down, split in CFOP steps |
 | `orientation` | the cuber's rotations and the cube's orientation through the solve |
 | `live` | the live tracker and the scramble follower |
+| `scan`, `watch` | a mixed cube worked out from its sides, and the live cube believed or doubted |
+| `kind` | what pieces a cube is made of, for cubes with other stickers; why a cube is impossible |
 | `motion`, `mirror` | how much the crop moved; whether the video is mirrored |
 | `truth` | a result scored against the truth of a synthetic video |
 
@@ -540,10 +653,14 @@ The apps are a Rust workspace, one crate per job, each knowing nothing of the on
 | `cube-decode` | from readings to moves: the search, the live tracker, orientation, mirrored videos |
 | `cube-infer` | ONNX models, choice of hardware, following the box, crops |
 | `cube-capture` | frames from the webcam or a video file |
-| `cube-view` | the 3D cube and the window |
+| `cube-view` | the 3D cube, and the arrows that show a turn |
+| `cube-teach` | the algorithms, each checked on the cube, and the lessons |
+| `cube-solve` | the fewest moves, solutions made of algorithms, and following one |
+| `cube-solves` | finished solves kept on the disk, backups that repair themselves, export and import |
+| `cube-gpu` | opening the graphics card for sums, and giving it up when it fails |
 | `cubevision` | the program and its commands |
 
-All seven exist.
+All ten exist.
 
 ### Labelling real images
 
@@ -584,6 +701,8 @@ known, and telling it from these records is the next step.
 ## Licence
 
 Apache-2.0 for the code and the models. See [LICENSE](LICENSE). The window's typeface, Rubik, is under
-the SIL Open Font License ([`OFL.txt`](crates/cubevision/assets/fonts/OFL.txt)). The Windows zip also
+the SIL Open Font License ([`OFL.txt`](crates/cubevision/assets/fonts/OFL.txt)). Saved solves are kept with
+Stoolap (Apache-2.0) and repaired with reed-solomon-simd (MIT and BSD-3-Clause), whose notices are in
+[`crates/cube-solves/licenses`](crates/cube-solves/licenses). The Windows zip also
 carries ONNX Runtime (MIT), DirectML and the Visual C++ runtime from Microsoft, under their own terms
 (its `licenses` folder).

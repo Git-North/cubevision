@@ -13,10 +13,11 @@ pub const PLASTIC: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
 pub const PANEL: Color32 = Color32::from_rgb(0x1B, 0x1D, 0x21);
 pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x2A, 0x30);
 pub const LINE: Color32 = Color32::from_rgb(0x36, 0x3A, 0x42);
-/// Text: what is read, what goes with it, what may be skipped
+/// Text: what is read, what goes with it, what may be skipped. The last is for the window, a panel and a control only; its
+/// first grey was under 4.5 to 1 on all of them. [Claude Opus 5.6, 2026-12-23]
 pub const TEXT: Color32 = Color32::from_rgb(0xEE, 0xEF, 0xF1);
 pub const MUTED: Color32 = Color32::from_rgb(0xA6, 0xAC, 0xB6);
-pub const FAINT: Color32 = Color32::from_rgb(0x70, 0x76, 0x81);
+pub const FAINT: Color32 = Color32::from_rgb(0x8B, 0x92, 0x9D);
 /// The stickers, as bright as a screen shows them next to text
 pub const WHITE: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF1);
 pub const RED: Color32 = Color32::from_rgb(0xE5, 0x42, 0x47);
@@ -32,6 +33,8 @@ pub const LABEL: Color32 = ORANGE;
 pub const GOOD: Color32 = GREEN;
 pub const WARNING: Color32 = YELLOW;
 pub const ERROR: Color32 = RED;
+/// An error in words: the sticker's red is too dark to read on a banner. [Claude Opus 5.6, 2026-12-23]
+pub const ERROR_TEXT: Color32 = Color32::from_rgb(0xFF, 0x9C, 0x9E);
 
 pub fn medium() -> FontFamily {
     FontFamily::Name("rubik-medium".into())
@@ -76,6 +79,9 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.button_padding = vec2(14.0, 7.0);
         style.spacing.interact_size.y = 32.0;
         style.spacing.combo_width = 220.0;
+        // A strip of its own for the bar of a page that scrolls. Why: it lies over the page otherwise, and covered the ends of
+        // lines and the edge of buttons there. [Claude Opus 5.6, 2026-12-23]
+        style.spacing.scroll.floating_allocated_width = style.spacing.scroll.bar_width;
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
         v.panel_fill = PLASTIC;
@@ -88,7 +94,7 @@ pub fn install(ctx: &egui::Context) {
         v.selection.stroke = Stroke::new(1.0_f32, TEXT);
         v.hyperlink_color = BLUE;
         v.warn_fg_color = WARNING;
-        v.error_fg_color = ERROR;
+        v.error_fg_color = ERROR_TEXT;
         let radius = CornerRadius::same(7);
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
@@ -96,7 +102,7 @@ pub fn install(ctx: &egui::Context) {
         for (widget, fill, edge, text) in [
             (&mut v.widgets.inactive, RAISED, Color32::TRANSPARENT, TEXT),
             (&mut v.widgets.hovered, Color32::from_rgb(0x32, 0x36, 0x3E), FAINT, Color32::WHITE),
-            (&mut v.widgets.active, Color32::from_rgb(0x3D, 0x42, 0x4B), MUTED, Color32::WHITE),
+            (&mut v.widgets.active, Color32::from_rgb(0x3A, 0x3F, 0x48), MUTED, Color32::WHITE),
             (&mut v.widgets.open, Color32::from_rgb(0x32, 0x36, 0x3E), FAINT, Color32::WHITE),
         ] {
             widget.weak_bg_fill = fill;
@@ -136,9 +142,20 @@ pub enum Chip {
     Unsettled,
 }
 
+/// A side's or a sticker's colour by its number (white, red, green, yellow, orange, blue); grey for any other.
+/// [Claude Opus 5.6, 2026-12-24]
+pub fn sticker_colour(number: u8) -> Color32 {
+    [WHITE, RED, GREEN, YELLOW, ORANGE, BLUE].get(number as usize).copied().unwrap_or(FAINT)
+}
+
 /// A move as a chip: its face's colour as a small sticker, then the move
 pub fn chip(ui: &mut Ui, token: &str, kind: Chip) -> Response {
-    let face = face_colour(token);
+    chip_in(ui, token, face_colour(token), kind)
+}
+
+/// What: the same with the colour told. Why: on a cube held another way, or one with other stickers, the letter does not say
+/// which colour turns. [Claude Opus 5.6, 2026-12-24]
+pub fn chip_in(ui: &mut Ui, token: &str, face: Color32, kind: Chip) -> Response {
     let (fill, edge, text, pip) = match kind {
         Chip::Done => (RAISED, Color32::TRANSPARENT, TEXT, face),
         Chip::Now => (face, Color32::TRANSPARENT, PLASTIC, PLASTIC.gamma_multiply(0.55)),
@@ -179,6 +196,25 @@ pub fn faint(text: impl Into<String>) -> RichText {
     RichText::new(text).color(FAINT).size(12.5)
 }
 
+/// What goes with a banner's headline: small, but in full light, as the banner is lighter than a panel and it is what someone
+/// new needs most. [Claude Opus 5.6, 2026-12-23]
+pub fn noted(text: impl Into<String>) -> RichText {
+    RichText::new(text).color(TEXT).size(13.0)
+}
+
+/// What went wrong, in words
+pub fn wrong(text: impl Into<String>) -> RichText {
+    RichText::new(text).color(ERROR_TEXT)
+}
+
+/// What: a line of a list to choose from, with a count on its right; true once it is chosen. Why the name wraps: cut short, two
+/// titles read the same in a small window, and to be told on hover needs a mouse. [Claude Opus 5.6, 2026-12-23]
+pub fn entry(ui: &mut Ui, open: bool, name: &str, count: &str) -> bool {
+    let count = RichText::new(count).size(12.5).color(if open { TEXT } else { MUTED });
+    let button = egui::Button::selectable(open, name).right_text(count).wrap().min_size(vec2(ui.available_width(), 30.0));
+    ui.add(button).clicked()
+}
+
 /// A number or a word that matters, larger
 pub fn strong(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, semibold())).color(TEXT)
@@ -215,13 +251,25 @@ pub fn banner<R>(ui: &mut Ui, colour: Color32, headline: &str, add: impl FnOnce(
     let shown = frame.show(ui, |ui| {
         // As wide as the cards under it. [Claude Opus 5.6, 2026-12-22]
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(headline).font(FontId::new(15.0, semibold())).color(colour));
+        let words = if colour == ERROR { ERROR_TEXT } else { colour };
+        ui.label(RichText::new(headline).font(FontId::new(15.0, semibold())).color(words));
         add(ui)
     });
     let rect = shown.response.rect;
     let bar = egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.left() + 3.0, rect.bottom()));
     ui.painter().rect_filled(bar, CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, colour);
     shown.inner
+}
+
+/// What: a command to type in a terminal, on a line of its own, with a button that copies it. Why: beside other words it
+/// was cut in the middle in a small window, and had to be typed by hand. [Claude Opus 5.6, 2026-12-23]
+pub fn command(ui: &mut Ui, command: &str) {
+    ui.horizontal(|ui| {
+        if ui.button("Copy").on_hover_text("Copies the command").clicked() {
+            ui.ctx().copy_text(command.to_owned());
+        }
+        ui.add(egui::Label::new(RichText::new(command).monospace().color(TEXT)).wrap());
+    });
 }
 
 /// A key of the keyboard and what it does
@@ -280,4 +328,66 @@ pub fn failure(ui: &mut Ui, headline: &str, error: &str) {
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::legible::hard_to_read;
+
+    /// Breaks if a kind of text cannot be read on a background it is used on: a banner of any colour, a card, the window, a
+    /// list's line chosen, pointed at or pressed. The screens' own tests ask the same of what they draw; this has the ones
+    /// they do not reach. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn every_text_can_be_read_where_it_stands() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let size = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 1600.0));
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(size), events, ..Default::default() };
+            let shapes = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!entry(ui, false, "A line of a list", "0/21") && !entry(ui, true, "The one chosen", "3/21"));
+                    for colour in [WARNING, ERROR] {
+                        banner(ui, colour, "What happened", |ui| {
+                            ui.label(noted("what to do about it"));
+                            ui.label(wrong("why it did not work"));
+                            ui.label("as it stands");
+                            command(ui, "a command");
+                        });
+                    }
+                    failure(ui, "What failed", "and why");
+                    card(ui, Some(LABEL), |ui| {
+                        ui.label(title("A card"));
+                        [muted("goes with it"), faint("may be skipped"), wrong("went wrong")]
+                            .into_iter()
+                            .for_each(|text| drop(ui.label(text)));
+                        [WARNING, GOOD].into_iter().for_each(|colour| drop(ui.label(RichText::new("how it went").color(colour))));
+                        ui.add(field(&mut String::new(), "what to write here"));
+                        key(ui, "Space", "play");
+                        [GREEN, BLUE, ORANGE].into_iter().for_each(|colour| drop(primary(ui, true, "Go", colour)));
+                        [Chip::Done, Chip::Now, Chip::Ahead, Chip::Unsettled].into_iter().for_each(|kind| drop(chip(ui, "R", kind)));
+                    });
+                });
+            });
+            hard_to_read(&shapes.shapes)
+        };
+        let press = |y: f32, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(60.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for y in [20.0, 60.0] {
+            for events in [vec![], vec![egui::Event::PointerMoved(egui::pos2(60.0, y))], vec![press(y, true)], vec![]] {
+                assert_eq!(frame(events), [""; 0], "at {y}");
+            }
+            // Let go of somewhere else, so that nothing is chosen
+            frame(vec![egui::Event::PointerMoved(egui::pos2(60.0, 1500.0)), press(1500.0, false)]);
+        }
+        // The check itself: the first grey, on the window and on a yellow banner
+        let old = Color32::from_rgb(0x70, 0x76, 0x81);
+        assert!((crate::legible::contrast(old, PLASTIC) - 4.07).abs() < 0.01);
+        assert!((crate::legible::contrast(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.01);
+    }
 }

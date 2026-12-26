@@ -13,6 +13,13 @@ use crate::notation::{Family, Move, parse_alg};
 /// Faces as stored: U R F D L B
 pub const FACES: [char; 6] = ['U', 'R', 'F', 'D', 'L', 'B'];
 
+/// Stickers of each corner's place, clockwise from the one on the top or the bottom, and of each edge's. Why here: reading a
+/// cube and solving one must number the pieces alike. [Claude Opus 5.6, 2026-12-24]
+pub const CORNERS: [[usize; 3]; 8] =
+    [[8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11], [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51]];
+pub const EDGES: [[usize; 2]; 12] =
+    [[5, 10], [7, 19], [3, 37], [1, 46], [32, 16], [28, 25], [30, 43], [34, 52], [23, 12], [21, 41], [50, 39], [48, 14]];
+
 const N: i32 = 3;
 
 type Vec3 = [i32; 3];
@@ -86,13 +93,23 @@ fn family(f: Family) -> (usize, i32, Option<(u32, u32)>) {
     }
 }
 
+/// What: the face a move is counted from (its place in `FACES`), and which of the three layers from there it turns: the face's
+/// own, the middle one, the one opposite. Why here and used by `apply` itself: a picture that turns these layers cannot turn
+/// others than the cube does. [Claude Opus 5.6, 2026-12-23]
+pub fn layers(m: &Move) -> (usize, [bool; 3]) {
+    let (axis, side, own) = family(m.family);
+    let (from, to) = own.unwrap_or((m.from, m.to));
+    let face = [1, 0, 2][axis] + if side > 0 { 0 } else { 3 };
+    (face, std::array::from_fn(|k| (from..=to).contains(&(k as u32 + 1))))
+}
+
 /// Where each sticker goes: next[perm[i]] = current[i]
 fn permutation(m: &Move) -> [u8; 54] {
     let geo = geometry();
-    let (axis, side, layers) = family(m.family);
-    let (from, to) = layers.unwrap_or((m.from, m.to));
-    // Layer k (counted from the face) holds the cubies at side * (n + 1 - 2k); layers past the cube hold none
-    let selected = |c: i32| (from.max(1)..=to.min(N as u32)).any(|k| side * (N + 1 - 2 * k as i32) == c);
+    let (axis, side, _) = family(m.family);
+    let (_, layers) = layers(m);
+    // Layer k (0 the face's own) holds the cubies at side * (n - 1 - 2k)
+    let selected = |c: i32| layers[((N - 1 - side * c) / 2) as usize];
     // Clockwise seen from the face: negative rotation on the + side
     let quarter = if side > 0 { (4 - m.turns) % 4 } else { m.turns };
     let mut perm = [0u8; 54];

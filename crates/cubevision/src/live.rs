@@ -9,18 +9,27 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use cube_capture::{Camera, CameraRequest, Image, VideoOptions, VideoReader};
 use cube_core::Cube;
-use cube_decode::delayed::DelayedTracker;
+use cube_decode::kind::Kind;
+use cube_decode::orientation::{IDENTITY, Mat3};
 use cube_decode::reading::State;
-use cube_decode::state::{MOVES, apply_move, solved_state, state_of};
+use cube_decode::spin::Spin;
+use cube_decode::state::{MOVES, apply_move};
+use cube_decode::watch::Watch;
 use cube_infer::device::Device;
-use cube_infer::follow::CubeFollower;
+use cube_infer::follow::{BoxTracker, CubeFollower};
 use cube_infer::geometry::square_crop;
 use cube_infer::models::Models;
 use cube_infer::output::{Reader, TURNING, readings_from_output};
 use cube_infer::{BoxF, Frame};
 use cube_view::CubeView;
+use cube_view::geometry::ANY;
 use eframe::egui;
 
+use crate::cubes::{self, Glide, Look};
+use crate::finished::Finished;
+use crate::guide::Guide;
+use crate::rest::Rest;
+use crate::saving::Saver;
 use crate::theme::{self, Chip};
 use crate::window::{Next, Screen, Snapshot};
 
@@ -38,42 +47,33 @@ pub struct LiveOptions {
     pub device: Option<Device>,
     /// The camera shown as a mirror; the screen's button changes it
     pub mirror: Arc<AtomicBool>,
+    /// Whether the cube on screen turns as the one filmed, and the second one
+    pub look: Arc<Look>,
     /// The scramble the cube starts from, held white on top and green in front (None: solved)
     pub start: Option<String>,
+    /// Where it is kept how to solve, and which cube is followed; None: nowhere. [Claude Opus 5.6, 2026-12-24]
+    pub choices: Option<PathBuf>,
+    /// Where finished solves go; None: they are not kept
+    pub saver: Option<Saver>,
     pub snapshot: Snapshot,
 }
 
-/// Below this share of the stickers read fitting the cube followed, the two may no longer match. Measured on a
-/// synthetic solve: about 0.83 while the cube is followed, 0.6 to 0.7 once it is lost (the tracker bends its
-/// moves to what it reads, so a lost cube still fits in part)
-pub const LOST_BELOW: f64 = 0.7;
-/// Seconds it must stay below before it is said
-pub const LOST_AFTER: f64 = 2.0;
-
-/// How well what the camera reads fits the cube followed, smoothed over the frames read: a cube that was
-/// turned without being seen, or that did not start as told, keeps fitting badly
+/// How well what the camera reads fits the cube followed, smoothed over the frames read. Whether the two still match is
+/// told by `Watch`, which looks at each side by itself. [Claude Opus 5.6, 2026-12-24]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Agreement {
     level: Option<f64>,
-    low_since: Option<f64>,
 }
 
 impl Agreement {
-    /// One frame: the share of its stickers that fit (None: none read), at time `t` (seconds)
-    pub fn update(&mut self, fit: Option<f64>, t: f64) {
+    /// One frame: the share of its stickers that fit (None: none read)
+    pub fn update(&mut self, fit: Option<f64>) {
         let Some(fit) = fit else { return };
-        let level = self.level.map_or(fit, |level| level + (fit - level) * 0.05);
-        self.level = Some(level);
-        self.low_since = if level < LOST_BELOW { self.low_since.or(Some(t)) } else { None };
+        self.level = Some(self.level.map_or(fit, |level| level + (fit - level) * 0.05));
     }
 
     pub fn level(&self) -> Option<f64> {
         self.level
-    }
-
-    /// The cube followed is no longer the one in front of the camera
-    pub fn lost(&self, t: f64) -> bool {
-        self.low_since.is_some_and(|since| t - since >= LOST_AFTER)
     }
 
     pub fn reset(&mut self) {
@@ -87,6 +87,11 @@ pub fn take_back(start: &State, written: &[usize]) -> Option<(Vec<usize>, State)
     let state = kept.iter().fold(*start, |state, &m| apply_move(&state, m));
     Some((kept, state))
 }
+
+/// Frames the cube's place in the picture is kept without seeing it: most of a second. Why longer than the videos' 8: a hand
+/// passes in front of a cube held to a camera, and what is misread there meanwhile no longer does harm (see
+/// `cube_decode::scan`). [Claude Opus 5.6, 2026-12-24]
+pub const REMEMBER: u32 = 24;
 
 /// Widest picture of the camera handed to the window
 const PREVIEW: usize = 640;
@@ -104,6 +109,9 @@ struct Shared {
     /// Faces read in that frame
     faces: usize,
     turning: bool,
+    /// How the cube is held, once known; whether the reader tells it at all (None: no cube read yet)
+    held: Option<Mat3>,
+    tells_hold: Option<bool>,
     confirmed: Vec<usize>,
     pending: Vec<usize>,
     /// Frames read a second, and the time one takes (ms), smoothed
@@ -111,13 +119,28 @@ struct Shared {
     read_ms: f32,
     /// Since when the cube is in sight without a face read
     unread_since: Option<Instant>,
-    /// Share of the stickers read that fit the cube followed, smoothed; whether the two no longer match
+    /// Share of the stickers read that fit the cube followed, smoothed
     fit: Option<f64>,
-    lost: bool,
+    /// Whether the cube followed is the one filmed; while it is not, the sides seen and their stickers
+    known: bool,
+    sides: usize,
+    colours: Option<State>,
+    /// The cube the moves are counted from, once worked out from its sides, and how many times that was done
+    start: Option<State>,
+    found: usize,
     source: String,
     device: String,
     note: Option<String>,
     dropped: u64,
+}
+
+impl Shared {
+    /// The cube and its moves forgotten, for a new start. [Claude Opus 5.6, 2026-12-24]
+    fn forget(&mut self) {
+        self.confirmed.clear();
+        self.pending.clear();
+        (self.known, self.sides, self.colours, self.start, self.held, self.fit) = (false, 0, None, None, None, None);
+    }
 }
 
 pub(crate) struct Frames {
@@ -163,6 +186,13 @@ impl Frames {
         }
     }
 
+    /// Pictures a second, as the source says; a camera's usual 30 where it says none
+    fn fps(&self) -> f64 {
+        let told =
+            self.camera.as_ref().map(|camera| f64::from(camera.format().fps)).or(self.video.as_ref().map(|(video, _)| video.info().fps));
+        told.filter(|fps| *fps >= 1.0).unwrap_or(30.0)
+    }
+
     pub(crate) fn dropped(&self) -> u64 {
         self.camera.as_ref().map_or(0, Camera::dropped)
     }
@@ -184,6 +214,11 @@ pub(crate) fn preview(image: &Image, mirror: bool) -> (Vec<u8>, usize, usize) {
     (out, width, height)
 }
 
+/// What a cube shows whose pieces are of this kind, in the kind's colour numbers. [Claude Opus 5.6, 2026-12-24]
+fn shown_by(kind: &Kind, cube: &Cube) -> State {
+    cube.stickers().map(|sticker| kind.look[sticker as usize])
+}
+
 /// What the window asks of the reading thread
 #[derive(Default)]
 struct Asked {
@@ -192,7 +227,7 @@ struct Asked {
     stop: AtomicBool,
 }
 
-fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &egui::Context) -> Result<()> {
+fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, asked: &Asked, ctx: &egui::Context) -> Result<()> {
     let say = |status: &str| {
         shared.lock().unwrap().status = status.to_owned();
         ctx.request_repaint();
@@ -200,9 +235,9 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
     let start = match &options.start {
         Some(scramble) => {
             crate::colours::scramble(scramble).context("the scramble the cube starts from")?;
-            state_of(&Cube::solved().apply(scramble))
+            shown_by(kind, &Cube::solved().apply(scramble))
         }
-        None => solved_state(),
+        None => kind.look,
     };
     say("Loading the models…");
     let models = Models::load(&options.models, options.device)?;
@@ -218,43 +253,88 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
     say("");
     // As the site's live mode: the detector looks at one frame in 3 while the reader reads the cube
     let mut follower = CubeFollower::new(detector, 3);
-    let mut tracker = DelayedTracker::new(start);
-    // The moves written before the tracker's own: those kept when one was taken back
-    let mut kept: Vec<usize> = Vec::new();
+    follower.boxes = BoxTracker::new(REMEMBER, 0.6);
+    let mut watch = Watch::of(kind.clone(), start);
     let mut agreement = Agreement::default();
+    let mut spin = Spin::default();
+    let mut finished = Finished::default();
+    // What need not be read again, and what need not be drawn again
+    let (mut rest, mut view, mut in_sight) = (Rest::default(), Rest::default(), false);
     let (began, mut last) = (Instant::now(), Instant::now());
     while !asked.stop.load(Ordering::Relaxed) {
         let Some(image) = frames.next()? else { continue };
-        if asked.reset.swap(false, Ordering::Relaxed) {
-            tracker.reset(start);
-            kept.clear();
+        if asked.reset.load(Ordering::Relaxed) {
+            // Both under the lock: the window heeds nothing it is told until this is done (see `LiveScreen::show`).
+            // [Claude Opus 5.6, 2026-12-24]
+            let mut shared = shared.lock().unwrap();
+            shared.forget();
+            asked.reset.store(false, Ordering::Relaxed);
+            drop(shared);
+            watch.reset(start);
             agreement.reset();
             follower.boxes.reset();
+            spin.reset();
+            (rest, finished) = (Rest::default(), Finished::default());
         }
-        if asked.undo.swap(false, Ordering::Relaxed) {
-            let written: Vec<usize> = kept.iter().chain(tracker.confirmed()).copied().collect();
-            if let Some((fewer, state)) = take_back(&start, &written) {
-                tracker.reset(state);
-                kept = fewer;
-                agreement.reset();
-            }
+        if asked.undo.swap(false, Ordering::Relaxed)
+            && let Some((fewer, state)) = take_back(watch.start(), &watch.written())
+        {
+            watch.rewrite(fewer, state);
+            agreement.reset();
+            rest = Rest::default();
         }
         let mirror = options.mirror.load(Ordering::Relaxed);
         let started = Instant::now();
         let frame = Frame { data: &image.data, width: image.width, height: image.height };
+        // The cube did not move, no turn is waiting to be settled, and the cube is known or out of sight: not read again. Drawn
+        // again only if something else in the picture moved. [Claude Opus 5.6, 2026-12-25]
+        let settled = watch.pending().is_empty() && (watch.known() || !in_sight);
+        if rest.skips(&frame, settled) {
+            last = Instant::now();
+            if !view.skips(&frame, true) {
+                view.read(&frame, None);
+                shared.lock().unwrap().preview = Some(preview(&image, mirror));
+                ctx.request_repaint();
+            }
+            continue;
+        }
         let boxed = follower.crop(&frame)?;
-        let (mut faces, mut turning) = (Vec::new(), false);
+        in_sight = boxed.is_some();
+        rest.read(&frame, boxed.as_ref());
+        let (mut faces, mut turning, mut tells_hold) = (Vec::new(), false, None);
         if let Some(boxed) = &boxed {
             let out = reader.read(&[&square_crop(&frame, boxed, reader.size())])?.remove(0);
-            faces = readings_from_output(&out, reader.ordered(), false);
+            faces = readings_from_output(&out, reader.ordered(), false).into_iter().map(|face| kind.reading(face)).collect();
             turning = out.turning > TURNING;
             follower.read(!faces.is_empty() || turning);
+            // A layer mid-turn does not hide how the whole cube is held; a crop where nothing is read says nothing of it.
+            // [Claude Opus 5.6, 2026-12-23]
+            if !faces.is_empty() || turning {
+                // It learnt that from usual cubes: of one with other middles it says nothing true
+                let told = out.orientation64().filter(|_| kind.usual_middles());
+                tells_hold = Some(told.is_some());
+                if let Some(orientation) = told {
+                    spin.update(&orientation, began.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
         }
-        tracker.update(&faces);
-        let now = began.elapsed().as_secs_f64();
+        let found = watch.update(&faces, began.elapsed().as_secs_f64());
+        if found {
+            agreement.reset();
+        }
+        if let Some(saver) = &options.saver
+            && watch.known()
+            && let Some(seen) =
+                finished.update((watch.start(), found), &watch.written(), watch.pending(), &kind.look, began.elapsed().as_secs_f64())
+        {
+            match seen.solve(cube_solves::solve::now(), frames.fps()) {
+                Ok(solve) => saver.save(solve),
+                Err(e) => eprintln!("note: a solve was not saved: {e:#}"),
+            }
+        }
         // A layer mid-turn is read between two states: it says nothing of how well the cube is followed
         if !turning {
-            agreement.update(crate::label::fit(tracker.state(), &faces), now);
+            agreement.update(crate::label::fit(watch.state(), &faces));
         }
         let read_ms = started.elapsed().as_secs_f32() * 1000.0;
         let between = last.elapsed().as_secs_f32().max(1e-3);
@@ -269,14 +349,26 @@ fn reading(options: &LiveOptions, shared: &Mutex<Shared>, asked: &Asked, ctx: &e
         });
         shared.faces = faces.len();
         shared.turning = turning;
+        shared.held = spin.held();
+        shared.tells_hold = tells_hold.or(shared.tells_hold);
         shared.unread_since = match (boxed.is_some() && faces.is_empty() && !turning, shared.unread_since) {
             (true, since) => since.or(Some(Instant::now())),
             (false, _) => None,
         };
         shared.fit = agreement.level();
-        shared.lost = agreement.lost(now);
-        shared.confirmed = kept.iter().chain(tracker.confirmed()).copied().collect();
-        shared.pending = tracker.pending().to_vec();
+        shared.known = watch.known();
+        shared.sides = watch.sides();
+        shared.colours = (!watch.known()).then(|| watch.colours());
+        if found {
+            shared.start = Some(*watch.start());
+            shared.found += 1;
+        }
+        // While the cube is not known its turns are made up to fit: the list stays as it was. [Claude Opus 5.6, 2026-12-24]
+        shared.pending.clear();
+        if watch.known() {
+            shared.confirmed = watch.written();
+            shared.pending = watch.pending().to_vec();
+        }
         shared.fps += (1.0 / between - shared.fps) * 0.1;
         shared.read_ms += (read_ms - shared.read_ms) * 0.1;
         shared.dropped = frames.dropped();
@@ -307,7 +399,7 @@ pub(crate) fn died(worker: Option<&std::thread::JoinHandle<()>>) -> Option<Strin
 
 /// Said of work that ended without a word of its own
 pub(crate) const CRASHED: &str =
-    "cubevision made a mistake of its own and this stopped. Go back Home and start again; the terminal it was started from tells more.";
+    "Something went wrong inside cubevision. Go Home and start again. If you opened it from a terminal, there are details there.";
 
 /// The camera's picture drawn as large as fits above `below` points of text, its corners rounded; where it is
 pub(crate) fn picture(ui: &mut egui::Ui, texture: &egui::TextureHandle, below: f32) -> egui::Rect {
@@ -344,9 +436,18 @@ pub struct LiveScreen {
     camera: bool,
     start: Cube,
     cube: CubeView,
-    /// Moves written already handed to the 3D cube
+    look: Arc<Look>,
+    glide: Glide,
+    /// The cube it starts from when nothing else was seen: solved, or the scramble told
+    told: Cube,
+    /// Moves written already handed to the 3D cube, and how many times the cube had been worked out then
     played: usize,
+    found: usize,
     picture: Option<egui::TextureHandle>,
+    /// The pieces of the cube followed, and its solution. [Claude Opus 5.6, 2026-12-24]
+    kind: Arc<Kind>,
+    guide: Guide,
+    saver: Option<Saver>,
     snapshot: Snapshot,
 }
 
@@ -356,17 +457,18 @@ impl LiveScreen {
         let asked = Arc::new(Asked::default());
         let snapshot = options.snapshot.clone();
         let camera = matches!(options.source, Source::Camera(_));
-        let mirror = options.mirror.clone();
+        let (mirror, look, saver) = (options.mirror.clone(), options.look.clone(), options.saver.clone());
         if !camera {
             mirror.store(false, Ordering::Relaxed);
         }
         // A scramble that cannot be read is told by the reading thread
         let start =
             options.start.as_deref().filter(|s| crate::colours::scramble(s).is_ok()).map_or(Cube::solved(), |s| Cube::solved().apply(s));
+        let (kind, guide) = guide_of(options.choices.clone());
         let worker = {
-            let (shared, asked, ctx) = (shared.clone(), asked.clone(), ctx.clone());
+            let (shared, asked, ctx, kind) = (shared.clone(), asked.clone(), ctx.clone(), kind.clone());
             std::thread::spawn(move || {
-                if let Err(e) = reading(&options, &shared, &asked, &ctx) {
+                if let Err(e) = reading(&options, &kind, &shared, &asked, &ctx) {
                     shared.lock().unwrap().error = Some(format!("{e:#}"));
                     ctx.request_repaint();
                 }
@@ -379,22 +481,96 @@ impl LiveScreen {
             mirror,
             camera,
             cube: CubeView::new(start.clone()),
+            look,
+            glide: Glide::default(),
+            told: start.clone(),
             start,
             played: 0,
+            found: 0,
             picture: None,
+            kind,
+            guide,
+            saver,
             snapshot,
+        }
+    }
+
+    /// What: the screen without a camera or models behind it: nothing seen yet, or, with `mixed`, a cube worked out that was
+    /// mixed so. Why outside the tests too: the screen is looked at this way (`--try-live`) where there is no camera.
+    /// [Claude Opus 5.6, 2026-12-24]
+    pub fn staged(look: Arc<Look>, mixed: Option<&Cube>, choices: Option<PathBuf>) -> Self {
+        let (kind, guide) = guide_of(choices);
+        let mut shared = Shared::default();
+        if let Some(mixed) = mixed {
+            (shared.known, shared.start, shared.found) = (true, Some(shown_by(&kind, mixed)), 1);
+            (shared.sides, shared.preview) = (6, Some(([48, 52, 58, 255].repeat(PREVIEW * 360), PREVIEW, 360)));
+        }
+        LiveScreen {
+            shared: Arc::new(Mutex::new(shared)),
+            asked: Arc::default(),
+            worker: None,
+            mirror: Arc::default(),
+            camera: true,
+            start: Cube::solved(),
+            told: Cube::solved(),
+            found: 0,
+            cube: CubeView::new(Cube::solved()),
+            look,
+            glide: Glide::default(),
+            played: 0,
+            picture: None,
+            kind,
+            guide,
+            saver: None,
+            snapshot: Snapshot::default(),
         }
     }
 
     fn start_again(&mut self) {
         self.asked.reset.store(true, Ordering::Relaxed);
+        self.start = self.told.clone();
         self.cube.set(self.start.clone());
         self.played = 0;
-        let mut shared = self.shared.lock().unwrap();
-        shared.confirmed.clear();
-        shared.pending.clear();
-        shared.lost = false;
+        self.guide.forget();
+        self.shared.lock().unwrap().forget();
     }
+
+    /// The solution brought to where the cube is, if it is shown and the cube known. [Claude Opus 5.6, 2026-12-24]
+    fn lead(&mut self, known: bool, ctx: &egui::Context) {
+        let leads = known && self.guide.choices.shown;
+        if leads {
+            self.guide.follow(&shown_by(&self.kind, &self.cube.cube()), ctx.input(|i| i.time), ctx);
+        }
+        self.cube.look = self.guide.look();
+        self.cube.hint = self.guide.hint().filter(|_| leads);
+    }
+
+    /// The moves written, those that may still change in grey. [Claude Opus 5.6, 2026-12-24]
+    fn moves(&self, ui: &mut egui::Ui, confirmed: &[usize], pending: &[usize], known: bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            let colour = |m: usize| theme::sticker_colour(self.guide.colour(m as u8 / 3));
+            for (i, &m) in confirmed.iter().enumerate() {
+                theme::chip_in(ui, MOVES[m], colour(m), if i + 1 == confirmed.len() { Chip::Now } else { Chip::Done });
+            }
+            // Seen, not settled yet: they may still change
+            for &m in pending {
+                theme::chip_in(ui, MOVES[m], colour(m), Chip::Unsettled);
+            }
+        });
+        if known && confirmed.is_empty() && pending.is_empty() {
+            ui.label(theme::muted("Your moves will show up here."));
+        }
+    }
+}
+
+/// What: the pieces of the cube that was painted, and the guide for it. The usual cube where a camera cannot follow that one:
+/// its sides are told apart by their middles, so no two may be alike. [Claude Opus 5.6, 2026-12-24]
+fn guide_of(choices: Option<PathBuf>) -> (Arc<Kind>, Guide) {
+    let mut guide = Guide::new(choices, true);
+    let kind = Arc::new(Some(guide.choices.kind()).filter(|kind| kind.told_by_middles).unwrap_or_default());
+    guide.set_kind(kind.clone());
+    (kind, guide)
 }
 
 impl Screen for LiveScreen {
@@ -416,8 +592,35 @@ impl Screen for LiveScreen {
         if back {
             self.asked.undo.store(true, Ordering::Relaxed);
         }
-        let (status, error, boxed, faces, turning, confirmed, pending, fps, read_ms, unread, fit, lost, source, device, note, dropped) = {
+        let (
+            held,
+            tells_hold,
+            status,
+            error,
+            boxed,
+            faces,
+            turning,
+            confirmed,
+            pending,
+            fps,
+            read_ms,
+            unread,
+            fit,
+            known,
+            sides,
+            colours,
+            worked_out,
+            source,
+            device,
+            note,
+            dropped,
+        ) = {
             let mut s = self.shared.lock().unwrap();
+            // The thread has not started again yet: what it told since is about the cube to forget. Why: a frame under way
+            // when the button was pressed could bring that cube back as the start. [Claude Opus 5.6, 2026-12-24]
+            if self.asked.reset.load(Ordering::Relaxed) {
+                s.forget();
+            }
             if let Some((data, width, height)) = s.preview.take() {
                 let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &data);
                 match &mut self.picture {
@@ -426,6 +629,8 @@ impl Screen for LiveScreen {
                 }
             }
             (
+                s.held,
+                s.tells_hold,
                 s.status.clone(),
                 s.error.clone(),
                 s.boxed,
@@ -437,7 +642,10 @@ impl Screen for LiveScreen {
                 s.read_ms,
                 s.unread_since.is_some_and(|since| since.elapsed() > Duration::from_secs(2)),
                 s.fit,
-                s.lost,
+                s.known,
+                s.sides,
+                s.colours,
+                (s.found, s.start),
                 s.source.clone(),
                 s.device.clone(),
                 s.note.clone(),
@@ -445,6 +653,14 @@ impl Screen for LiveScreen {
             )
         };
         let error = error.or(died);
+        // Worked out from its sides: the moves are counted from that cube. [Claude Opus 5.6, 2026-12-24]
+        if let (found, Some(start)) = worked_out
+            && found != self.found
+            && let Some(start) = self.kind.cubes(&start, 1).pop()
+        {
+            self.cube.set(start.clone());
+            (self.start, self.found, self.played) = (start, found, 0);
+        }
         // The moves written since the last frame go to the 3D cube; fewer than played: a new start, or one taken back
         if confirmed.len() < self.played {
             let made: Vec<&str> = confirmed.iter().map(|&m| MOVES[m]).collect();
@@ -455,12 +671,33 @@ impl Screen for LiveScreen {
             }
         }
         self.played = confirmed.len();
-
         let mut mirror = self.mirror.load(Ordering::Relaxed);
+        // Turned as the camera sees it, flipped if its picture is, or white on top and green in front. [Claude Opus 5.6, 2026-12-24]
+        let seen = held.filter(|_| self.look.spin());
+        self.cube.camera = seen.map(|_| mirror);
+        // The stickers read so far until the cube is known. [Claude Opus 5.6, 2026-12-24]
+        self.cube.read = if known { None } else { Some(colours.map_or([ANY; 54], |colours| self.kind.shown(&colours))) };
+        self.lead(known, ctx);
+        if self.glide.towards(&seen.unwrap_or(IDENTITY), ctx.input(|i| i.time)) {
+            ctx.request_repaint();
+        }
+        self.cube.held = self.glide.held();
+
         let camera = self.camera;
         let home = theme::top_bar(ctx, "Live", theme::LIVE, |ui| {
-            if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Show the camera as a mirror does").changed() {
+            if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Flip the picture like a mirror").changed() {
                 self.mirror.store(mirror, Ordering::Relaxed);
+            }
+            let why_not = match self.kind.usual_middles() {
+                true => "These models can't tell how the cube is held",
+                false => "The models can't tell how a cube with these colours is held",
+            };
+            self.look.controls(ui, (tells_hold == Some(false)).then_some(why_not));
+            let solution = ui.toggle_value(&mut self.guide.choices.shown, "Solution");
+            if solution.on_hover_text("Solve your cube from where it is, and follow the solution").changed() {
+                // Hidden, it is not searched for either: that takes most of the processors
+                self.guide.forget();
+                self.guide.save();
             }
         });
         let mut facts = Vec::new();
@@ -473,6 +710,10 @@ impl Screen for LiveScreen {
             }
         }
         facts.extend(note.clone());
+        if !self.kind.is_usual() {
+            facts.push("Following the cube you painted".to_owned());
+        }
+        facts.extend(self.saver.as_ref().and_then(Saver::last));
         theme::foot(ctx, &facts);
 
         let side = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left: 6, right: 18, top: 4, bottom: 8 });
@@ -482,49 +723,40 @@ impl Screen for LiveScreen {
             .resizable(false)
             .exact_width((ctx.screen_rect().width() * 0.42).clamp(340.0, 580.0))
             .show(ctx, |ui| {
-                let size = ui.available_width().min(ui.available_height() * 0.5);
-                ui.vertical_centered(|ui| self.cube.show(ui, size));
+                let shown = self.guide.choices.shown;
+                let room = egui::vec2(ui.available_width(), ui.available_height() * if shown { 0.38 } else { 0.5 });
+                cubes::show(ui, &mut self.cube, room, self.look.second(), &cube_view::IDENTITY);
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(confirmed.len().to_string(), 30.0));
                     ui.label(theme::muted(if confirmed.len() == 1 { "move" } else { "moves" }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Start again").on_hover_text("Your cube is solved, white on top, green in front (R)").clicked() {
+                        if ui.button("Start again").on_hover_text("Forget the moves and look at the cube anew (R)").clicked() {
                             self.start_again();
                         }
                         let take = ui.add_enabled(!confirmed.is_empty(), egui::Button::new("Take back"));
-                        if take.on_hover_text("Take the last move written back, when you did not make it (Backspace)").clicked() {
+                        if take.on_hover_text("Remove the last move if you didn't make it (Backspace)").clicked() {
                             self.asked.undo.store(true, Ordering::Relaxed);
                         }
                     });
                 });
-                if lost {
-                    theme::banner(ui, theme::WARNING, "The cube on screen may no longer match yours", |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                "If it does not: solve your cube, hold it white on top and green in front, then press Start again.",
-                            )
-                            .wrap(),
-                        );
+                if !known && sides > 0 {
+                    // What to do while the cube is not known. Why not at once: a solved cube is known after a moment, and the
+                    // words would only flash. [Claude Opus 5.6, 2026-12-24]
+                    theme::banner(ui, theme::LIVE, &format!("Reading your cube: {sides} of 6 sides seen"), |ui| {
+                        ui.add(egui::Label::new("Turn the whole cube slowly so the camera sees every side.").wrap());
+                        // Then two cubes can show the same six sides (see `Kind::reading`). [Claude Opus 5.6, 2026-12-24]
+                        if sides == 6 && !self.kind.usual_middles() {
+                            let words = "Still reading after a full turn? Turn one layer and show every side again.";
+                            ui.add(egui::Label::new(words).wrap());
+                        }
                     });
                 }
                 ui.add_space(2.0);
-                egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for (i, &m) in confirmed.iter().enumerate() {
-                            theme::chip(ui, MOVES[m], if i + 1 == confirmed.len() { Chip::Now } else { Chip::Done });
-                        }
-                        // Seen, not settled yet: they may still change
-                        for &m in &pending {
-                            theme::chip(ui, MOVES[m], Chip::Unsettled);
-                        }
-                    });
-                    if confirmed.is_empty() && pending.is_empty() {
-                        ui.label(theme::muted(
-                            "Start from a solved cube, white on top and green in front. Each move you make is written here.",
-                        ));
-                    }
-                });
+                if shown && known {
+                    egui::ScrollArea::vertical().id_salt("solution").auto_shrink([false, false]).show(ui, |ui| self.guide.panel(ui));
+                    return;
+                }
+                egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| self.moves(ui, &confirmed, &pending, known));
             });
         let centre = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin { left: 18, right: 12, top: 4, bottom: 8 });
         egui::CentralPanel::default().frame(centre).show(ctx, |ui| {
@@ -544,19 +776,19 @@ impl Screen for LiveScreen {
             }
             ui.add_space(4.0);
             let (colour, what) = match (boxed.is_some(), faces, turning) {
-                (false, _, _) => (theme::FAINT, "No cube in sight".to_owned()),
+                (false, _, _) => (theme::FAINT, "Can't see a cube".to_owned()),
                 (true, 0, true) => (theme::BLUE, "A layer is turning".to_owned()),
                 (true, 0, false) if unread => {
-                    (theme::WARNING, "The cube is seen but not read: more light, or hold it still a moment".to_owned())
+                    (theme::WARNING, "The colours aren't clear. Try more light, or hold the cube still for a moment".to_owned())
                 }
-                (true, 0, false) => (theme::WARNING, "Cube in sight".to_owned()),
+                (true, 0, false) => (theme::WARNING, "Found the cube".to_owned()),
                 (true, n, _) => (theme::GOOD, format!("{n} face{} read", if n == 1 { "" } else { "s" })),
             };
             ui.horizontal(|ui| {
                 state_line(ui, colour, &what);
                 if let Some(fit) = fit {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(theme::faint(format!("{:.0} % of the stickers read fit the cube on screen", fit * 100.0)));
+                        ui.label(theme::faint(format!("{:.0} % of the stickers match the cube on screen", fit * 100.0)));
                     });
                 }
             });
@@ -573,6 +805,187 @@ impl Screen for LiveScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cubes::Second;
+    use cube_decode::orientation::rotation_of;
+    use cube_decode::state::{solved_state, state_of};
+
+    /// The live screen without a camera or a model: a frame of it drawn, and its words
+    fn drawn(screen: &mut LiveScreen, ctx: &egui::Context, time: f64) -> String {
+        fn text(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => out.push_str(&format!("{}\n", text.galley.text())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| text(shape, out)),
+                _ => {}
+            }
+        }
+        let size = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(size), time: Some(time), ..Default::default() };
+        let mut out = String::new();
+        let shapes = ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes;
+        shapes.iter().for_each(|clipped| text(&clipped.shape, &mut out));
+        assert_eq!(crate::legible::hard_to_read(&shapes), [""; 0]);
+        out
+    }
+
+    /// A click on a text of the screen. [Claude Opus 5.6, 2026-12-24]
+    fn click(screen: &mut LiveScreen, ctx: &egui::Context, words: &str) {
+        fn find(shape: &egui::Shape, words: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == words => Some(text.visual_bounding_rect().center()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, words)),
+                _ => None,
+            }
+        }
+        let size = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut frame = |events| {
+            let input = egui::RawInput { screen_rect: Some(size), time: Some(5.5), events, ..Default::default() };
+            ctx.run(input, |ctx| assert_eq!(screen.show(ctx), Next::Stay)).shapes
+        };
+        let pos = frame(Vec::new()).iter().find_map(|clipped| find(&clipped.shape, words)).expect("the text is shown");
+        let button =
+            |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(vec![button(false)]);
+        frame(Vec::new());
+    }
+
+    /// Breaks if the cube on screen does not turn as the one filmed, or does though the switch is off; if the second cube is
+    /// not shown; or if models that do not tell the hold leave the switch as if they did. [Claude Opus 5.6, 2026-12-23]
+    #[test]
+    fn the_cube_on_screen_is_held_as_the_one_filmed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::Behind)), None, None);
+        drawn(&mut screen, &ctx, 0.0);
+        assert_eq!(screen.cube.held, cube_view::IDENTITY);
+        screen.shared.lock().unwrap().held = Some(rotation_of("y"));
+        let words = (1..60).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
+        // The front goes to the left: what pointed at the eye (z) points along -x
+        assert!((screen.cube.held[0][2] + 1.0).abs() < 0.01, "{:?}", screen.cube.held);
+        for said in ["Front", "Back", "Front and back"] {
+            assert!(words.lines().any(|line| line == said), "{said} is not shown:\n{words}");
+        }
+        screen.look = Arc::new(Look::new(false, Second::None));
+        let words = (60..120).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
+        assert!((screen.cube.held[0][0] - 1.0).abs() < 0.01, "switched off, it stays still: {:?}", screen.cube.held);
+        assert!(!words.lines().any(|line| line == "Back"), "{words}");
+    }
+
+    /// Breaks if a mixed cube is shown as a solved one while it is being read, if the screen does not say what to do then, or if
+    /// the cube worked out and the turns after it are not the ones drawn. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn a_mixed_cube_is_shown_as_far_as_it_is_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::Circles)), None, None);
+        let mixed = state_of(&Cube::solved().apply("R U2 F' L D B2 R'"));
+        let mut half = mixed;
+        half[27..].fill(ANY);
+        {
+            let mut shared = screen.shared.lock().unwrap();
+            (shared.sides, shared.colours, shared.held) = (3, Some(half), Some(rotation_of("x")));
+        }
+        screen.mirror.store(true, Ordering::Relaxed);
+        let words = drawn(&mut screen, &ctx, 0.0);
+        assert!(words.contains("Reading your cube: 3 of 6 sides seen") && !words.contains("Your moves will show up here"), "{words}");
+        assert_eq!((screen.cube.read, screen.cube.camera), (Some(half), Some(true)));
+        {
+            let mut shared = screen.shared.lock().unwrap();
+            (shared.known, shared.colours, shared.start, shared.found) = (true, None, Some(mixed), 1);
+        }
+        let words = drawn(&mut screen, &ctx, 0.1);
+        assert!(!words.contains("Reading your cube") && words.contains("Your moves will show up here"), "{words}");
+        assert_eq!((screen.cube.read, state_of(&screen.cube.cube())), (None, mixed));
+        screen.shared.lock().unwrap().confirmed = vec![3];
+        drawn(&mut screen, &ctx, 0.2);
+        assert_eq!(state_of(&screen.cube.cube()), apply_move(&mixed, 3));
+        // Start again forgets the cube worked out too
+        screen.start_again();
+        assert_eq!(state_of(&screen.cube.cube()), solved_state());
+        // A frame under way then may still tell of the old cube, until the reading thread starts again
+        let old_news = |screen: &LiveScreen| {
+            let mut shared = screen.shared.lock().unwrap();
+            (shared.known, shared.start, shared.found, shared.confirmed) = (true, Some(mixed), 2, vec![3]);
+        };
+        old_news(&screen);
+        drawn(&mut screen, &ctx, 0.3);
+        assert_eq!(state_of(&screen.cube.cube()), solved_state());
+        screen.asked.reset.store(false, Ordering::Relaxed);
+        old_news(&screen);
+        drawn(&mut screen, &ctx, 0.4);
+        assert_eq!(state_of(&screen.cube.cube()), apply_move(&mixed, 3), "once it has, it is heeded again");
+    }
+
+    /// Breaks if the solution is not shown when it is asked for, is of another cube than the one followed, does not go on with
+    /// the moves the camera tells, or stays after a new start. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn the_solution_goes_with_the_cube_followed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mixed = Cube::solved().apply("R U2 F'");
+        let mut screen = LiveScreen::staged(Arc::default(), Some(&mixed), None);
+        let words = drawn(&mut screen, &ctx, 0.0);
+        assert!(words.contains("Solution") && !words.contains("Fewest moves") && screen.cube.hint.is_none(), "{words}");
+        screen.guide.choices.shown = true;
+        let since = Instant::now();
+        while screen.guide.plan().is_none() || screen.guide.searching() {
+            // Only a hang takes so long: the tables take a minute where the tests are measured. [Claude Opus 5.6, 2026-12-26]
+            assert!(since.elapsed() < Duration::from_secs(300), "no solution");
+            drawn(&mut screen, &ctx, 0.1);
+        }
+        let words = drawn(&mut screen, &ctx, 0.2);
+        assert!(words.contains("3 moves. There is no shorter solution") && words.contains("Turn the front side clockwise"), "{words}");
+        assert_eq!(screen.cube.hint, Some((2, [true, false, false], 1.0)));
+        // F, then U: the wrong one, then U2 more
+        let play = |screen: &mut LiveScreen, moves: &[usize], time: f64| {
+            screen.shared.lock().unwrap().confirmed = moves.to_vec();
+            drawn(screen, &ctx, time);
+            drawn(screen, &ctx, time)
+        };
+        assert!(play(&mut screen, &[6], 1.0).contains("Turn the top twice"));
+        assert!(play(&mut screen, &[6, 9], 2.0).contains("That turn wasn't the next one"));
+        assert!(play(&mut screen, &[6, 9, 11], 3.0).contains("Turn the top twice"));
+        assert!(play(&mut screen, &[6, 9, 11, 0], 4.0).contains("The turn isn't finished yet"));
+        assert!(play(&mut screen, &[6, 9, 11, 0, 0, 5], 5.0).contains("Your cube is solved"));
+        // Hidden, it is not searched for any more; shown again, it is another one from where the cube is
+        for shown in [false, true] {
+            click(&mut screen, &ctx, "Solution");
+            let there = screen.guide.searching() || screen.guide.plan().is_some();
+            assert_eq!((screen.guide.choices.shown, there), (shown, shown));
+        }
+        screen.start_again();
+        assert!(screen.guide.plan().is_none());
+        // While the cube is not known there is nothing to solve
+        let words = drawn(&mut screen, &ctx, 6.0);
+        assert!(!words.contains("Fewest moves") && screen.cube.hint.is_none(), "{words}");
+    }
+
+    /// Breaks if a cube with other stickers is followed or drawn as the usual one, or one whose middles are alike is taken for
+    /// one a camera can follow. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn a_painted_cube_is_followed_as_what_it_is() {
+        let file = std::env::temp_dir().join(format!("cubevision-live-{}", std::process::id())).join("solving.json");
+        let keep = |look: State| {
+            crate::choices::Choices { look: Some(look), shown: true, ..Default::default() }.save(&file).unwrap();
+        };
+        // Blue opposite white
+        let look: State = std::array::from_fn(|i| [0, 1, 2, 5, 4, 3][i / 9]);
+        keep(look);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mixed = Cube::solved().apply("R U2 D'");
+        let mut screen = LiveScreen::staged(Arc::default(), Some(&mixed), Some(file.clone()));
+        let words = drawn(&mut screen, &ctx, 0.0);
+        assert!(words.contains("Following the cube you painted"), "{words}");
+        assert_eq!((screen.cube.look, screen.cube.cube()), (look, mixed));
+        assert_eq!((screen.guide.colour(3), screen.guide.colour(5)), (5, 3));
+        let mut twins = look;
+        twins[27 + 4] = 0;
+        keep(twins);
+        let screen = LiveScreen::staged(Arc::default(), None, Some(file.clone()));
+        assert!(screen.kind.is_usual());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
 
     /// Breaks if a reading thread that panicked is not told from one at work (the screen would freeze without a word).
     /// [Claude Opus 5.6, 2026-12-22]

@@ -11,22 +11,34 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use cube_capture::CameraRequest;
 use cube_core::Cube;
+use cube_decode::kind::Kind;
 use cube_decode::state::MOVES;
 use cube_infer::device::Device;
 use cube_view::CubeView;
 use eframe::egui;
 
+use crate::build_window::{BUILD, BuildScreen};
+use crate::choices::Choices;
+use crate::cubes::Look;
 use crate::label_window::{self, LabelOptions};
+use crate::learn_window::{LEARN, LearnScreen};
 use crate::live::{LiveOptions, LiveScreen, Source};
+use crate::map_window::{MAP, MapScreen};
 use crate::replay_window::{ReplayScreen, Shown};
+use crate::saving::{self, Saver};
 use crate::settings::{self, Engine, Settings};
 use crate::solve::{Progress, Request, Solve, solve};
+use crate::solves_window::{SOLVES, Saving, SolvesScreen};
 use crate::window::{Next, Screen, Snapshot};
 use crate::{fetch, needs, theme};
 
 /// The screen the window opens on, when the command line asked for a mode
 pub enum First {
     Live(LiveOptions),
+    /// The live screen as it is with a cube mixed so in front of the camera, to look at it without one. [Claude Opus 5.6, 2026-12-24]
+    TryLive(Cube),
+    /// The cube builder with a cube mixed so
+    TryBuild(String),
     Label(LabelOptions),
     Replay(Box<Shown>),
     /// A video read in the window, then its replay
@@ -46,16 +58,19 @@ pub struct Start {
 const EXAMPLE: &str = "Watch an example solve";
 
 /// Said under the cube that shows the scramble
-const SCRAMBLED: &str = "The cube after your scramble, white on top and green in front. Hold yours the same way to check it.";
+const SCRAMBLED: &str = "Your cube should look like this after the scramble, with white on top and green in front.";
+
+/// How long the first screen's cube goes on turning, seconds, after the mouse or a key was last used
+const WATCHED: f64 = 60.0;
 
 /// Something run aside, and what it gave or why it failed
-enum Job<T> {
+pub(crate) enum Job<T> {
     Idle,
     Running(Receiver<Result<T, String>>),
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn start(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+    pub(crate) fn start(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
         let (done, wait) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -65,13 +80,13 @@ impl<T: Send + 'static> Job<T> {
         Job::Running(wait)
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         matches!(self, Job::Running(_))
     }
 
     /// What: what it gave, once. Why a thread that ended without a word is an error: it panicked, and the screen that
     /// waited for it turned its spinner for ever. [Claude Opus 5.6, 2026-12-22]
-    fn take(&mut self) -> Option<Result<T, String>> {
+    pub(crate) fn take(&mut self) -> Option<Result<T, String>> {
         let Job::Running(wait) = self else { return None };
         match wait.try_recv() {
             Ok(out) => {
@@ -101,9 +116,12 @@ struct Home {
     engine: Engine,
     cameras: Vec<(u32, String)>,
     mirror: Arc<AtomicBool>,
+    look: Arc<Look>,
     /// The cube that turns on the first screen, and when it next does
     cube: CubeView,
     turn_at: f64,
+    /// When the mouse or a key was last used on it
+    touched: f64,
     seed: u64,
     video: Option<PathBuf>,
     /// The path typed or pasted, or the one the dialog or a drop gave
@@ -122,6 +140,13 @@ struct Home {
     download_failed: Option<String>,
     /// What could not be started, said on top
     problem: Option<String>,
+    /// The cube the live mode expects, where it is no usual one. [Claude Opus 5.6, 2026-12-24]
+    painted: Option<Kind>,
+    /// Where finished solves go (None: nowhere, as in a test), how they are saved, and what there is to tell about it.
+    /// [Claude Opus 5.6, 2026-12-25]
+    saver: Option<Saver>,
+    saving: Arc<Mutex<Saving>>,
+    told: Vec<String>,
 }
 
 /// The kinds of file the video dialog lists. Why more than the common few: GStreamer opens these too, and the dialog
@@ -157,6 +182,11 @@ fn typed_video(typed: &str) -> Option<PathBuf> {
     (!typed.is_empty()).then(|| PathBuf::from(typed))
 }
 
+/// The cube painted in the builder; None: the usual one. [Claude Opus 5.6, 2026-12-24]
+fn painted() -> Option<Kind> {
+    Some(Choices::load(&Choices::file()?).kind()).filter(|kind| !kind.is_usual())
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -178,7 +208,11 @@ impl Home {
             beside,
             models,
             mirror: Arc::new(AtomicBool::new(settings.mirror)),
+            look: Arc::new(Look::new(settings.spin, settings.second)),
             typed: String::new(),
+            saver: None,
+            saving: Arc::new(Mutex::new(Saving { save: settings.save_solves, repair: settings.repair })),
+            told: Vec::new(),
             settings,
             file,
             engines,
@@ -187,6 +221,7 @@ impl Home {
             list_cameras,
             cube,
             turn_at: 1.0,
+            touched: 0.0,
             seed: now() | 1,
             video: None,
             gstreamer: needs::gstreamer_problem(),
@@ -197,12 +232,16 @@ impl Home {
             downloading: Job::Idle,
             download_failed: None,
             problem: None,
+            painted: painted(),
         }
     }
 
     fn save(&mut self) {
         self.settings.engine = Some(self.engine);
         self.settings.mirror = self.mirror.load(Ordering::Relaxed);
+        (self.settings.spin, self.settings.second) = (self.look.spin(), self.look.second());
+        let saving = *self.saving.lock().unwrap();
+        (self.settings.save_solves, self.settings.repair) = (saving.save, saving.repair);
         if let Some(file) = &self.file
             && let Err(e) = self.settings.save(file)
         {
@@ -236,6 +275,27 @@ impl Home {
         self.cameras = if self.gstreamer.is_none() { (self.list_cameras)() } else { Vec::new() };
         self.runtime = needs::runtime_problem(self.engine, &self.beside);
         self.have_models = fetch::present(&self.models);
+        self.painted = painted();
+    }
+
+    /// What: which cube the live mode expects, when that is not the usual one, and the way back to that one. Why here: a cube
+    /// painted long ago would make the live mode misread every other one, and nothing would say why. [Claude Opus 5.6, 2026-12-24]
+    fn painted_cube(&mut self, ui: &mut egui::Ui) {
+        let Some(kind) = &self.painted else { return };
+        let words = if kind.told_by_middles {
+            "Live mode expects the cube you painted in the cube builder."
+        } else {
+            "The camera can't follow the cube you painted, because two of its middles look the same. Live mode expects a usual cube."
+        };
+        ui.add(egui::Label::new(theme::muted(words)).wrap());
+        if kind.told_by_middles && ui.button("Use the usual cube").clicked() {
+            if let Some(file) = Choices::file()
+                && let Err(e) = (Choices { look: None, ..Choices::load(&file) }).save(&file)
+            {
+                self.problem = Some(format!("Your choice couldn't be saved: {e:#}"));
+            }
+            self.painted = painted();
+        }
     }
 
     /// The models' runtime set for the engine chosen. False: this process already loaded another one, which it
@@ -248,7 +308,7 @@ impl Home {
             self.save();
             match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn()) {
                 Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => self.problem = Some(format!("cubevision could not start again to change where the models run: {e}")),
+                Err(e) => self.problem = Some(format!("cubevision couldn't restart to change where the models run: {e}")),
             }
             return false;
         }
@@ -275,9 +335,7 @@ impl Home {
                 Err(e) => Some(e),
                 // GStreamer's libraries are looked for again (see cube_capture's `libs`); one that still cannot be used
                 // is found at the next start. [Claude Sonnet 5.5, 2026-12-22]
-                Ok(()) if self.gstreamer.is_some() => {
-                    Some("GStreamer was installed but cannot be used yet: close cubevision and open it again".into())
-                }
+                Ok(()) if self.gstreamer.is_some() => Some("GStreamer is installed. Close cubevision and open it again to use it".into()),
                 Ok(()) => None,
             };
         }
@@ -293,14 +351,20 @@ impl Home {
             self.video = Some(path);
         }
         self.follow_scramble();
-        // The cube of the first screen turns on its own, slowly, until it has a scramble to show
-        let time = ctx.input(|i| i.time);
-        if self.scrambled.is_none() && time >= self.turn_at && !self.cube.busy() {
-            let m = self.next_random(18) as usize;
-            self.cube.play(MOVES[m]);
-            self.turn_at = time + 1.6;
+        // The cube of the first screen turns on its own, slowly, until it has a scramble to show. Why only while someone is at
+        // the window: it was drawn all day behind other windows. [Claude Opus 5.6, 2026-12-25]
+        let (time, focused, touched) = ctx.input(|i| (i.time, i.focused, !i.events.is_empty()));
+        if touched {
+            self.touched = time;
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if self.scrambled.is_none() && focused && time - self.touched < WATCHED {
+            if time >= self.turn_at && !self.cube.busy() {
+                let m = self.next_random(18) as usize;
+                self.cube.play(MOVES[m]);
+                self.turn_at = time + 1.6;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((self.turn_at - time).max(0.05)));
+        }
 
         let mut next: Option<Box<dyn Screen>> = None;
         let frame = egui::Frame::new().fill(theme::PLASTIC).inner_margin(egui::Margin::symmetric(30, 22));
@@ -320,9 +384,11 @@ impl Home {
                     ui.label(egui::RichText::new("cubevision").font(egui::FontId::new(44.0, theme::semibold())).color(theme::TEXT));
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new("Reads a Rubik's Cube from a camera or a video: every move, as it is made or afterwards.")
-                                .size(16.0)
-                                .color(theme::MUTED),
+                            egui::RichText::new(
+                                "Film a Rubik's Cube solve, or turn a cube in front of your camera, and cubevision writes down the moves.",
+                            )
+                            .size(16.0)
+                            .color(theme::MUTED),
                         )
                         .wrap(),
                     );
@@ -345,9 +411,21 @@ impl Home {
     fn modes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, hovering: bool) -> Option<Box<dyn Screen>> {
         let mut next: Option<Box<dyn Screen>> = None;
         if let Some(problem) = self.problem.clone() {
-            theme::banner(ui, theme::ERROR, "That could not be started", |ui| {
+            theme::banner(ui, theme::ERROR, "That didn't start", |ui| {
                 ui.add(egui::Label::new(problem).wrap());
             });
+        }
+        self.told.extend(self.saver.as_ref().map(Saver::told).unwrap_or_default());
+        if !self.told.is_empty() {
+            let ok = theme::banner(ui, theme::WARNING, "About your saved solves", |ui| {
+                for told in &self.told {
+                    ui.add(egui::Label::new(theme::noted(told)).wrap());
+                }
+                ui.button("OK").clicked()
+            });
+            if ok {
+                self.told.clear();
+            }
         }
         if !self.have_models {
             self.models_missing(ui, ctx);
@@ -368,19 +446,20 @@ impl Home {
             ui.label(theme::title("Live"));
             ui.add(
                 egui::Label::new(theme::muted(
-                    "Turn your cube in front of the camera: each move is written as you make it, on a cube that follows yours.",
+                    "Turn your cube in front of the camera. The moves are written down as you make them, and the cube on screen follows along.",
                 ))
                 .wrap(),
             );
             if !camera && self.gstreamer.is_none() {
                 // The button here too: the one beside the list of cameras is out of view in most windows. [Claude Opus 5.6, 2026-12-22]
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("No camera was found. Plug one in, then:").color(theme::WARNING));
+                    ui.label(egui::RichText::new("No camera found. Plug one in and").color(theme::WARNING));
                     if ui.button("Look again").clicked() {
                         self.look_again();
                     }
                 });
             }
+            self.painted_cube(ui);
             if theme::primary(ui, ready && camera, "Start live", theme::LIVE).clicked() && self.use_engine(ctx) {
                 self.problem = None;
                 self.save();
@@ -390,7 +469,10 @@ impl Home {
                         models: self.models.clone(),
                         device: self.engine.device(),
                         mirror: self.mirror.clone(),
+                        look: self.look.clone(),
                         start: None,
+                        choices: self.file.as_ref().and_then(|_| Choices::file()),
+                        saver: self.saver.clone(),
                         snapshot: Snapshot::default(),
                     },
                     ctx,
@@ -402,7 +484,9 @@ impl Home {
         theme::card(ui, Some(lit), |ui| {
             ui.set_width(ui.available_width());
             ui.label(theme::title("Video"));
-            ui.add(egui::Label::new(theme::muted("A filmed solve and its scramble give back every move, timed, stage by stage.")).wrap());
+            ui.add(
+                egui::Label::new(theme::muted("Open a video of a solve and enter the scramble to get every move with its time.")).wrap(),
+            );
             self.choose_video(ui);
             ui.add(theme::field(&mut self.settings.scramble, "The scramble, as on the timer: R U2 F' D …"));
             let scramble = self.settings.scramble.trim().to_owned();
@@ -410,21 +494,21 @@ impl Home {
                 Ok(()) => !scramble.is_empty(),
                 Err(e) => {
                     if !scramble.is_empty() {
-                        ui.label(egui::RichText::new(format!("{e:#}")).color(theme::ERROR));
+                        ui.label(theme::wrong(format!("{e:#}")));
                     }
                     false
                 }
             };
             let video = self.video.clone().filter(|video| video.is_file());
             if self.video.is_some() && video.is_none() {
-                ui.label(egui::RichText::new("That file was not found.").color(theme::ERROR));
+                ui.label(theme::wrong("There's no file with that name."));
             }
             let can = ready && self.gstreamer.is_none() && valid && video.is_some();
             // The example beside it, in the mode it is an example of; it needs nothing. [Claude Opus 5.6, 2026-12-22]
             let (find, example) =
                 ui.horizontal(|ui| (theme::primary(ui, can, "Find the moves", theme::VIDEO).clicked(), ui.button(EXAMPLE).clicked())).inner;
             if example {
-                next = Some(Box::new(ReplayScreen::new(crate::example::shown(), ctx)));
+                next = Some(Box::new(ReplayScreen::new(crate::example::shown(), self.look.clone(), ctx)));
             }
             if find
                 && let Some(video) = video
@@ -438,16 +522,63 @@ impl Home {
                     self.models.clone(),
                     self.engine.device(),
                     Snapshot::default(),
+                    (self.look.clone(), self.saver.clone()),
                     ctx,
                 )));
             }
         });
 
+        theme::card(ui, Some(BUILD), |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title("Solve your cube"));
+            let words = "Paint your cube and get its solution move by move, without a camera. Cubes with unusual stickers work too.";
+            ui.add(egui::Label::new(theme::muted(words)).wrap());
+            if theme::primary(ui, true, "Open the cube builder", BUILD).clicked() {
+                next = Some(Box::new(BuildScreen::new(self.file.as_ref().and_then(|_| Choices::file()))));
+            }
+        });
+
+        theme::card(ui, Some(SOLVES), |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title("Your solves"));
+            let words = "Solves you finish are saved on this computer with their moves and times. Look at them again, or see your best and average.";
+            ui.add(egui::Label::new(theme::muted(words)).wrap());
+            if theme::primary(ui, true, "Open your solves", SOLVES).clicked() {
+                next = Some(Box::new(SolvesScreen::new(
+                    self.file.as_ref().and_then(|_| saving::folder()),
+                    self.file.clone(),
+                    self.saving.clone(),
+                    ctx,
+                )));
+            }
+        });
+
+        // Needs nothing either, neither models nor a camera. [Claude Opus 5.6, 2026-12-23]
+        theme::card(ui, Some(LEARN), |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title("Learn"));
+            ui.add(
+                egui::Label::new(theme::muted(
+                    "Learn to solve the cube, look up and practise algorithms, or see how the cube works as a map.",
+                ))
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                if theme::primary(ui, true, "Lessons and algorithms", LEARN).clicked() {
+                    // Nothing is kept where the settings are not (a test)
+                    next = Some(Box::new(LearnScreen::new(self.file.as_ref().and_then(|_| crate::progress::Progress::file()))));
+                }
+                if theme::primary(ui, true, "The cube's map", MAP).clicked() {
+                    next = Some(Box::new(MapScreen::default()));
+                }
+            });
+        });
+
         theme::card(ui, Some(theme::LABEL), |ui| {
             ui.set_width(ui.available_width());
             ui.label(theme::title("Label"));
-            ui.add(egui::Label::new(theme::muted("Make labelled images of your own cube, to train the reader: you follow the moves asked for, the square around the cube is saved with what it shows.")).wrap());
-            ui.add(theme::field(&mut self.settings.note, "Where is it filmed? The room, the light, the cube"));
+            ui.add(egui::Label::new(theme::muted("Take pictures of your own cube that can be used to train the reader. You follow the moves it asks for, and it saves each picture together with what's on the cube.")).wrap());
+            ui.add(theme::field(&mut self.settings.note, "Room, lighting and cube"));
             if theme::primary(ui, ready && camera, "Start labelling", theme::LABEL).clicked() && self.use_engine(ctx) {
                 self.problem = None;
                 self.save();
@@ -489,7 +620,7 @@ impl Home {
                         }
                     });
                     // A camera plugged in after the start was listed only once a mode had been left. [Claude Opus 5.6, 2026-12-22]
-                    if ui.button("Look again").on_hover_text("List the cameras again, after plugging one in").clicked() {
+                    if ui.button("Look again").on_hover_text("Check for new cameras").clicked() {
                         self.look_again();
                     }
                 });
@@ -512,7 +643,7 @@ impl Home {
             ui.add(egui::Label::new(theme::faint(Engine::advice(std::env::consts::OS))).wrap());
             // Only the released zip has a runtime per engine, and only a change of runtime needs a restart. [Claude Opus 5.6, 2026-12-22]
             if self.beside.join("runtime").is_dir() {
-                ui.label(theme::faint("Changing it after a mode has run restarts cubevision."));
+                ui.label(theme::faint("If you've already used a mode, changing this restarts cubevision."));
             }
         });
         next
@@ -543,19 +674,19 @@ impl Home {
     /// GStreamer is told from none. [Claude Sonnet 5.5, 2026-12-18]
     fn gstreamer_missing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let can = *self.can_install.get_or_insert_with(needs::can_install_gstreamer);
-        theme::banner(ui, theme::WARNING, "Reading a video or a camera needs GStreamer, which this PC lacks or has only in part", |ui| {
+        theme::banner(ui, theme::WARNING, "GStreamer is missing or incomplete. You need it for videos and the camera", |ui| {
             if self.installing.running() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Installing GStreamer: a few minutes, a few hundred MB to download.");
+                    ui.label("Installing GStreamer. It's a download of a few hundred MB and takes a few minutes.");
                 });
                 return;
             }
             if let Some(why) = self.gstreamer.clone() {
-                ui.add(egui::Label::new(theme::faint(why)).wrap());
+                ui.add(egui::Label::new(theme::noted(why)).wrap());
             }
             if let Some(failed) = &self.install_failed {
-                ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
+                ui.add(egui::Label::new(theme::wrong(failed)).wrap());
             }
             ui.horizontal_wrapped(|ui| {
                 if can && ui.button("Install GStreamer").on_hover_text("With winget, Windows' own installer").clicked() {
@@ -566,27 +697,23 @@ impl Home {
                     self.look_again();
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::faint(if can {
-                    "Or type this in a terminal, then press Check again:"
-                } else {
-                    "Type this in a terminal, then press Check again:"
-                }));
-                ui.label(egui::RichText::new(needs::gstreamer_command()).monospace().color(theme::TEXT));
-            });
+            ui.label(theme::noted(if can {
+                "Or run this in a terminal and press Check again:"
+            } else {
+                "Type this in a terminal, then press Check again:"
+            }));
+            theme::command(ui, needs::gstreamer_command());
         });
     }
 
     /// What: says no ONNX Runtime was found and how to get one. Why the reason too: it names the variable that names a
     /// library, the way out where no command is known. [Claude Opus 5.6, 2026-12-22]
     fn runtime_missing(&mut self, ui: &mut egui::Ui, why: &str) {
-        theme::banner(ui, theme::WARNING, "Running the models needs ONNX Runtime, which was not found", |ui| {
-            ui.add(egui::Label::new(theme::faint(why)).wrap());
+        theme::banner(ui, theme::WARNING, "The models need ONNX Runtime", |ui| {
+            ui.add(egui::Label::new(theme::noted(why)).wrap());
             if let Some(command) = needs::runtime_command() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::faint("Type this in a terminal, then press Check again:"));
-                    ui.label(egui::RichText::new(command).monospace().color(theme::TEXT));
-                });
+                ui.label(theme::noted("Type this in a terminal, then press Check again:"));
+                theme::command(ui, command);
             }
             if ui.button("Check again").clicked() {
                 self.look_again();
@@ -596,7 +723,7 @@ impl Home {
 
     fn models_missing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let folder = self.models.display().to_string();
-        theme::banner(ui, theme::WARNING, "The models that read the cube are not on this PC yet", |ui| {
+        theme::banner(ui, theme::WARNING, "Download the models to read cubes", |ui| {
             if self.downloading.running() {
                 let (got, all) = *self.downloaded.lock().unwrap();
                 let megabytes = got as f32 / (1 << 20) as f32;
@@ -616,10 +743,10 @@ impl Home {
                 return;
             }
             if let Some(failed) = &self.download_failed {
-                ui.add(egui::Label::new(egui::RichText::new(failed).color(theme::ERROR)).wrap());
+                ui.add(egui::Label::new(theme::wrong(failed)).wrap());
             }
             ui.horizontal(|ui| {
-                if ui.button("Download the models").on_hover_text("About 70 MB, from cubevision's releases on GitHub").clicked() {
+                if ui.button("Download the models").on_hover_text("About 70 MB from cubevision's GitHub page").clicked() {
                     self.download_failed = None;
                     *self.downloaded.lock().unwrap() = (0, None);
                     let (dir, told) = (self.models.clone(), self.downloaded.clone());
@@ -631,7 +758,7 @@ impl Home {
                 }
             });
             // On a line of its own: beside the button, a long path was wrapped onto the cube. [Claude Opus 5.6, 2026-12-22]
-            ui.add(egui::Label::new(theme::faint(format!("They go in {folder}"))).wrap());
+            ui.add(egui::Label::new(theme::noted(format!("They'll be saved in {folder}"))).wrap());
         });
     }
 }
@@ -648,10 +775,19 @@ struct ReadingScreen {
     started: Option<f64>,
     /// Of the replay, or of this screen when told to be taken before the replay comes
     snapshot: Snapshot,
+    look: Arc<Look>,
 }
 
 impl ReadingScreen {
-    fn new(request: Request, models: PathBuf, device: Option<Device>, snapshot: Snapshot, ctx: &egui::Context) -> Self {
+    /// `saver`: where the solve goes once it is found. [Claude Opus 5.6, 2026-12-25]
+    fn new(
+        request: Request,
+        models: PathBuf,
+        device: Option<Device>,
+        snapshot: Snapshot,
+        (look, saver): (Arc<Look>, Option<Saver>),
+        ctx: &egui::Context,
+    ) -> Self {
         let request = Arc::new(request);
         let progress = Arc::new(Mutex::new(Progress::Loading));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -663,11 +799,19 @@ impl ReadingScreen {
                     repaint.request_repaint();
                     !cancel.load(Ordering::Relaxed)
                 };
-                solve(&request, &models, device, &mut tell).map_err(|e| format!("{e:#}"))
+                let found = solve(&request, &models, device, &mut tell).map_err(|e| format!("{e:#}"))?;
+                if let (Some(found), Some(saver)) = (&found, saver) {
+                    match crate::finished::of_video(&request, found) {
+                        Some(Ok(solve)) => saver.save(solve),
+                        Some(Err(e)) => eprintln!("note: the solve was not saved: {e:#}"),
+                        None => {}
+                    }
+                }
+                Ok(found)
             })
         };
         let title = request.video.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        ReadingScreen { title, request, progress, cancel, job, failed: None, replay: None, started: None, snapshot }
+        ReadingScreen { title, request, progress, cancel, job, failed: None, replay: None, started: None, snapshot, look }
     }
 }
 
@@ -694,16 +838,17 @@ impl Screen for ReadingScreen {
         match self.job.take() {
             Some(Ok(Some(solve))) if solve.mismatch => {
                 self.failed = Some((
-                    "This scramble does not seem to be this video's".to_owned(),
-                    "The moves found explain too little of what was read in the video. Check the scramble: it must be the one the cube was scrambled with, held white on top and green in front.".to_owned(),
+                    "The scramble doesn't seem to match the video".to_owned(),
+                    "Most of what the video shows doesn't fit the moves that were found. Check that this is the right scramble and that it was done with white on top and green in front.".to_owned(),
                 ));
             }
             Some(Ok(Some(solve))) => {
-                let replay = self.replay.insert(ReplayScreen::new(shown(&self.request, solve, std::mem::take(&mut self.snapshot)), ctx));
+                let shown = shown(&self.request, solve, std::mem::take(&mut self.snapshot));
+                let replay = self.replay.insert(ReplayScreen::new(shown, self.look.clone(), ctx));
                 return replay.show(ctx);
             }
             Some(Ok(None)) => return Next::Home,
-            Some(Err(e)) => self.failed = Some(("The video could not be read".to_owned(), e)),
+            Some(Err(e)) => self.failed = Some(("Couldn't read the video".to_owned(), e)),
             None => {}
         }
         let time = ctx.input(|i| i.time);
@@ -748,9 +893,7 @@ impl Screen for ReadingScreen {
                         ui.label(theme::title("Finding the moves"));
                         ui.add_space(6.0);
                         ui.spinner();
-                        ui.label(theme::muted(format!(
-                            "{read} frames read in {seconds:.0} s. This step takes from a few seconds to a minute."
-                        )));
+                        ui.label(theme::muted(format!("{read} frames read in {seconds:.0} s. This can take up to a minute.")));
                     }
                 }
                 ui.add_space(10.0);
@@ -795,6 +938,9 @@ impl eframe::App for Shell {
             screen.leave();
         }
         self.home.save();
+        if let Some(saver) = &self.home.saver {
+            saver.finish();
+        }
     }
 }
 
@@ -804,13 +950,19 @@ pub fn run(start: Start) -> Result<()> {
         // Intel's graphics, as the window's own renderer names them: OpenVINO is their fastest engine
         let intel = cc.wgpu_render_state.as_ref().is_some_and(|state| state.adapter.get_info().vendor == 0x8086);
         let mut home = Home::new(start.models, intel, cube_capture::cameras);
+        home.saver = Saver::usual(|_| ());
         let ctx = &cc.egui_ctx;
         let screen: Option<Box<dyn Screen>> = match start.first {
             None => None,
-            Some(First::Live(options)) => Some(Box::new(LiveScreen::new(options, ctx))),
-            Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, ctx))),
+            Some(First::Live(options)) => {
+                Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), saver: home.saver.clone(), ..options }, ctx)))
+            }
+            Some(First::TryLive(mixed)) => Some(Box::new(LiveScreen::staged(home.look.clone(), Some(&mixed), Choices::file()))),
+            Some(First::TryBuild(mixed)) => Some(Box::new(BuildScreen::mixed(&mixed, Choices::file()))),
+            Some(First::Replay(shown)) => Some(Box::new(ReplayScreen::new(*shown, home.look.clone(), ctx))),
             Some(First::Read(request, device)) => {
-                Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), ctx)))
+                let shared = (home.look.clone(), home.saver.clone());
+                Some(Box::new(ReadingScreen::new(request, home.models.clone(), device, start.screen.clone(), shared, ctx)))
             }
             Some(First::Label(options)) => match label_window::screen(options, ctx) {
                 Ok(screen) => Some(Box::new(screen)),
@@ -886,6 +1038,7 @@ mod tests {
         }
         let mut out = Vec::new();
         shapes.iter().for_each(|clipped| text(&clipped.shape, &mut out));
+        assert_eq!(crate::legible::hard_to_read(&shapes), [""; 0]);
         out
     }
 
@@ -895,10 +1048,15 @@ mod tests {
     fn the_first_screen_fits_the_smallest_window() {
         let folder = PathBuf::from("/Users/somebody/Library/Application Support/cubevision/a folder with a long name/models");
         let all = drawn(&folder, egui::vec2(900.0, 2400.0), |home| (home.gstreamer, home.cameras) = (None, Vec::new()));
-        for (words, at) in all.iter().filter(|(words, _)| !words.is_empty()) {
+        let lacking = drawn(&folder, egui::vec2(900.0, 2400.0), |home| {
+            home.gstreamer = Some("GStreamer is there but lacks videoflip (gst-plugins-good), avdec_h265 (gst-libav)".into());
+            home.runtime = Some("ONNX Runtime not found: set ORT_DYLIB_PATH to its library, or put it next to the executable".into());
+        });
+        assert!(lacking.iter().any(|(words, _)| words == needs::gstreamer_command()), "the command stands alone, to be copied");
+        for (words, at) in all.iter().chain(&lacking).filter(|(words, _)| !words.is_empty()) {
             assert!(at.right() <= 900.0, "{words:?} goes past the edge: {at:?}");
         }
-        let (_, models) = all.iter().find(|(words, _)| words.contains("They go in")).unwrap();
+        let (_, models) = all.iter().find(|(words, _)| words.contains("They'll be saved in")).unwrap();
         let (_, title) = all.iter().find(|(words, _)| words == "Live").unwrap();
         assert!(models.left() >= title.left() - 8.0, "{models:?} is not on the right side, {title:?}");
     }
@@ -915,20 +1073,41 @@ mod tests {
             home.download_failed = Some("the disk is full".into());
         };
         let lacking = words(&nowhere, nothing);
-        for said in
-            [EXAMPLE, "needs GStreamer", "videoflip", "needs ONNX Runtime", "ORT_DYLIB_PATH", "Download the models", "the disk is full"]
-        {
+        for said in [
+            EXAMPLE,
+            "GStreamer is missing",
+            "videoflip",
+            "The models need ONNX Runtime",
+            "ORT_DYLIB_PATH",
+            "Download the models",
+            "the disk is full",
+        ] {
             assert!(lacking.contains(said), "{said} is not said:\n{lacking}");
         }
-        assert!(!lacking.contains("No camera was found"), "{lacking}");
+        assert!(!lacking.contains("No camera found"), "{lacking}");
         let whole = words(&nowhere, |home| {
             (home.gstreamer, home.runtime, home.have_models, home.cameras) = (None, None, true, Vec::new());
         });
-        assert!(whole.contains("No camera was found") && whole.contains("Look again"), "{whole}");
+        assert!(whole.contains("No camera found") && whole.contains("Look again"), "{whole}");
         assert!(whole.contains(Engine::advice(std::env::consts::OS)), "{whole}");
-        for said in ["needs GStreamer", "needs ONNX Runtime", "Download the models", "restarts cubevision"] {
+        for said in ["GStreamer is missing", "The models need ONNX Runtime", "Download the models", "restarts cubevision"] {
             assert!(!whole.contains(said), "{said} is said for nothing:\n{whole}");
         }
+    }
+
+    /// Breaks if nothing says that the live mode expects another cube than the usual one, or that it cannot follow the one
+    /// painted. [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn the_cube_expected_is_told() {
+        let nowhere = std::env::temp_dir().join("cubevision-no-models");
+        let with =
+            |look: [u8; 6]| words(&nowhere, |home| home.painted = Some(Kind::painted(&std::array::from_fn(|sticker| look[sticker / 9]))));
+        let followed = with([0, 1, 2, 5, 4, 3]);
+        assert!(followed.contains("expects the cube you painted") && followed.contains("Use the usual cube"), "{followed}");
+        let twins = with([0, 1, 2, 0, 4, 5]);
+        assert!(twins.contains("two of its middles look the same") && !twins.contains("Use the usual cube"), "{twins}");
+        let usual = words(&nowhere, |home| home.painted = None);
+        assert!(usual.contains("Open the cube builder") && !usual.contains("cube you painted"), "{usual}");
     }
 
     /// Breaks if the cube does not follow the scramble typed, half a scramble or a wrong one is shown as if it were whole,

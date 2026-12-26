@@ -14,6 +14,7 @@ use gstreamer as gst;
 use gstreamer_app as gst_app;
 
 use crate::media::{self, Shape, Stopped};
+use crate::shot::{Developer, Shot};
 use crate::{Image, Latest};
 
 /// The camera asked for; it gives the closest format it has
@@ -180,8 +181,10 @@ fn asked(candidate: &Candidate) -> gst::Caps {
 fn devices() -> Result<Vec<gst::Device>> {
     media::init()?;
     let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Video/Source"), None).context("no plugin of GStreamer can list cameras")?;
-    monitor.start().context("GStreamer's device monitor did not start")?;
+    monitor
+        .add_filter(Some("Video/Source"), None)
+        .with_context(|| format!("GStreamer is missing the plugin that finds cameras. {}", media::INCOMPLETE))?;
+    monitor.start().context("GStreamer couldn't look for cameras. Start cubevision again")?;
     let found = monitor.devices().into_iter().collect();
     monitor.stop();
     Ok(found)
@@ -191,7 +194,7 @@ fn devices() -> Result<Vec<gst::Device>> {
 pub fn cameras() -> Vec<(u32, String)> {
     // A device monitor that fails is said on stderr: the list is then empty, as for a PC without a camera
     let found = devices().unwrap_or_else(|e| {
-        eprintln!("note: the cameras could not be listed: {e:#}");
+        eprintln!("note: couldn't look for cameras. {e:#}");
         Vec::new()
     });
     found.iter().enumerate().map(|(i, d)| (i as u32, d.display_name().to_string())).collect()
@@ -200,18 +203,44 @@ pub fn cameras() -> Vec<(u32, String)> {
 /// What: what is said when no camera opened: the one asked for, those found (`names`), and why the first one tried failed.
 /// Why apart: a test of it must not open the computer's real camera. [Claude Opus 5.6, 2026-12-22]
 fn not_opened(index: u32, names: &[String], problem: Option<String>) -> String {
-    let list = if names.is_empty() { "no camera found".to_string() } else { format!("cameras found: {}", names.join(", ")) };
+    let found = names.join(", ");
     match problem {
-        Some(why) if (index as usize) < names.len() => {
-            format!("camera {index} could not be opened, is it plugged in and free? {why} ({list})")
-        }
-        Some(why) => format!("camera {index} not found, and no other opens: {why} ({list})"),
-        None => format!("camera {index} not found: {list} (under WSL, Windows keeps the cameras)"),
+        Some(why) if (index as usize) < names.len() => format!(
+            "Camera {index} couldn't be opened. Check that it's plugged in, that no other app is using it and that cubevision is \
+             allowed to use it. (Cameras found: {found}. The reason given: {why})"
+        ),
+        Some(why) => format!(
+            "There's no camera {index}, and none of the others could be opened. Check that no other app is using them and that \
+             cubevision is allowed to use them. (Cameras found: {found}. The reason given: {why})"
+        ),
+        None => format!(
+            "No camera was found. Plug one in and try again. Under WSL this won't help, because Windows keeps the cameras to itself. \
+             (Camera {index} was asked for)"
+        ),
     }
 }
 
+/// What to say of a camera that worked and then fell silent, and why. [Claude Opus 5.6, 2026-12-23]
+fn stopped(index: u32, why: &str) -> String {
+    format!(
+        "Camera {index} stopped sending pictures. Check that it's still plugged in and that no other app is using it, then start again. ({why})"
+    )
+}
+
+/// The camera's frames cannot be made pictures later; they still can on the way. [Claude Opus 5.6, 2026-12-24]
+#[derive(Debug)]
+struct OnTheWay(String);
+
+impl std::fmt::Display for OnTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OnTheWay {}
+
 pub struct Camera {
-    latest: Latest<Image>,
+    latest: Latest<Shot>,
     format: CameraFormat,
     stop: Arc<AtomicBool>,
     /// Stopped (the camera let go) when the camera is dropped
@@ -221,13 +250,19 @@ pub struct Camera {
 impl Camera {
     /// Opens the camera and waits for its first frame; frames come as the camera gives them
     pub fn open(request: &CameraRequest) -> Result<Camera> {
-        Camera::open_shaped(request, &CameraShape::default())
+        Camera::open_first(request, &CameraShape::default(), false)
+    }
+
+    /// What: as `open`, the frames shaped, and kept as the camera sends them until `shot` and `Shot::image` make pictures of
+    /// them. Why: for a reader that may be far behind, whose frames wait (`cubevision serve`). [Claude Opus 5.6, 2026-12-24]
+    pub fn open_shaped(request: &CameraRequest, shape: &CameraShape) -> Result<Camera> {
+        Camera::open_first(request, shape, true)
     }
 
     /// What: opens the camera asked for, or else the first other one that gives a frame, and waits for its first
     /// frame. Why the others: on many laptops camera 0 is the infrared one, which has no colour format.
-    /// [Claude Sonnet 5.5, 2026-12-18]
-    pub fn open_shaped(request: &CameraRequest, shape: &CameraShape) -> Result<Camera> {
+    /// `as_sent`: its frames are kept as it sends them, where they can be. [Claude Opus 5.6, 2026-12-24]
+    fn open_first(request: &CameraRequest, shape: &CameraShape, as_sent: bool) -> Result<Camera> {
         let found = devices()?;
         let names: Vec<String> = found.iter().enumerate().map(|(i, d)| format!("{i}: {}", d.display_name())).collect();
         let first = request.index as usize;
@@ -241,10 +276,20 @@ impl Camera {
                 break;
             }
             let device = &found[index];
-            let opened = device.create_element(Some("source")).context("the camera's source element cannot be made").and_then(|source| {
-                let modes = device.caps().map(|caps| candidates(&caps, request)).unwrap_or_default();
-                Camera::run(source, index as u32, &device.display_name(), &modes, request, shape, (STALLED, OPENING.min(left)))
-            });
+            let open = |as_sent| {
+                device.create_element(Some("source")).context("GStreamer has nothing to read this camera with").and_then(|source| {
+                    let modes = device.caps().map(|caps| candidates(&caps, request)).unwrap_or_default();
+                    let patience = (STALLED, OPENING.min(left));
+                    Camera::run(source, index as u32, &device.display_name(), &modes, request, (shape, as_sent), patience)
+                })
+            };
+            let opened = match open(as_sent) {
+                Err(e) if e.is::<OnTheWay>() => {
+                    eprintln!("note: this camera's pictures can't be kept as it sends them, so the ones that wait take more memory. ({e})");
+                    open(false)
+                }
+                opened => opened,
+            };
             match opened {
                 Ok(camera) => return Ok(camera),
                 Err(e) => {
@@ -256,7 +301,8 @@ impl Camera {
     }
 
     /// What: runs a pipeline from `source` in the best of `modes` and waits for its first frame. Why a source
-    /// given and not a device: a test can put a test pattern (or one that fails) in its place.
+    /// given and not a device: a test can put a test pattern (or one that fails) in its place. With `as_sent` the pipeline ends
+    /// before the decoder, and the first frame is made a picture to prove it can be done apart (`OnTheWay` when not).
     /// `stalled` is how long a silent camera is waited for, `opening` how long for its first frame. [Claude Sonnet 5.5, 2026-12-18]
     fn run(
         source: gst::Element,
@@ -264,32 +310,43 @@ impl Camera {
         name: &str,
         modes: &[Candidate],
         request: &CameraRequest,
-        shape: &CameraShape,
+        (shape, as_sent): (&CameraShape, bool),
         (stalled, opening): (Duration, Duration),
     ) -> Result<Camera> {
         if request.width == 0 || request.height == 0 || request.width > 16384 || request.height > 16384 {
-            bail!("no camera gives {}×{} frames", request.width, request.height);
+            bail!("A camera can't give pictures of {}×{}. Choose another size.", request.width, request.height);
         }
         let pick = choose(&modes.iter().map(|c| c.mode).collect::<Vec<_>>(), request).map(|i| &modes[i]);
+        // Left to itself, a device without modes may send a video whose frames need each other: decoded on the way
+        let as_sent = as_sent && pick.is_some();
         let pipeline = gst::Pipeline::new();
-        let decode = gst::ElementFactory::make("decodebin").build().context("GStreamer has no decodebin")?;
         // Only the newest frame is kept: a slow reader must skip frames, not fall behind
         let sink = gst_app::AppSink::builder().max_buffers(1).drop(true).sync(false).build();
         let touched = shape.crop.is_some() || shape.out.is_some();
         let tail_shape =
             Shape { upright: false, frame: touched.then_some((request.width, request.height)), crop: shape.crop, out: shape.out };
-        let head = media::tail(&pipeline, &sink, &tail_shape)?;
-        pipeline.add_many([&source, &decode])?;
+        pipeline.add(&source)?;
+        let end: gst::Element = if as_sent {
+            pipeline.add(&sink)?;
+            sink.clone().upcast()
+        } else {
+            let decode = gst::ElementFactory::make("decodebin")
+                .build()
+                .with_context(|| format!("GStreamer is missing its part decodebin. {}", media::INCOMPLETE))?;
+            let head = media::tail(&pipeline, &sink, &tail_shape)?;
+            pipeline.add(&decode)?;
+            media::link_video(&decode, &head);
+            decode
+        };
         match pick {
             Some(candidate) => {
                 let filter = gst::ElementFactory::make("capsfilter").property("caps", asked(candidate)).build()?;
                 pipeline.add(&filter)?;
-                gst::Element::link_many([&source, &filter, &decode])?;
+                gst::Element::link_many([&source, &filter, &end])?;
             }
             // A device that lists no mode is left to negotiate by itself
-            None => source.link(&decode)?,
+            None => source.link(&end)?,
         }
-        media::link_video(&decode, &head);
 
         let latest = Latest::new();
         let stop = Arc::new(AtomicBool::new(false));
@@ -297,19 +354,35 @@ impl Camera {
         let size = Arc::new(AtomicU64::new(0));
         let callbacks = {
             let (latest, seen, size) = (latest.clone(), seen.clone(), size.clone());
+            let mut developer: Option<(gst::Caps, Arc<Developer>)> = None;
+            // A picture, or the frame as sent; None: a broken one, left out
+            let mut taken = move |sample: &gst::Sample, t: f64| -> Result<Option<Shot>> {
+                if !as_sent {
+                    let (data, width, height) = media::pixels(sample)?;
+                    size.store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
+                    return Ok(Some(Image { data, width, height, t }.into()));
+                }
+                let caps = sample.caps().context("a sample without caps")?;
+                if developer.as_ref().is_none_or(|(before, _)| *before != *caps) {
+                    developer = Some((caps.to_owned(), Arc::new(Developer::new(caps.to_owned(), tail_shape.clone()))));
+                }
+                let (_, developer) = developer.as_ref().expect("made above");
+                developer.shot(sample, t)
+            };
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    match media::pixels(&sample) {
-                        Ok((data, width, height)) => {
-                            let t = opened.elapsed();
-                            size.store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
+                    let t = opened.elapsed();
+                    match taken(&sample, t.as_secs_f64() * 1000.0) {
+                        Ok(shot) => {
                             seen.store(t.as_millis() as u64, Ordering::Relaxed);
-                            latest.put(Image { data, width, height, t: t.as_secs_f64() * 1000.0 });
+                            shot.into_iter().for_each(|shot| latest.put(shot));
                             Ok(gst::FlowSuccess::Ok)
                         }
                         Err(e) => {
-                            latest.fail(format!("camera {index} gave a frame that cannot be read: {e:#}"));
+                            latest.fail(format!(
+                                "Camera {index} sent a picture that can't be read. Start again, or use another camera. ({e:#})"
+                            ));
                             Err(gst::FlowError::Error)
                         }
                     }
@@ -332,7 +405,7 @@ impl Camera {
             _pipeline: Stopped(pipeline.clone()),
         };
         if pipeline.set_state(gst::State::Playing).is_err() {
-            bail!("{}", media::bus_error(&bus).unwrap_or_else(|| "the pipeline did not start, and said nothing".into()));
+            bail!("{}", media::bus_error(&bus).unwrap_or_else(|| "GStreamer didn't start the camera and gave no reason".into()));
         }
         watch(bus, latest, stop, seen, opened, (index, stalled));
 
@@ -344,9 +417,17 @@ impl Camera {
                 bail!("{error}");
             }
             if waiting.elapsed() > opening {
-                bail!("camera {index} opened but gave no frame within {} s", opening.as_secs());
+                bail!("it opened, but sent no picture within {} s", opening.as_secs());
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if as_sent {
+            let image = match camera.latest.peek().map(Shot::image) {
+                Some(Ok(Some(image))) => image,
+                Some(Err(e)) => bail!(OnTheWay(format!("{e:#}"))),
+                Some(Ok(None)) | None => bail!(OnTheWay("its first picture couldn't be read".into())),
+            };
+            (camera.format.width, camera.format.height) = (image.width, image.height);
         }
         let packed = size.load(Ordering::Relaxed);
         if packed != 0 {
@@ -359,24 +440,35 @@ impl Camera {
         &self.format
     }
 
-    fn checked(&self, image: Option<Image>) -> Result<Option<Image>> {
-        match (image, self.latest.error()) {
+    /// What: an error once the camera stopped and nothing is left of it, else the picture of the shot
+    fn checked(&self, shot: Option<Shot>) -> Result<Option<Image>> {
+        match self.alive(shot)? {
+            Some(shot) => shot.image(),
+            None => Ok(None),
+        }
+    }
+
+    fn alive(&self, shot: Option<Shot>) -> Result<Option<Shot>> {
+        match (shot, self.latest.error()) {
             (None, Some(error)) => bail!("{error}"),
-            (image, _) => Ok(image),
+            (shot, _) => Ok(shot),
         }
     }
 
     /// The most recent frame, if a new one came since the last call (those in between are dropped); an error
     /// once the camera stopped
     pub fn latest(&self) -> Result<Option<Image>> {
-        let image = self.latest.take();
-        self.checked(image)
+        self.checked(self.latest.take())
     }
 
     /// The most recent frame as soon as there is a new one, waiting at most `timeout`
     pub fn wait(&self, timeout: Duration) -> Result<Option<Image>> {
-        let image = self.latest.wait(timeout);
-        self.checked(image)
+        self.checked(self.latest.wait(timeout))
+    }
+
+    /// As `wait`, the frame not made a picture yet. [Claude Opus 5.6, 2026-12-24]
+    pub fn shot(&self, timeout: Duration) -> Result<Option<Shot>> {
+        self.alive(self.latest.wait(timeout))
     }
 
     /// Frames the camera gave that were never read: the reader was slower than the camera
@@ -399,7 +491,7 @@ impl Drop for Camera {
 /// say nothing at all. Why the stop flag: the thread must end with the camera. [Claude Sonnet 5.5, 2026-12-18]
 fn watch(
     bus: gst::Bus,
-    latest: Latest<Image>,
+    latest: Latest<Shot>,
     stop: Arc<AtomicBool>,
     seen: Arc<AtomicU64>,
     opened: Instant,
@@ -417,14 +509,14 @@ fn watch(
                         let from = message.src().map_or_else(|| "?".into(), |s| s.name().to_string());
                         format!("{} (from {from})", e.error())
                     }
-                    _ => "the stream ended".to_string(),
+                    _ => "it ended the video by itself".to_string(),
                 };
-                latest.fail(format!("camera {index} stopped delivering, is another app using it? ({why})"));
+                latest.fail(stopped(index, &why));
                 return;
             }
             let last = seen.load(Ordering::Relaxed);
             if last != u64::MAX && opened.elapsed().saturating_sub(Duration::from_millis(last)) > stalled {
-                latest.fail(format!("camera {index} stopped delivering: no frame for {} s", stalled.as_secs_f64().round()));
+                latest.fail(stopped(index, &format!("no picture for {} s", stalled.as_secs_f64().round())));
                 return;
             }
         }
@@ -446,14 +538,14 @@ mod tests {
     fn a_camera_that_did_not_open_is_explained() {
         let names = ["0: Infrared".to_string(), "1: Webcam".to_string()];
         let none = not_opened(99, &[], None);
-        assert!(none.contains("camera 99 not found: no camera found"), "{none}");
+        assert!(none.starts_with("No camera was found. Plug one in") && none.contains("99"), "{none}");
         let busy = not_opened(1, &names, Some("in use".into()));
         assert!(
-            busy.contains("camera 1 could not be opened") && busy.contains("in use") && busy.contains("0: Infrared, 1: Webcam"),
+            busy.starts_with("Camera 1 couldn't be opened. Check") && busy.contains("in use") && busy.contains("0: Infrared, 1: Webcam"),
             "{busy}"
         );
         let other = not_opened(2, &names, Some("in use".into()));
-        assert!(other.contains("camera 2 not found, and no other opens: in use"), "{other}");
+        assert!(other.starts_with("There's no camera 2, and none") && other.contains("in use"), "{other}");
     }
 
     #[test]
@@ -503,7 +595,7 @@ mod tests {
 
     fn open(source: &str, modes: &[Candidate], shape: &CameraShape) -> Result<Camera> {
         let request = CameraRequest { index: 0, width: 320, height: 240, fps: 30 };
-        Camera::run(super::tests::source(source), 0, "test camera", modes, &request, shape, (Duration::from_millis(400), OPENING))
+        Camera::run(super::tests::source(source), 0, "test camera", modes, &request, (shape, false), (Duration::from_millis(400), OPENING))
     }
 
     /// Breaks if the modes of a device are read wrong: a size, a list or a span of rates, the memory of the
@@ -572,6 +664,35 @@ mod tests {
         assert_eq!((image.width, image.height, camera.format().pixels.as_str()), (320, 240, "MJPEG"));
     }
 
+    /// Breaks if a camera whose frames are kept as sent does not give them, its size is told wrong, the picture of one is not
+    /// what is asked for, or a camera whose frames cannot be read apart is not tried the other way.
+    /// [Claude Opus 5.6, 2026-12-24]
+    #[test]
+    fn frames_kept_as_sent_become_the_pictures_asked_for() {
+        let request = CameraRequest { index: 0, width: 320, height: 240, fps: 30 };
+        let shape = CameraShape { crop: Some((160, 120, 40, 20)), out: Some((160, 120)) };
+        let open = |description: &str, modes: &[Candidate]| {
+            Camera::run(source(description), 0, "test camera", modes, &request, (&shape, true), (STALLED, OPENING))
+        };
+        let jpeg = Candidate { media: "image/jpeg", pixels: "MJPEG".into(), ..raw(320, 240) };
+        let camera = open("videotestsrc is-live=true ! jpegenc", std::slice::from_ref(&jpeg)).unwrap();
+        assert_eq!((camera.format().width, camera.format().height), (160, 120));
+        let shot = camera.shot(Duration::from_secs(5)).unwrap().expect("a frame");
+        assert!(matches!(shot, Shot::Sent(_)) && shot.size() < 160 * 120 * 4, "{} bytes", shot.size());
+        let image = shot.image().unwrap().expect("a picture");
+        assert_eq!((image.width, image.height, image.data.len()), (160, 120, 160 * 120 * 4));
+        assert!(image.t > 0.0);
+        // Not a JPEG at all, though it says so
+        let error = open(
+            "fakesrc is-live=true sizetype=fixed sizemax=99 filltype=zero ! capssetter caps=image/jpeg,width=320,height=240,framerate=30/1",
+            &[jpeg],
+        );
+        assert!(error.err().unwrap().is::<OnTheWay>());
+        // A device that lists no mode is decoded on the way
+        let shot = open("videotestsrc is-live=true", &[]).unwrap().shot(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(matches!(shot, Shot::Read(_)));
+    }
+
     /// Breaks if a part asked of the picture (`cubevision serve`'s crop) is not the part handed over, or its size.
     #[test]
     fn the_part_asked_for_is_cropped_and_sized() {
@@ -612,7 +733,8 @@ mod tests {
         assert!(camera.wait(Duration::from_secs(5)).unwrap().is_some());
         assert_eq!(camera.format().pixels, "?");
         let request = CameraRequest { index: 0, width: 0, height: 240, fps: 30 };
-        let refused = Camera::run(source("videotestsrc is-live=true"), 0, "t", &[], &request, &CameraShape::default(), (STALLED, OPENING));
+        let refused =
+            Camera::run(source("videotestsrc is-live=true"), 0, "t", &[], &request, (&CameraShape::default(), false), (STALLED, OPENING));
         assert!(format!("{:#}", refused.err().unwrap()).contains("0×240"));
     }
 
@@ -629,7 +751,7 @@ mod tests {
                 Ok(_) => {}
             }
         };
-        assert!(error.contains("camera 0 stopped delivering"), "{error}");
+        assert!(error.starts_with("Camera 0 stopped sending pictures. Check"), "{error}");
         // A stream that just ends is a failure too
         let ends = open("videotestsrc is-live=true num-buffers=3", &[raw(320, 240)], &CameraShape::default()).unwrap();
         let started = Instant::now();
@@ -653,6 +775,6 @@ mod tests {
                 Ok(_) => {}
             }
         };
-        assert!(error.contains("no frame for"), "{error}");
+        assert!(error.contains("no picture for"), "{error}");
     }
 }

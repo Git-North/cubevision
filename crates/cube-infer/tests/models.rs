@@ -135,6 +135,9 @@ fn against_python(device: Device, tolerance: f32) {
     assert_eq!((models.device, &models.fallback), (device, &None));
     let (boxed, score) = models.detector.run(&fixed_input(320), 1).unwrap().remove(0);
     let out = models.reader.run(&fixed_input(224), 1).unwrap().remove(0);
+    // Every gap past the tolerance is told, not the first alone: a rounding of the processor's own is small everywhere, a
+    // wrong model is far off somewhere. [Claude Opus 5.6, 2026-12-23]
+    let mut past = Vec::new();
     for (name, got, want) in [
         ("box", &boxed[..], want("box")),
         ("score", &[score][..], want("score")),
@@ -144,8 +147,11 @@ fn against_python(device: Device, tolerance: f32) {
         ("orientation", &out.orientation.expect("the reader gives the orientation")[..], want("orientation")),
     ] {
         let gap = worst(got, &want);
-        assert!(gap <= tolerance, "{name}: max gap {gap} > {tolerance}");
+        if gap > tolerance {
+            past.push(format!("{name}: {gap}"));
+        }
     }
+    assert!(past.is_empty(), "gaps past {tolerance}: {}", past.join(", "));
 }
 
 #[test]
@@ -168,6 +174,33 @@ fn coreml_is_close_to_python() {
     for device in [Device::CoreMl, Device::CoreMlGpu, Device::CoreMlNeuralEngine] {
         against_python(device, 5e-2);
     }
+}
+
+/// Breaks if Core ML reads a picture otherwise than the processor, one at a time or in a batch (the largest gap measured
+/// was 0.000003), or if its answers change once its compiled models are used again. [Claude Opus 5.6, 2026-12-24]
+#[test]
+#[ignore = "needs CUBE_MODELS, a Mac, and an ONNX Runtime with Core ML (Homebrew's)"]
+fn coreml_reads_as_the_processor() {
+    let crops: Vec<Vec<u8>> = (0..9).map(|seed| picture(224, seed)).collect();
+    let views: Vec<&[u8]> = crops.iter().map(Vec::as_slice).collect();
+    let answers = |device: Device| -> Vec<f32> {
+        let mut models = Models::load(&models_dir(), Some(device)).unwrap();
+        let mut read = models.reader.read(&views).unwrap();
+        read.extend(views.iter().map(|crop| models.reader.read(&[crop]).unwrap().remove(0)));
+        let squares = fixed_input(320).repeat(BATCH);
+        let boxes = [models.detector.run(&squares, BATCH).unwrap(), models.detector.run(&squares[..squares.len() / BATCH], 1).unwrap()];
+        let read = read.iter().flat_map(|out| [&out.stickers[..], &out.present[..], &[out.turning]].concat());
+        read.chain(boxes.concat().iter().flat_map(|(boxed, score)| [&boxed[..], &[*score]].concat())).collect()
+    };
+    let want = answers(Device::Cpu);
+    for device in [Device::CoreMlGpu, Device::CoreMlGpu, Device::CoreMl] {
+        let gap = worst(&answers(device), &want);
+        println!("{}: largest gap {gap}", device.name());
+        assert!(gap <= 1e-3, "{}: {gap}", device.name());
+    }
+    // A size its session was not opened for is refused, not read askew
+    let mut models = Models::load(&models_dir(), Some(Device::CoreMlGpu)).unwrap();
+    assert!(models.reader.run(&fixed_input(224).repeat(3), 3).is_err());
 }
 
 /// A crop with something in it: a gradient and a few coloured squares
@@ -195,8 +228,12 @@ fn a_batch_reads_as_one_by_one() {
     assert_eq!(together.len(), 9);
     for (i, crop) in views.iter().enumerate() {
         let alone = models.reader.read(&[crop]).unwrap().remove(0);
-        assert!(worst(&alone.stickers, &together[i].stickers) <= 1e-4 && worst(&alone.present, &together[i].present) <= 1e-4, "crop {i}");
-        assert!((alone.turning - together[i].turning).abs() <= 1e-4, "crop {i}: turning");
+        let gaps = [
+            worst(&alone.stickers, &together[i].stickers),
+            worst(&alone.present, &together[i].present),
+            (alone.turning - together[i].turning).abs(),
+        ];
+        assert!(gaps.iter().all(|&gap| gap <= 1e-4), "crop {i}: stickers, present, turning differ by {gaps:?}");
     }
     assert!(models.reader.read(&[]).unwrap().is_empty());
     // A crop of another size is refused, not read askew

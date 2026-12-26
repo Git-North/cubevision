@@ -1,0 +1,55 @@
+# The cube as a graph, in chapters, written as lessons.txt is. "% steps | words" draws the map of those steps, separated by
+# commas. "& moves | words" shows a cube beside its circles, with buttons for every face when there are no moves. Every number
+# here is counted or tried by the tests, or named as known from others' work.
+
+= points | Positions and moves | beginner
+Imagine a dot for every way the cube can be mixed up. If one turn takes you from one position to another, draw a line between their dots. Mathematicians call a drawing like this a graph. The app calls it the cube's map.
+A scramble takes you away from the solved cube along those lines, and solving it means finding a way back.
+The first map below is a tiny one, where you may only turn the top. It has four positions, because four quarter turns bring you back to the start. Click a dot to see its cube.
+% U | Quarter turns of the top
+If you may only do half turns of the right side and the top, there are twelve positions. They form a ring, so you can only go round it one way or the other.
+% R2, U2 | Half turns of the right side and the top
+
+= circles | Stickers on nine circles | beginner
+You can also draw the cube with a dot for each sticker, 54 in all. The cube has nine layers, three in each direction, and here every layer is a circle.
+A sticker is always in two layers at once, so its dot sits where two circles cross. Each group of nine dots is one face, with its letter on the middle dot. Point at a dot to see its two circles.
+& U R2 F' | Watch the dots while the cube turns
+When you turn a face, the dots along its circle slide three places, which takes them to the next face. The nine dots of the face itself go round the one in the middle.
+Corner stickers are always on two outer circles, and edge stickers are on one outer and one middle circle. That's why a corner can never end up where an edge belongs.
+The circles for the right side and the top cross in only two places. After R and U, 32 stickers are away from home. Undo R and then U, and it's down to 18. Many algorithms use this to move a few pieces and leave the rest alone.
+& R U R' U' | R U R' U' leaves 18 stickers out of place
+Now try it yourself. A replay can show the circles next to the cube too. Choose "Cube and circles" at the top right.
+& | Click a move to turn the cube
+
+= size | How big the map is | intermediate
+The full map has 43,252,003,274,489,856,000 positions. If you looked at a billion of them every second, you'd need more than a thousand years.
+Each position has 18 lines leading away from it, because there are six faces and you can turn each one clockwise, anticlockwise or halfway. The map looks the same from every position. The solved cube is only special because we picked it.
+% U, U2, U', R, R2, R', F, F2, F', D, D2, D', L, L2, L', B, B2, B' | One turn from solved, and part of what comes after
+There are 18 positions one turn away, 243 two turns away, 3,240 three turns away and 43,239 four turns away. Each step multiplies the number by about 13.
+That can't go on forever, because sooner or later the positions run out. In 2010 a team used 35 years of computer time to show that every cube can be solved in 20 turns or fewer. Cubers call this God's number. Most positions need 17 or 18.
+
+= algorithms | Repeating an algorithm | beginner
+Do the same moves over and over and the cube always comes back to how it started. On the map you've then gone round in a ring. The number of repeats is called the order.
+R U R' U' has order six. Each dot in this ring is the cube after another round of those four turns.
+% R U R' U' | Repeating R U R' U'
+The Sune also has order six, and R U has order 105. No sequence of moves has an order above 1,260.
+% R U R' U R U2 R' | Repeating the Sune
+If you mixed up a solved cube by repeating something, you can fix it by doing the same thing until it's solved again.
+
+= order-matters | Why the order of turns matters | intermediate
+If you do R and then U, you get a different cube than if you do U and then R. Both turns move the pieces where the two faces meet, so it matters which one goes first.
+Left and right have no pieces in common, so you can do them in either order. Their map is a grid of 16 positions that joins up at the edges.
+% L, R | Turning the left and the right side
+Algorithms make use of this. If you do two turns and then undo them in the same order, the cube doesn't quite go back to normal, and a few pieces have moved.
+
+= steps | Why we solve in steps | intermediate
+The full map is far too big to remember. Solvers split the job into steps, and in each step they only look at some of the pieces.
+For the cross you only need to look at four edges, and there are 190,080 ways they can be placed. This app has checked all of them. No cross takes more than eight turns, and only 102 of them need all eight.
+With the cross and all four pairs done, 62,208 positions are left. After OLL there are 288. If you count the same case only once, whichever side it's seen from, that comes to 21 PLL cases and the solved cube.
+Solving in steps takes more turns. A typical solve takes about 55 where 20 would be enough, but people can learn to do it.
+
+= half-turns | Using only half turns | expert
+If you only ever turn faces halfway, you stay in a part of the map with 663,552 positions. Every side then has at most two colours on it.
+With only four of the faces, left, right, top and bottom, there are 192 positions, few enough to draw. Computer solvers use groups of positions like these. They first bring the cube into the small group and then finish the solve without leaving it.
+% R2, L2, U2, D2 | Half turns of four faces
+% M2, U2 | Half turns of the middle layer and the top

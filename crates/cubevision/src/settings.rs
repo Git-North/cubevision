@@ -8,6 +8,8 @@ use cube_infer::device::Device;
 use cube_infer::providers::AUTO_BUNDLES;
 use serde_json::{Value, json};
 
+use crate::cubes::Second;
+
 /// Where the models run, as the window offers it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -43,7 +45,7 @@ impl Engine {
     }
 
     /// What: its name in the window, on `os`. Why the system: the processor alone is the slow choice next to a PC's
-    /// graphics card, and the fastest one measured on a Mac (see Core ML's row in `providers.rs`). [Claude Opus 5.6, 2026-12-22]
+    /// graphics card, and quick enough for live mode on a Mac (see Core ML's row in `providers.rs`). [Claude Opus 5.6, 2026-12-24]
     pub fn label(self, os: &str) -> &'static str {
         match self {
             Engine::Cpu if os == "macos" => "Processor",
@@ -62,8 +64,10 @@ impl Engine {
     pub fn advice(os: &str) -> &'static str {
         match os {
             "windows" => "Intel graphics are fastest with OpenVINO, other graphics cards with DirectML.",
-            "macos" => "On an M2 Max the processor was faster than Core ML. Each mode shows its time per frame, to compare on yours.",
-            _ => "NVIDIA graphics run with CUDA, Intel's with OpenVINO, AMD's with MIGraphX: each needs an ONNX Runtime built for it.",
+            "macos" => {
+                "On an M2 Max, Core ML was more than twice as fast as the processor. To compare on your Mac, look at the time per frame that each mode shows."
+            }
+            _ => "Use CUDA for NVIDIA graphics, OpenVINO for Intel and MIGraphX for AMD. Each one needs its own build of ONNX Runtime.",
         }
     }
 
@@ -150,15 +154,32 @@ pub struct Settings {
     pub camera: u32,
     /// The camera shown as a mirror
     pub mirror: bool,
+    /// The cube on screen turns as the one in the hands; the second cube beside it
+    pub spin: bool,
+    pub second: Second,
     /// The last video's scramble and folder, the last labelling note
     pub scramble: String,
     pub folder: Option<PathBuf>,
     pub note: String,
+    /// Whether finished solves are saved, and how much repair data their backups get, percent
+    pub save_solves: bool,
+    pub repair: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: None, camera: 0, mirror: true, scramble: String::new(), folder: None, note: String::new() }
+        Settings {
+            engine: None,
+            camera: 0,
+            mirror: true,
+            spin: true,
+            second: Second::None,
+            scramble: String::new(),
+            folder: None,
+            note: String::new(),
+            save_solves: true,
+            repair: 10.0,
+        }
     }
 }
 
@@ -190,9 +211,13 @@ impl Settings {
             engine: value["engine"].as_str().and_then(Engine::of),
             camera: value["camera"].as_u64().map_or(base.camera, |index| index as u32),
             mirror: value["mirror"].as_bool().unwrap_or(base.mirror),
+            spin: value["spin"].as_bool().unwrap_or(base.spin),
+            second: value["second"].as_str().and_then(Second::of).unwrap_or(base.second),
             scramble: text("scramble").unwrap_or_default(),
             folder: text("folder").map(PathBuf::from),
             note: text("note").unwrap_or_default(),
+            save_solves: value["saveSolves"].as_bool().unwrap_or(base.save_solves),
+            repair: value["repair"].as_f64().filter(|share| *share >= 0.0).unwrap_or(base.repair),
         }
     }
 
@@ -204,9 +229,13 @@ impl Settings {
             "engine": self.engine.map(Engine::key),
             "camera": self.camera,
             "mirror": self.mirror,
+            "spin": self.spin,
+            "second": self.second.key(),
             "scramble": self.scramble,
             "folder": self.folder.as_ref().map(|folder| folder.display().to_string()),
             "note": self.note,
+            "saveSolves": self.save_solves,
+            "repair": self.repair,
         });
         std::fs::write(file, serde_json::to_string_pretty(&value)?).with_context(|| format!("writing {}", file.display()))
     }

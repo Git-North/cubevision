@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{Clip, encode, has, scratch, test_video};
+use common::{Clip, encode, film_sideways, has, scratch, test_video};
 use cube_capture::{Image, VideoOptions, VideoReader};
 
 fn all(path: &Path, options: &VideoOptions) -> Vec<Image> {
@@ -61,13 +61,24 @@ fn a_wide_video_is_scaled_to_1280() {
 #[test]
 fn rotated_video_swaps_size() {
     let out = scratch("rotated.mp4");
-    encode(&out, &Clip { orientation: Some("rotate-90"), ..Clip::new(320, 240, 30) });
+    encode(&out, &Clip::new(320, 240, 30));
+    let plain = all(&out, &VideoOptions::default());
+    film_sideways(&out, 240);
     let reader = VideoReader::open(&out, &VideoOptions::default()).unwrap();
     assert_eq!((reader.info().width, reader.info().height), (240, 320));
     assert_eq!(reader.info().rotation.abs(), 90);
     let images = all(&out, &VideoOptions::default());
     assert_eq!(images.len(), 30);
     assert!(images.iter().all(|f| (f.width, f.height) == (240, 320) && f.data.len() == 240 * 320 * 4));
+    // Turned clockwise, not the other way, which would stand on its head: what was at the left is at the top. [Claude Opus 5.6, 2026-12-24]
+    let green = |image: &Image, x: usize, y: usize| i32::from(image.data[(y * image.width + x) * 4 + 1]);
+    let apart = |from: &dyn Fn(usize, usize) -> (usize, usize)| {
+        let places = (0..320).step_by(7).flat_map(|y| (0..240).step_by(7).map(move |x| (x, y)));
+        let gaps: Vec<i32> = places.map(|(x, y)| (green(&images[9], x, y) - green(&plain[9], from(x, y).0, from(x, y).1)).abs()).collect();
+        gaps.iter().sum::<i32>() / gaps.len() as i32
+    };
+    let (clockwise, back) = (apart(&|x, y| (y, 239 - x)), apart(&|x, y| (319 - y, x)));
+    assert!(clockwise < 6 && back > 20, "off by {clockwise} turned clockwise, by {back} the other way");
 }
 
 /// Breaks if a file cut short does not give its frames and then end, as a whole one does.
@@ -88,15 +99,15 @@ fn a_file_that_is_no_video_is_explained() {
     let text = scratch("notes.mp4");
     std::fs::write(&text, "not a video").unwrap();
     let error = format!("{:#}", VideoReader::open(&text, &VideoOptions::default()).err().expect("no video in it"));
-    assert!(error.contains("notes.mp4"), "{error}");
+    assert!(error.contains("notes.mp4 couldn't be opened as a video. If other apps") && error.contains("(GStreamer said: "), "{error}");
     let missing = scratch("nowhere.mp4");
     let error = format!("{:#}", VideoReader::open(&missing, &VideoOptions::default()).err().expect("no file"));
-    assert!(error.contains("nowhere.mp4"), "{error}");
+    assert!(error.starts_with("There's no file at ") && error.contains("nowhere.mp4"), "{error}");
     // Sound only: no video stream
     let sound = scratch("sound.ogg");
     common::sound_only(&sound);
     let error = format!("{:#}", VideoReader::open(&sound, &VideoOptions::default()).err().expect("no picture"));
-    assert!(error.contains("no video"), "{error}");
+    assert!(error.starts_with("There's no video in ") && error.contains("sound.ogg"), "{error}");
 }
 
 /// Breaks if the frames get the times of a steady 30 fps instead of their own (a pause shifts them).
@@ -172,4 +183,25 @@ fn an_hevc_video_is_read() {
     let reader = VideoReader::open(&path, &VideoOptions::default()).unwrap();
     assert!(reader.info().codec.contains("H.265"), "{}", reader.info().codec);
     assert_eq!(all(&path, &VideoOptions::default()).len(), 30);
+}
+
+/// Breaks if a busy computer loses frames: the last one of about one video in a hundred went missing, and with it maybe a
+/// solve's last move. Many reads at once are the load; each must give every frame, in its time.
+/// [Claude Opus 5.6, 2026-12-23]
+#[test]
+fn many_videos_read_at_once_are_whole() {
+    let (mp4, mkv) = (test_video("busy.mp4", 160, 120, 30), scratch("busy.mkv"));
+    encode(&mkv, &Clip { mux: "matroskamux", ..Clip::new(160, 120, 30) });
+    std::thread::scope(|scope| {
+        for reader in 0..8 {
+            let path = if reader % 2 == 0 { &mp4 } else { &mkv };
+            scope.spawn(move || {
+                for time in 0..12 {
+                    let images = all(path, &VideoOptions::default());
+                    assert_eq!(images.len(), 30, "reader {reader}, time {time}");
+                    assert_eq!(images.last().unwrap().t, 967.0, "reader {reader}, time {time}");
+                }
+            });
+        }
+    });
 }
