@@ -118,7 +118,7 @@ struct Work {
 impl Gpu {
     /// The graphics card with the tables on it, tried on a small cube. [Claude Opus 5.6, 2026-12-25]
     fn open(table: &Table) -> Result<Gpu, String> {
-        let card = Card::open(table.far.len() as u64 + 4)?;
+        let card = Card::open(table.far.len() as u64 + 4, cube_gpu::ANY)?;
         let shader = card.device.create_shader_module(wgpu::include_wgsl!("search.wgsl"));
         let pipeline = card.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,

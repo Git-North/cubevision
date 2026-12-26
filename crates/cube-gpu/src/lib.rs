@@ -35,15 +35,23 @@ pub struct Card {
     broken: Arc<Mutex<Option<String>>>,
 }
 
+/// The ways to a card that every shader can take
+pub const ANY: wgpu::Backends = wgpu::Backends::PRIMARY;
+
+/// What: those that can compare and swap a number in one step. Why not DirectX: the card can, but wgpu's translation for it can't yet
+/// ("HLSL: Unimplemented"), found by the tests on Windows. Windows' drivers for NVIDIA, AMD and Intel bring Vulkan too; where
+/// there is none the processors do the work. [Claude Opus 5.6, 2026-12-26]
+pub const SWAPPING: wgpu::Backends = wgpu::Backends::PRIMARY.difference(wgpu::Backends::DX12);
+
 /// What `Card::open` says when there is no card at all
 pub const NONE: &str = "there is none to use";
 
 impl Card {
     /// What: the graphics card, able to hold buffers of `largest` bytes, eight of them in a shader. Why not OpenGL: without a
     /// driver behind it trying it can end the program, and what draws with OpenGL alone is too old to be faster.
-    /// [Claude Opus 5.6, 2026-12-25]
-    pub fn open(largest: u64) -> Result<Card, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
+    /// `ways`: `ANY`, or `SWAPPING` for a shader that needs it. [Claude Opus 5.6, 2026-12-26]
+    pub fn open(largest: u64, ways: wgpu::Backends) -> Result<Card, String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: ways, ..Default::default() });
         let wish = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&wish)).map_err(|e| format!("{NONE}: {e}"))?;
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu && !STAND_IN.load(Ordering::Relaxed) {

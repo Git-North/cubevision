@@ -1094,7 +1094,8 @@ mod tests {
         Ok(Camera { stop, thread: Some(thread) })
     }
 
-    /// As `Sure`, but it takes its time
+    /// As `Sure`, but it takes its time: far more than the camera, also on a computer that is busy with other tests, where a sleep of
+    /// 2 ms was seen to take 13. [Claude Opus 5.6, 2026-12-26]
     struct Slow;
 
     impl Reader for Slow {
@@ -1105,7 +1106,7 @@ mod tests {
             Sure.ordered()
         }
         fn read(&mut self, crops: &[&[u8]]) -> Result<Vec<ReaderOutput>> {
-            std::thread::sleep(Duration::from_millis(8));
+            std::thread::sleep(Duration::from_millis(20));
             Sure.read(crops)
         }
     }
@@ -1135,6 +1136,16 @@ mod tests {
         (addr, told, folder)
     }
 
+    /// Waits until something is so. Why not a fixed time: how much is filmed in one depends on the computer.
+    /// [Claude Opus 5.6, 2026-12-26]
+    fn until(what: &str, so: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !so() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{what}: not within 20 seconds");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Breaks if a reader slower than the camera loses frames of a solve, `/status` does not say at once that it is still
     /// reading, a next solve cannot be armed meanwhile, a full disk is not told, or a cancelled solve is read on.
     /// One test for all: the camera's count is shared. [Claude Opus 5.6, 2026-12-23]
@@ -1145,7 +1156,7 @@ mod tests {
         assert!(http(addr, &arm).starts_with("HTTP/1.1 200"));
         assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
         let before = FILMED.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(600));
+        until("filming", || FILMED.load(Ordering::Relaxed) > before + 60 && waiting.left() > 20);
         let during = FILMED.load(Ordering::Relaxed) - before;
         let stopped = std::thread::spawn(move || http(addr, &post("/stop", "")));
         std::thread::sleep(Duration::from_millis(100));
@@ -1159,13 +1170,12 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         let read: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         let read = read["frames"].as_u64().unwrap() as usize;
-        assert!(during > 100 && read >= during, "{read} frames read of the {during} and more that were filmed");
+        assert!(during > 60 && read >= during, "{read} frames read of the {during} and more that were filmed");
         assert!(armed.join().unwrap().starts_with("HTTP/1.1 200"));
 
         // Cancelled: over at once, though its frames would take seconds
         assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(waiting.left() > 20, "{}", waiting.left());
+        until("frames waiting to be read", || waiting.left() > 20);
         let asked = Instant::now();
         assert!(http(addr, &post("/cancel", "")).contains("\"cancelled\":true"));
         assert!(asked.elapsed() < Duration::from_millis(900), "{:?}: its frames were read on", asked.elapsed());
@@ -1175,7 +1185,8 @@ mod tests {
         let (addr, _, full) = slow_server("full", 10);
         assert!(http(addr, &post("/arm", &format!("{{\"scramble\": \"{SCRAMBLE}\"}}"))).starts_with("HTTP/1.1 200"));
         assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
-        std::thread::sleep(Duration::from_millis(500));
+        let before = FILMED.load(Ordering::Relaxed);
+        until("filming more than fits", || FILMED.load(Ordering::Relaxed) > before + 60);
         let failed = http(addr, &post("/stop", ""));
         assert!(failed.starts_with("HTTP/1.1 409") && failed.contains("cannot be kept"), "{failed}");
         assert!(http(addr, &post("/start", "")).contains("\"started\":true"));
