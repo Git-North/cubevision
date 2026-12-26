@@ -172,7 +172,7 @@ pub fn learn(reader: &mut dyn Reader, samples: &[&Sample], mut told: impl FnMut(
 }
 
 /// Gains for red and blue against green, as bright on the whole as before, times `by`. [Claude Opus 5.6, 2026-12-26]
-fn level(red: f32, blue: f32, by: f32) -> Light {
+pub(crate) fn level(red: f32, blue: f32, by: f32) -> Light {
     let whole = 0.299 * red + 0.587 + 0.114 * blue;
     Light { gains: [red, 1.0, blue].map(|gain| (gain / whole * by).clamp(LEAST, MOST)) }
 }

@@ -24,6 +24,7 @@ fn settings_come_back_as_saved() {
         engine: Some(Engine::IntelGpu),
         camera: 2,
         mirror: false,
+        compare: true,
         spin: false,
         second: cubevision::cubes::Second::Behind,
         scramble: "R U R' U'".into(),

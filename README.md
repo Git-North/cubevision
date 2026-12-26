@@ -75,6 +75,12 @@ sides of a solved cube one after the other, looks for the red, green and blue ga
 them for live mode and `serve`. A picture that is read well stays as it is. On drawn cubes 12 to 14 % of the stickers were
 wrong under a warm lamp and 4 % after it, and 27 to 28 % and 4 to 5 % by candlelight; it was not tried on a real cube yet.
 
+**Comparing stickers with each other.** A lamp changes all colours of a cube alike, so orange still looks like the orange middle and
+unlike the red one. "Compare stickers with each other" (under "Colours" in live mode) uses that and needs no solved cube: the six middles
+tell the lamp, its light is taken out of the picture before it is read, and the sides and stickers are matched to the middles. It is off at
+first, and does nothing while the light is close to daylight. Of twelve drawn mixed cubes under a warm lamp it found all twelve
+instead of eleven, and by candlelight all twelve instead of none. It was not tried on a real cube yet, and only live mode has it.
+
 **The cube builder.** Paint your cube on screen and get the same solution and teacher without a camera, going through it with
 Next and Back. The cube need not be a usual one: first paint what it looks like solved (one with 11 red stickers, say, or
 with blue opposite white, which is a preset), then how it is now. The builder counts each colour against what your cube has,

@@ -16,10 +16,11 @@ use cube_decode::spin::Spin;
 use cube_decode::state::{MOVES, apply_move};
 use cube_decode::watch::Watch;
 use cube_infer::device::Device;
-use cube_infer::follow::{BoxTracker, CubeFollower};
+use cube_infer::follow::{BoxTracker, CubeFollower, Detector};
 use cube_infer::geometry::square_crop;
 use cube_infer::models::Models;
 use cube_infer::output::{Reader, TURNING, readings_from_output};
+use cube_infer::relative::Middles;
 use cube_infer::{BoxF, Frame};
 use cube_view::CubeView;
 use cube_view::geometry::ANY;
@@ -49,6 +50,8 @@ pub struct LiveOptions {
     pub device: Option<Device>,
     /// The camera shown as a mirror; the screen's button changes it
     pub mirror: Arc<AtomicBool>,
+    /// Stickers compared with each other in a strongly coloured light; a switch under "Colours". [Claude Opus 5.6, 2026-12-26]
+    pub compare: Arc<AtomicBool>,
     /// Whether the cube on screen turns as the one filmed, and the second one
     pub look: Arc<Look>,
     /// The scramble the cube starts from, held white on top and green in front (None: solved)
@@ -139,6 +142,8 @@ struct Shared {
     /// The lesson in the cube's colours, while there is one, and whether a light learnt is taken out. [Claude Opus 5.6, 2026-12-26]
     lesson: Option<Stage>,
     corrected: bool,
+    /// Whether stickers are being compared with each other: the light asks for it. [Claude Opus 5.6, 2026-12-26]
+    compared: bool,
     /// The camera is off because nobody can see the window. [Claude Opus 5.6, 2026-12-26]
     paused: bool,
     /// Where the solve under the timer is, while the timer is on. [Claude Opus 5.6, 2026-12-26]
@@ -296,6 +301,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     shared.lock().unwrap().source = name;
     say("");
     // As the site's live mode: the detector looks at one frame in 3 while the reader reads the cube
+    let margin = detector.crop_margin();
     let mut follower = CubeFollower::new(detector, 3);
     follower.boxes = BoxTracker::new(REMEMBER, 0.6);
     let mut watch = Watch::of(kind.clone(), start);
@@ -306,6 +312,8 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     let (mut rest, mut view, mut in_sight) = (Rest::default(), Rest::default(), false);
     let (began, mut last) = (Instant::now(), Instant::now());
     let mut lamp = Lamp::new(options.light.clone());
+    // What the middles look like: a cube with other middles can't be compared with the usual ones
+    let (mut middles, mut comparing) = (Middles::default(), false);
     let mut unwatched = Unwatched::default();
     let mut timer: Option<Timer> = None;
     while !asked.stop.load(Ordering::Relaxed) {
@@ -332,8 +340,11 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         if let Some(note) = lamp.note.take() {
             shared.lock().unwrap().note = Some(note);
         }
-        if taught != lamp.teaching() {
+        let compare = options.compare.load(Ordering::Relaxed) && kind.is_usual();
+        if taught != lamp.teaching() || compare != comparing {
             rest = Rest::default();
+            middles.reset();
+            comparing = compare;
         }
         if asked.reset.load(Ordering::Relaxed) {
             // Both under the lock: the window heeds nothing it is told until this is done (see `LiveScreen::show`).
@@ -346,6 +357,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             agreement.reset();
             follower.boxes.reset();
             spin.reset();
+            middles.reset();
             (rest, finished, timer) = (Rest::default(), Finished::default(), None);
         }
         if let Some(path) = asked.timer.lock().unwrap().take() {
@@ -395,8 +407,14 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         if let Some(boxed) = &boxed {
             let mut crop = square_crop(&frame, boxed, reader.size());
             lamp.light.remove(&mut crop);
-            let out = reader.read(&[&crop])?.remove(0);
-            faces = readings_from_output(&out, reader.ordered(), false).into_iter().map(|face| kind.reading(face)).collect();
+            let (out, read) = if comparing {
+                middles.read(&mut reader, &crop, margin)?
+            } else {
+                let out = reader.read(&[&crop])?.remove(0);
+                let read = readings_from_output(&out, reader.ordered(), false);
+                (out, read)
+            };
+            faces = read.into_iter().map(|face| kind.reading(face)).collect();
             turning = out.turning > TURNING;
             follower.read(!faces.is_empty() || turning);
             // A layer mid-turn does not hide how the whole cube is held; a crop where nothing is read says nothing of it.
@@ -445,7 +463,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         let mut shared = shared.lock().unwrap();
         shared.preview = Some(preview(&image, mirror));
         shared.boxed = boxed.map(|b| in_picture(&b, &image, mirror));
-        (shared.lesson, shared.corrected) = (None, !lamp.light.is_none());
+        (shared.lesson, shared.corrected, shared.compared) = (None, !lamp.light.is_none(), comparing && middles.strong());
         shared.timed = timer.as_ref().map(|timer| timer.phase.clone());
         shared.faces = faces.len();
         shared.turning = turning;
@@ -532,6 +550,7 @@ pub struct LiveScreen {
     asked: Arc<Asked>,
     worker: Option<std::thread::JoinHandle<()>>,
     mirror: Arc<AtomicBool>,
+    compare: Arc<AtomicBool>,
     /// Whether the frames come from a camera (a video is not shown as a mirror)
     camera: bool,
     start: Cube,
@@ -560,6 +579,7 @@ impl LiveScreen {
         let snapshot = options.snapshot.clone();
         let camera = matches!(options.source, Source::Camera(_));
         let (mirror, look, saver) = (options.mirror.clone(), options.look.clone(), options.saver.clone());
+        let compare = options.compare.clone();
         if !camera {
             mirror.store(false, Ordering::Relaxed);
         }
@@ -581,6 +601,7 @@ impl LiveScreen {
             asked,
             worker: Some(worker),
             mirror,
+            compare,
             camera,
             cube: CubeView::new(start.clone()),
             look,
@@ -613,6 +634,7 @@ impl LiveScreen {
             asked: Arc::default(),
             worker: None,
             mirror: Arc::default(),
+            compare: Arc::default(),
             camera: true,
             start: Cube::solved(),
             told: Cube::solved(),
@@ -694,6 +716,12 @@ impl LiveScreen {
                 if corrected && ui.button("Forget what was learnt").clicked() {
                     self.ask_lamp(lamp::Ask::Forget);
                     ui.close();
+                }
+                let mut compare = self.compare.load(Ordering::Relaxed);
+                let help =
+                    "Under a warm or coloured lamp, go by how the stickers differ from the six middles. Try it if orange is read as red.";
+                if ui.checkbox(&mut compare, "Compare stickers with each other").on_hover_text(help).changed() {
+                    self.compare.store(compare, Ordering::Relaxed);
                 }
             });
             if !usual {
@@ -860,7 +888,10 @@ impl Screen for LiveScreen {
         self.cube.held = self.glide.held();
 
         let camera = self.camera;
-        let corrected = self.shared.lock().unwrap().corrected;
+        let (corrected, compared) = {
+            let shared = self.shared.lock().unwrap();
+            (shared.corrected, shared.compared)
+        };
         let mut timing = self.timer.on;
         let home = theme::top_bar(ctx, "Live", theme::LIVE, |ui| {
             self.colours_menu(ui, corrected, lesson.is_none() && error.is_none() && !device.is_empty());
@@ -903,6 +934,11 @@ impl Screen for LiveScreen {
         }
         if corrected {
             facts.push("Colours corrected for your light".to_owned());
+        }
+        if self.compare.load(Ordering::Relaxed) && self.kind.is_usual() {
+            // Told either way: a switch that seems to do nothing looks broken
+            let told = if compared { "Comparing stickers with each other" } else { "Stickers are only compared under a coloured lamp" };
+            facts.push(told.to_owned());
         }
         facts.extend(self.saver.as_ref().and_then(Saver::last));
         theme::foot(ctx, &facts);
@@ -1133,6 +1169,7 @@ mod tests {
             models: named("CUBE_MODELS"),
             device: None,
             mirror: Arc::default(),
+            compare: Arc::default(),
             look: Arc::new(Look::new(true, Second::None)),
             start: None,
             choices: None,
@@ -1262,6 +1299,22 @@ mod tests {
         click(&mut screen, &ctx, "Done");
         assert_eq!(asked(&screen), [lamp::Ask::Leave]);
         assert!(screen.shared.lock().unwrap().lesson.is_none() && screen.asked.reset.load(Ordering::Relaxed));
+    }
+
+    /// Breaks if the switch for comparing stickers is on at first, does nothing, or does not say what it is doing. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn comparing_stickers_is_a_switch() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::None)), None, None);
+        screen.shared.lock().unwrap().device = "cpu".to_owned();
+        assert!(!drawn(&mut screen, &ctx, 1.0).contains("compared") && !crate::settings::Settings::default().compare);
+        click(&mut screen, &ctx, "Colours");
+        click(&mut screen, &ctx, "Compare stickers with each other");
+        assert!(screen.compare.load(Ordering::Relaxed));
+        assert!(drawn(&mut screen, &ctx, 6.0).contains("only compared under a coloured lamp"));
+        screen.shared.lock().unwrap().compared = true;
+        assert!(drawn(&mut screen, &ctx, 6.1).contains("Comparing stickers with each other"));
     }
 
     /// Breaks if a mixed cube is shown as a solved one while it is being read, if the screen does not say what to do then, or if

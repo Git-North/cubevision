@@ -116,6 +116,8 @@ struct Home {
     engine: Engine,
     cameras: Vec<(u32, String)>,
     mirror: Arc<AtomicBool>,
+    /// Whether stickers are compared with each other. [Claude Opus 5.6, 2026-12-26]
+    compare: Arc<AtomicBool>,
     look: Arc<Look>,
     /// The cube that turns on the first screen, and when it next does
     cube: CubeView,
@@ -208,6 +210,7 @@ impl Home {
             beside,
             models,
             mirror: Arc::new(AtomicBool::new(settings.mirror)),
+            compare: Arc::new(AtomicBool::new(settings.compare)),
             look: Arc::new(Look::new(settings.spin, settings.second)),
             typed: String::new(),
             saver: None,
@@ -239,6 +242,7 @@ impl Home {
     fn save(&mut self) {
         self.settings.engine = Some(self.engine);
         self.settings.mirror = self.mirror.load(Ordering::Relaxed);
+        self.settings.compare = self.compare.load(Ordering::Relaxed);
         (self.settings.spin, self.settings.second) = (self.look.spin(), self.look.second());
         let saving = *self.saving.lock().unwrap();
         (self.settings.save_solves, self.settings.repair) = (saving.save, saving.repair);
@@ -469,6 +473,7 @@ impl Home {
                         models: self.models.clone(),
                         device: self.engine.device(),
                         mirror: self.mirror.clone(),
+                        compare: self.compare.clone(),
                         look: self.look.clone(),
                         start: None,
                         choices: self.file.as_ref().and_then(|_| Choices::file()),
@@ -961,7 +966,8 @@ pub fn run(start: Start) -> Result<()> {
         let screen: Option<Box<dyn Screen>> = match start.first {
             None => None,
             Some(First::Live(options)) => {
-                Some(Box::new(LiveScreen::new(LiveOptions { look: home.look.clone(), saver: home.saver.clone(), ..options }, ctx)))
+                let (look, compare, saver) = (home.look.clone(), home.compare.clone(), home.saver.clone());
+                Some(Box::new(LiveScreen::new(LiveOptions { look, compare, saver, ..options }, ctx)))
             }
             Some(First::TryLive(mixed)) => Some(Box::new(LiveScreen::staged(home.look.clone(), Some(&mixed), Choices::file()))),
             Some(First::TryBuild(mixed)) => Some(Box::new(BuildScreen::mixed(&mixed, Choices::file()))),

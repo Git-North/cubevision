@@ -154,6 +154,8 @@ pub struct Settings {
     pub camera: u32,
     /// The camera shown as a mirror
     pub mirror: bool,
+    /// Stickers compared with each other in a strongly coloured light (`cube_infer::relative`). [Claude Opus 5.6, 2026-12-26]
+    pub compare: bool,
     /// The cube on screen turns as the one in the hands; the second cube beside it
     pub spin: bool,
     pub second: Second,
@@ -172,6 +174,8 @@ impl Default for Settings {
             engine: None,
             camera: 0,
             mirror: true,
+            // Off: only tried on drawn cubes so far
+            compare: false,
             spin: true,
             second: Second::None,
             scramble: String::new(),
@@ -211,6 +215,7 @@ impl Settings {
             engine: value["engine"].as_str().and_then(Engine::of),
             camera: value["camera"].as_u64().map_or(base.camera, |index| index as u32),
             mirror: value["mirror"].as_bool().unwrap_or(base.mirror),
+            compare: value["compare"].as_bool().unwrap_or(base.compare),
             spin: value["spin"].as_bool().unwrap_or(base.spin),
             second: value["second"].as_str().and_then(Second::of).unwrap_or(base.second),
             scramble: text("scramble").unwrap_or_default(),
@@ -229,6 +234,7 @@ impl Settings {
             "engine": self.engine.map(Engine::key),
             "camera": self.camera,
             "mirror": self.mirror,
+            "compare": self.compare,
             "spin": self.spin,
             "second": self.second.key(),
             "scramble": self.scramble,

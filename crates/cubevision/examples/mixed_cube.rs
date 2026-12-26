@@ -5,15 +5,17 @@
 //! Why: it tries the whole way from a picture to a cube, each side in a light of its own, without a camera. The pictures
 //! are drawn, without blur: a real cube is harder. With `hand` as the last word a hand passes over the cube, the cube is gone
 //! for half a second now and then, and one layer is turned on the way. CUBE_DEVICE names the device to run on, to compare two.
-//! [Claude Opus 5.6, 2026-12-24]
+//! CUBE_LAMP gives the lamp's red, green and blue ("1.3,1,0.55"), CUBE_COMPARE=1 compares stickers with each other
+//! (`cube_infer::relative`). [Claude Opus 5.6, 2026-12-26]
 
 use cube_decode::state::{apply_move, solved_state};
 use cube_decode::watch::Watch;
 use cube_infer::Frame;
-use cube_infer::follow::CubeFollower;
+use cube_infer::follow::{CubeFollower, Detector};
 use cube_infer::geometry::square_crop;
 use cube_infer::models::Models;
 use cube_infer::output::{Reader, readings_from_output};
+use cube_infer::relative::Middles;
 use cube_view::geometry::view;
 use drawn::{SIDE, dice, picture};
 
@@ -42,17 +44,21 @@ fn main() -> anyhow::Result<()> {
     let Models { detector, mut reader, device, .. } = Models::load(std::path::Path::new(&folder), asked)?;
     println!("on {}, open after {:.2} s", device.name(), start.elapsed().as_secs_f64());
     let (mut reading, mut pictures) = (std::time::Duration::ZERO, 0u32);
+    let lamp: Vec<f32> = std::env::var("CUBE_LAMP").map_or(Ok(vec![1.0; 3]), |lamp| lamp.split(',').map(str::parse).collect())?;
+    anyhow::ensure!(lamp.len() == 3, "CUBE_LAMP: three numbers");
+    let compare = std::env::var("CUBE_COMPARE").is_ok_and(|on| on == "1");
+    let margin = detector.crop_margin();
     let mut follower = CubeFollower::new(detector, 3);
     for cube in 0..cubes {
         let mut state = (0..25).fold(solved_state(), |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
         let light: [[f32; 3]; 6] = std::array::from_fn(|_| {
             let bright = 0.55 + 0.6 * dice(&mut seed) as f32;
             let warm = 0.2 * dice(&mut seed) as f32;
-            [bright * (1.0 + warm), bright, bright * (1.0 - warm)]
+            [bright * (1.0 + warm) * lamp[0], bright * lamp[1], bright * (1.0 - warm) * lamp[2]]
         });
         let mut watch = Watch::new(solved_state());
         follower.boxes = cube_infer::follow::BoxTracker::new(cubevision::live::REMEMBER, 0.6);
-        let (mut answer, mut early) = (None, 0);
+        let (mut answer, mut early, mut middles) = (None, 0, Middles::default());
         for i in 0..360 {
             // Round once with the top in sight, then once with the bottom, in eight seconds
             let turn = i as f32 / 120.0;
@@ -74,9 +80,14 @@ fn main() -> anyhow::Result<()> {
             let frame = Frame { data: &shown, width: SIDE, height: SIDE };
             let start = std::time::Instant::now();
             let Some(boxed) = follower.crop(&frame)? else { continue };
-            let out = reader.read(&[&square_crop(&frame, &boxed, reader.size())])?.remove(0);
+            let crop = square_crop(&frame, &boxed, reader.size());
+            let faces = if compare {
+                middles.read(&mut reader, &crop, margin)?.1
+            } else {
+                let out = reader.read(&[&crop])?.remove(0);
+                readings_from_output(&out, reader.ordered(), false)
+            };
             (reading, pictures) = (reading + start.elapsed(), pictures + 1);
-            let faces = readings_from_output(&out, reader.ordered(), false);
             follower.read(!faces.is_empty());
             let found = watch.update(&faces, f64::from(i) / 30.0);
             early += usize::from(watch.known() && !found && answer.is_none());
