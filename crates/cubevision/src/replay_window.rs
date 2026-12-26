@@ -32,6 +32,8 @@ pub struct Shown {
     pub mirrored: bool,
     pub warning: Option<String>,
     pub result: VisionResult,
+    /// Said at the foot in place of what was measured while reading, where there is no video
+    pub about: String,
     pub snapshot: Snapshot,
 }
 
@@ -326,7 +328,8 @@ impl Screen for ReplayScreen {
         }
 
         let title = self.shown.title.clone();
-        let home = theme::top_bar(ctx, "Video", theme::VIDEO, |ui| {
+        let name = if self.shown.video.is_some() { "Video" } else { "Replay" };
+        let home = theme::top_bar(ctx, name, theme::VIDEO, |ui| {
             let why_not = (!self.replay.follows()).then_some("This solve has no information on how the cube was held");
             self.look.controls(ui, why_not);
             ui.add(egui::Label::new(theme::faint(title)).truncate());
@@ -339,7 +342,7 @@ impl Screen for ReplayScreen {
                 if self.shown.mirrored { "The video is mirrored".to_owned() } else { String::new() },
             ]
         } else {
-            vec![crate::example::ABOUT.to_owned()]
+            vec![self.shown.about.clone()]
         };
         theme::foot(ctx, &facts);
 

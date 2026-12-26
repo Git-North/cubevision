@@ -32,6 +32,7 @@ use crate::lamp::{self, Lamp, Stage};
 use crate::rest::Rest;
 use crate::saving::Saver;
 use crate::theme::{self, Chip};
+use crate::timer::{self, Phase, Timer};
 use crate::window::{Next, Screen, Snapshot};
 
 /// Where the frames come from
@@ -140,6 +141,8 @@ struct Shared {
     corrected: bool,
     /// The camera is off because nobody can see the window. [Claude Opus 5.6, 2026-12-26]
     paused: bool,
+    /// Where the solve under the timer is, while the timer is on. [Claude Opus 5.6, 2026-12-26]
+    timed: Option<Phase>,
 }
 
 impl Shared {
@@ -243,6 +246,8 @@ struct Asked {
     /// Nobody can see the window: it is minimized, or others cover it whole
     hidden: AtomicBool,
     lamp: Mutex<Vec<lamp::Ask>>,
+    /// A scramble for the timer; `Some(None)`: it is switched off. [Claude Opus 5.6, 2026-12-26]
+    timer: Mutex<Option<Option<timer::Path>>>,
 }
 
 /// How long the window is hidden, and the cube not turned, before the camera is let go. Why not at once: a solve goes on with a
@@ -302,6 +307,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     let (began, mut last) = (Instant::now(), Instant::now());
     let mut lamp = Lamp::new(options.light.clone());
     let mut unwatched = Unwatched::default();
+    let mut timer: Option<Timer> = None;
     while !asked.stop.load(Ordering::Relaxed) {
         // Nobody watches: the camera is closed, its light goes out, and it opens again with the window. A mixed cube is then
         // worked out anew by itself if it was turned meanwhile. [Claude Opus 5.6, 2026-12-26]
@@ -337,7 +343,11 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             agreement.reset();
             follower.boxes.reset();
             spin.reset();
-            (rest, finished) = (Rest::default(), Finished::default());
+            (rest, finished, timer) = (Rest::default(), Finished::default(), None);
+        }
+        if let Some(path) = asked.timer.lock().unwrap().take() {
+            finished.expect(path.as_ref().map(|path| (path.scramble.clone(), *path.target())));
+            timer = path.map(Timer::new);
         }
         if asked.undo.swap(false, Ordering::Relaxed)
             && let Some((fewer, state)) = take_back(watch.start(), &watch.written())
@@ -401,11 +411,21 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         if found {
             agreement.reset();
         }
-        if let Some(saver) = &options.saver
-            && watch.known()
-            && let Some(seen) =
-                finished.update((watch.start(), found), &watch.written(), watch.pending(), &kind.look, began.elapsed().as_secs_f64())
-        {
+        let now = began.elapsed().as_secs_f64();
+        let seen = match watch.known() {
+            true => finished.update((watch.start(), found), &watch.written(), watch.pending(), &kind.look, now),
+            false => None,
+        };
+        if let Some(timer) = timer.as_mut().filter(|_| watch.known()) {
+            match &seen {
+                Some(seen) if !seen.scramble.is_empty() && seen.scramble == timer.path.scramble => {
+                    timer.phase = Phase::Solved(seen.seconds());
+                }
+                _ if finished.missed() => timer.phase = Phase::Missed,
+                _ => timer.update(watch.state(), finished.turns(), finished.begun(), now),
+            }
+        }
+        if let (Some(saver), Some(seen)) = (&options.saver, seen) {
             match seen.solve(cube_solves::solve::now(), frames.fps()) {
                 Ok(solve) => saver.save(solve),
                 Err(e) => eprintln!("note: a solve was not saved: {e:#}"),
@@ -423,6 +443,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         shared.preview = Some(preview(&image, mirror));
         shared.boxed = boxed.map(|b| in_picture(&b, &image, mirror));
         (shared.lesson, shared.corrected) = (None, !lamp.light.is_none());
+        shared.timed = timer.as_ref().map(|timer| timer.phase.clone());
         shared.faces = faces.len();
         shared.turning = turning;
         shared.held = spin.held();
@@ -524,6 +545,8 @@ pub struct LiveScreen {
     kind: Arc<Kind>,
     guide: Guide,
     saver: Option<Saver>,
+    /// The scramble, the clock and the best solve beside it. [Claude Opus 5.6, 2026-12-26]
+    timer: timer::Panel,
     snapshot: Snapshot,
 }
 
@@ -567,6 +590,7 @@ impl LiveScreen {
             kind,
             guide,
             saver,
+            timer: timer::Panel::default(),
             snapshot,
         }
     }
@@ -598,6 +622,7 @@ impl LiveScreen {
             kind,
             guide,
             saver: None,
+            timer: timer::Panel::default(),
             snapshot: Snapshot::default(),
         }
     }
@@ -614,6 +639,7 @@ impl LiveScreen {
 
     fn start_again(&mut self) {
         self.asked.reset.store(true, Ordering::Relaxed);
+        self.timer.stale = self.timer.on;
         self.start = self.told.clone();
         self.cube.set(self.start.clone());
         self.played = 0;
@@ -629,6 +655,18 @@ impl LiveScreen {
         }
         self.cube.look = self.guide.look();
         self.cube.hint = self.guide.hint().filter(|_| leads);
+    }
+
+    /// The timer switched on or off; the solution makes room for it: nobody wants to be told it then. [Claude Opus 5.6, 2026-12-26]
+    fn switch_timer(&mut self, on: bool, ctx: &egui::Context) {
+        let folder = self.saver.as_ref().and_then(|_| crate::saving::folder());
+        self.timer.switch(on, &self.cube.cube(), folder, ctx);
+        if on {
+            self.guide.choices.shown = false;
+            self.guide.forget();
+        } else {
+            *self.asked.timer.lock().unwrap() = Some(None);
+        }
     }
 
     /// The way into the lesson, and back to the colours as the camera gives them. Only for the usual cube: of another it isn't
@@ -690,9 +728,11 @@ impl Screen for LiveScreen {
         // Drawn again without a frame too, or a thread that died would be seen only once the mouse moves
         ctx.request_repaint_after(Duration::from_millis(500));
         let died = died(self.worker.as_ref());
+        // Under the timer Space is for the next scramble. [Claude Opus 5.6, 2026-12-26]
+        let space = !self.timer.on;
         let (again, back, escape) = ctx.input(|i| {
             (
-                i.key_pressed(egui::Key::R) || i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::R) || space && i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Backspace),
                 i.key_pressed(egui::Key::Escape),
             )
@@ -709,6 +749,13 @@ impl Screen for LiveScreen {
             }
         } else if again {
             self.start_again();
+        }
+        if std::mem::take(&mut self.timer.stale) {
+            self.switch_timer(true, ctx);
+        }
+        if let Some(path) = self.timer.ready() {
+            self.shared.lock().unwrap().timed = None;
+            *self.asked.timer.lock().unwrap() = Some(Some(path));
         }
         if back && lesson.is_none() {
             self.asked.undo.store(true, Ordering::Relaxed);
@@ -806,6 +853,7 @@ impl Screen for LiveScreen {
 
         let camera = self.camera;
         let corrected = self.shared.lock().unwrap().corrected;
+        let mut timing = self.timer.on;
         let home = theme::top_bar(ctx, "Live", theme::LIVE, |ui| {
             self.colours_menu(ui, corrected, lesson.is_none() && error.is_none() && !device.is_empty());
             if camera && ui.toggle_value(&mut mirror, "Mirror").on_hover_text("Flip the picture like a mirror").changed() {
@@ -816,13 +864,22 @@ impl Screen for LiveScreen {
                 false => "The models can't tell how a cube with these colours is held",
             };
             self.look.controls(ui, (tells_hold == Some(false)).then_some(why_not));
+            // A scramble is told for the usual cube held the usual way
+            ui.add_enabled_ui(self.kind.is_usual(), |ui| {
+                ui.toggle_value(&mut timing, "Timer").on_hover_text("Get a scramble, and be timed from your first turn to the last");
+            });
             let solution = ui.toggle_value(&mut self.guide.choices.shown, "Solution");
             if solution.on_hover_text("Solve your cube from where it is, and follow the solution").changed() {
+                // Only one of the two has room
+                timing &= !self.guide.choices.shown;
                 // Hidden, it is not searched for either: that takes most of the processors
                 self.guide.forget();
                 self.guide.save();
             }
         });
+        if self.timer.on != timing {
+            self.switch_timer(timing, ctx);
+        }
         let mut facts = Vec::new();
         if !device.is_empty() {
             facts.push(format!("Models on {device}"));
@@ -884,6 +941,13 @@ impl Screen for LiveScreen {
                     });
                 }
                 ui.add_space(2.0);
+                if self.timer.on {
+                    let phase = self.shared.lock().unwrap().timed.clone();
+                    let cube = self.cube.cube();
+                    let area = egui::ScrollArea::vertical().id_salt("timer").auto_shrink([false, false]);
+                    area.show(ui, |ui| self.timer.show(ui, phase.as_ref(), &cube, known));
+                    return;
+                }
                 if shown && known {
                     egui::ScrollArea::vertical().id_salt("solution").auto_shrink([false, false]).show(ui, |ui| self.guide.panel(ui));
                     return;
@@ -1007,6 +1071,56 @@ mod tests {
         let words = (60..120).map(|i| drawn(&mut screen, &ctx, f64::from(i) / 30.0)).last().unwrap();
         assert!((screen.cube.held[0][0] - 1.0).abs() < 0.01, "switched off, it stays still: {:?}", screen.cube.held);
         assert!(!words.lines().any(|line| line == "Back"), "{words}");
+    }
+
+    /// Breaks if the timer can't be switched on, its scramble does not reach the reading thread, or it stays on beside the solution.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn the_timer_is_switched_on_and_off() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::None)), Some(&Cube::solved()), None);
+        drawn(&mut screen, &ctx, 1.0);
+        click(&mut screen, &ctx, "Timer");
+        assert!(screen.timer.on);
+        let since = Instant::now();
+        let path = loop {
+            drawn(&mut screen, &ctx, 6.0);
+            if let Some(Some(path)) = screen.asked.timer.lock().unwrap().take() {
+                break path;
+            }
+            assert!(since.elapsed().as_secs() < 20, "no scramble was asked for");
+        };
+        screen.shared.lock().unwrap().timed = Some(Phase::Scrambling { done: 0, half: false });
+        assert!(drawn(&mut screen, &ctx, 7.0).contains("Scramble your cube"));
+        assert!(path.turns.len() > 10);
+        // Looked at anew, the cube gets a scramble of its own
+        click(&mut screen, &ctx, "Start again");
+        while screen.asked.timer.lock().unwrap().is_none() {
+            drawn(&mut screen, &ctx, 6.0);
+            assert!(since.elapsed().as_secs() < 20, "no scramble was asked for");
+        }
+        click(&mut screen, &ctx, "Solution");
+        assert!(!screen.timer.on && screen.guide.choices.shown);
+        assert_eq!(screen.asked.timer.lock().unwrap().take(), Some(None));
+    }
+
+    /// Pictures of the timer, to look at: CUBE_PICTURES names their folder. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    #[ignore = "needs CUBE_PICTURES and a GPU"]
+    fn pictures_of_the_timer() {
+        let folder = PathBuf::from(std::env::var("CUBE_PICTURES").expect("CUBE_PICTURES names a folder"));
+        let since = Instant::now() - Duration::from_millis(6400);
+        for (i, phase) in
+            [Phase::Scrambling { done: 6, half: false }, Phase::Solving { since }, Phase::Solved(11.32)].into_iter().enumerate()
+        {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::None)), Some(&Cube::solved()), None);
+            screen.timer = timer::Panel::staged(&ctx);
+            screen.shared.lock().unwrap().timed = Some(phase);
+            crate::pictured::picture(&ctx, &folder.join(format!("timer{i}.png")), [1100, 760], |ctx| _ = screen.show(ctx)).unwrap();
+        }
     }
 
     /// Pictures of the lesson, to look at: CUBE_PICTURES names their folder. [Claude Opus 5.6, 2026-12-26]

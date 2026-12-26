@@ -549,6 +549,7 @@ impl Home {
                     self.file.as_ref().and_then(|_| saving::folder()),
                     self.file.clone(),
                     self.saving.clone(),
+                    self.look.clone(),
                     ctx,
                 )));
             }
@@ -567,7 +568,9 @@ impl Home {
             ui.horizontal(|ui| {
                 if theme::primary(ui, true, "Lessons and algorithms", LEARN).clicked() {
                     // Nothing is kept where the settings are not (a test)
-                    next = Some(Box::new(LearnScreen::new(self.file.as_ref().and_then(|_| crate::progress::Progress::file()))));
+                    let learnt = self.file.as_ref().and_then(|_| crate::progress::Progress::file());
+                    let solves = self.file.as_ref().and_then(|_| saving::folder());
+                    next = Some(Box::new(LearnScreen::new(learnt).with_solves(solves, ctx)));
                 }
                 if theme::primary(ui, true, "The cube's map", MAP).clicked() {
                     next = Some(Box::new(MapScreen::default()));
@@ -827,6 +830,7 @@ pub fn shown(request: &Request, solve: Solve, snapshot: Snapshot) -> Shown {
         mirrored: solve.mirrored,
         warning: solve.warning.map(str::to_owned),
         result: solve.result,
+        about: String::new(),
         snapshot,
     }
 }

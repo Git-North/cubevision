@@ -9,8 +9,10 @@ use cube_teach::{Case, Goal, Lesson, Level, Part, Set, TOP_TURNS, before, length
 use cube_view::{ANY, still, top};
 use eframe::egui;
 
+use crate::app::Job;
 use crate::demo::Demo;
 use crate::progress::{Known, Progress};
+use crate::stats::Met;
 use crate::theme;
 use crate::window::{Next, Screen};
 
@@ -157,6 +159,22 @@ pub struct LearnScreen {
     /// Whether a case is also shown as points on circles
     circles: bool,
     random: u64,
+    /// The cases met in the saved solves, once they are looked into, the slowest first. [Claude Opus 5.6, 2026-12-26]
+    met: Vec<Met>,
+    job: Job<Vec<Met>>,
+}
+
+/// Cases of the solves named in the list
+const SLOWEST: usize = 5;
+
+/// What: how much more a case is practised for its time in real solves, next to the set's others met there; 1 for one not met. Why
+/// beside the times of practice: a case can be quick when it is the only thing to look for, and slow in a solve.
+/// [Claude Opus 5.6, 2026-12-26]
+fn slow_in_solves(met: &[Met], set: &Set, case: &Case) -> f32 {
+    let of_set: Vec<f32> = met.iter().filter(|met| met.set.id == set.id).map(Met::mean).collect();
+    let usual = of_set.iter().sum::<f32>() / of_set.len().max(1) as f32;
+    let here = met.iter().find(|met| met.set.id == set.id && met.case.id == case.id);
+    here.filter(|_| usual > 0.0).map_or(1.0, |met| (met.mean() / usual).clamp(0.5, 3.0))
 }
 
 impl LearnScreen {
@@ -178,9 +196,24 @@ impl LearnScreen {
             practice: None,
             random: since | 1,
             circles: false,
+            met: Vec::new(),
+            job: Job::Idle,
         };
         screen.go(Place::Lesson(0));
         screen
+    }
+
+    /// The screen with the solves saved in this folder: their slow cases are listed and practised more. Solves that can't be read
+    /// are told on their own screen, not here. [Claude Opus 5.6, 2026-12-26]
+    pub fn with_solves(mut self, folder: Option<PathBuf>, ctx: &egui::Context) -> Self {
+        if let Some(folder) = folder {
+            self.job = Job::start(ctx, move || {
+                let kept = cube_solves::Shelf::new(folder, 0.0).look().map_err(|e| format!("{e:#}"))?;
+                let newest: Vec<_> = kept.into_iter().rev().take(100).collect();
+                Ok(crate::stats::insight(&newest).cases)
+            });
+        }
+        self
     }
 
     /// The screen open at a set, by its id; at the first lesson when there is no such set
@@ -242,7 +275,7 @@ impl LearnScreen {
         let weight = |i: usize, case: &Case| {
             let known = self.progress.of(set, case).known;
             let out = (Some(i) == before && set.cases.len() > 1) || (learning && known == Known::No);
-            if out { 0.0 } else { self.progress.weight(set, case) }
+            if out { 0.0 } else { self.progress.weight(set, case) * slow_in_solves(&self.met, set, case) }
         };
         let weights: Vec<f32> = set.cases.iter().enumerate().map(|(i, case)| weight(i, case)).collect();
         let whole: f32 = weights.iter().sum();
@@ -267,13 +300,22 @@ impl LearnScreen {
 
     /// The list of lessons and sets on the left
     fn contents(&mut self, ui: &mut egui::Ui) {
-        let mut go = None;
+        let (mut go, mut slow) = (None, None);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(theme::strong("Lessons", 15.0));
             for (i, lesson) in lessons().iter().enumerate() {
                 if theme::entry(ui, self.place == Place::Lesson(i), &lesson.title, "") {
                     go = Some(Place::Lesson(i));
+                }
+            }
+            if !self.met.is_empty() {
+                ui.add_space(8.0);
+                ui.label(theme::strong("Slow in your solves", 15.0));
+                for met in self.met.iter().take(SLOWEST) {
+                    if theme::entry(ui, false, &met.case.name, &format!("{:.1} s", met.mean())) {
+                        slow = Some((met.set, met.case));
+                    }
                 }
             }
             let mut level = None;
@@ -295,6 +337,13 @@ impl LearnScreen {
                 ui.add(egui::Label::new(theme::faint(cube_teach::NOTICE)).wrap());
             });
         });
+        if let Some((set, case)) = slow
+            && let (Some(i), Some(at)) =
+                (sets().iter().position(|there| there.id == set.id), set.cases.iter().position(|there| there.id == case.id))
+        {
+            self.go(Place::Set(i));
+            self.open(set, at, 0);
+        }
         if let Some(place) = go {
             self.go(place);
         }
@@ -460,6 +509,10 @@ impl LearnScreen {
                     }
                 }
             });
+            if let Some(met) = self.met.iter().find(|met| met.set.id == set.id && met.case.id == case.id) {
+                let times = if met.times.len() == 1 { "once".to_owned() } else { format!("{} times", met.times.len()) };
+                ui.label(theme::faint(format!("In your solves: {:.2} s on average, met {times}", met.mean())));
+            }
             if let (Some(mean), Some(best)) = (record.mean(), record.best()) {
                 ui.label(theme::faint(format!("In practice: {mean:.2} s on average, {best:.2} s at best")));
             }
@@ -576,6 +629,9 @@ fn short(set: &Set, case: &Case) -> String {
 
 impl Screen for LearnScreen {
     fn show(&mut self, ctx: &egui::Context) -> Next {
+        if let Some(Ok(met)) = self.job.take() {
+            self.met = met;
+        }
         let now = ctx.input(|i| i.time);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let home = theme::top_bar(ctx, "Learn", LEARN, |_| ());
@@ -612,4 +668,68 @@ impl Screen for LearnScreen {
 
     /// Nothing to save: each change was, as it was made. [Claude Opus 5.6, 2026-12-23]
     fn leave(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks if practice takes no notice of the cases that are slow in real solves, or one never met there is pushed aside.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn what_is_slow_in_solves_is_practised_more() {
+        let set = set("pll").unwrap();
+        let met = |i: usize, times: &[f32]| Met { set, case: &set.cases[i], times: times.to_vec() };
+        let all = [met(0, &[6.0, 6.0]), met(1, &[2.0]), met(2, &[1.0])];
+        let weight = |i: usize| slow_in_solves(&all, set, &set.cases[i]);
+        assert_eq!((weight(0), weight(2), weight(3)), (2.0, 0.5, 1.0));
+        assert!((weight(1) - 0.667).abs() < 0.01);
+        assert_eq!(slow_in_solves(&all, super::set("oll").unwrap(), &super::set("oll").unwrap().cases[0]), 1.0);
+        assert_eq!(slow_in_solves(&[], set, &set.cases[0]), 1.0);
+        let mut screen = LearnScreen::at("pll", None);
+        screen.met = all.to_vec();
+        let mut drawn = [0; 3];
+        for _ in 0..3000 {
+            screen.draw_case(set);
+            let case = screen.practice.as_ref().unwrap().case;
+            drawn.iter_mut().enumerate().filter(|(i, _)| *i == case).for_each(|(_, n)| *n += 1);
+        }
+        assert!(drawn[0] > drawn[2] * 2, "{drawn:?}");
+    }
+
+    /// Breaks if the slow cases are not listed, or a click on one does not open it. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_slow_case_is_opened_from_the_list() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let pll = set("pll").unwrap();
+        let mut screen = LearnScreen::new(None);
+        screen.met = vec![Met { set: pll, case: &pll.cases[4], times: vec![5.25] }];
+        let mut time = 0.0;
+        let mut frame = |screen: &mut LearnScreen, events| {
+            time += 0.5;
+            let size = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 900.0));
+            let input = egui::RawInput { screen_rect: Some(size), time: Some(time), events, ..Default::default() };
+            let shapes = ctx.run(input, |ctx| _ = screen.show(ctx)).shapes;
+            let mut texts = Vec::new();
+            fn gather(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                match shape {
+                    egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| gather(shape, out)),
+                    _ => {}
+                }
+            }
+            shapes.iter().for_each(|clipped| gather(&clipped.shape, &mut texts));
+            texts
+        };
+        let texts = frame(&mut screen, Vec::new());
+        assert!(texts.iter().any(|(words, _)| words == "Slow in your solves"));
+        let pos = texts.iter().find(|(words, _)| *words == pll.cases[4].name).expect("the case is listed").1;
+        let button =
+            |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut screen, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut screen, vec![button(true), button(false)]);
+        assert!(matches!(screen.case, Some((4, 0, _))));
+        assert!(frame(&mut screen, Vec::new()).iter().any(|(words, _)| words.contains("5.25 s on average, met once")));
+    }
 }

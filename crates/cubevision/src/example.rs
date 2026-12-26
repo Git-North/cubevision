@@ -2,10 +2,7 @@
 //! start there was nothing to look at before 70 MB of models and a filmed solve were at hand. [Claude Opus 5.6, 2026-12-22]
 
 use cube_core::Cube;
-use cube_decode::pipeline::VisionResult;
-use cube_decode::present::present_solve;
 use cube_decode::reading::TimedMove;
-use cube_decode::reconstruct::reconstruct;
 
 use crate::replay_window::Shown;
 use crate::window::Snapshot;
@@ -63,21 +60,7 @@ pub const ABOUT: &str = "This example comes with cubevision. It was read from a 
 pub fn shown() -> Shown {
     let start = Cube::solved().apply(SCRAMBLE);
     let timed: Vec<TimedMove> = TURNS.iter().map(|&(token, t)| TimedMove { token: token.to_owned(), t }).collect();
-    let tokens: Vec<String> = timed.iter().map(|turn| turn.token.clone()).collect();
-    let notation = present_solve(&start, &tokens, None);
-    let result = VisionResult {
-        reconstruction: reconstruct(&start, &timed, Some(&notation)),
-        timed,
-        agreement: 1.0,
-        solved: true,
-        read_frames: 0,
-        frames: 0,
-        hold: String::new(),
-        orientation: None,
-        notation,
-        gaps: Vec::new(),
-        frame_agreement: Vec::new(),
-    };
+    let result = crate::stats::result(&start, timed);
     Shown {
         video: None,
         title: "Example".to_owned(),
@@ -87,6 +70,7 @@ pub fn shown() -> Shown {
         mirrored: false,
         warning: None,
         result,
+        about: ABOUT.to_owned(),
         snapshot: Snapshot::default(),
     }
 }

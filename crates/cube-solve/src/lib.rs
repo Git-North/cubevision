@@ -9,4 +9,5 @@ mod gpu;
 pub mod pieces;
 pub mod plan;
 pub mod quick;
+pub mod scramble;
 pub mod table;
