@@ -20,6 +20,15 @@ fn the_shader_is_valid_wgsl_with_the_entry_points_the_pipeline_names() {
 
 const SIDE: u32 = 256;
 
+/// What: held by a test as long as it has a graphics device. Why: three devices at once, one of them let go while the others drew, ended
+/// this program on Windows' software graphics (an access violation, one run in several). A window has one. To take first, so
+/// that it is given back last. [Claude Opus 5.6, 2026-12-26]
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A test that failed holding it is no reason for the next one to fail
+    ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Something to draw on, or None (and a line on stderr) with no adapter
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::default();
@@ -106,6 +115,7 @@ fn check_stickers(frame: &[u8], pieces: &[cube_view::geometry::Quad], origin: f3
 
 #[test]
 fn a_cube_drawn_off_screen_has_every_sticker_in_its_colour() {
+    let _alone = alone();
     let Some((device, queue)) = device() else { return };
     // Each face a colour of its own, seen from the corner the widget starts at
     let colours: [u8; 54] = std::array::from_fn(|i| (i / 9) as u8);
@@ -122,6 +132,7 @@ fn a_cube_drawn_off_screen_has_every_sticker_in_its_colour() {
 
 #[test]
 fn a_layer_mid_turn_and_an_srgb_target_draw_too() {
+    let _alone = alone();
     let Some((device, queue)) = device() else { return };
     let colours: [u8; 54] = std::array::from_fn(|i| (i / 9) as u8);
     let pieces = quads(&colours, Some(Turning::of_face(2, 0.6)), &view(-30.0, 25.0));
@@ -147,6 +158,7 @@ fn a_layer_mid_turn_and_an_srgb_target_draw_too() {
 fn egui_wgpu_draws_the_cube_through_its_callback() {
     use std::sync::Arc;
 
+    let _alone = alone();
     let instance = wgpu::Instance::default();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
         eprintln!("no GPU adapter here: the egui_wgpu frame is not drawn");
