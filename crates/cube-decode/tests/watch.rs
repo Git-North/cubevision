@@ -328,3 +328,18 @@ fn a_sticker_misread_all_the_time_is_no_turn() {
     held.show(&after, &[0, 1, 2], 0, &white, 25);
     assert_eq!(held.watch.written(), [3], "a turn is written all the same");
 }
+
+/// Breaks if a turn of a solved cube is taken for the whole cube held another way: its sides look the same however they lie, so
+/// they tell least of all cubes. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn a_turn_of_a_solved_cube_is_a_turn() {
+    let solved = solved_state();
+    for turn in 0..18 {
+        let sides: &[usize] = if turn / 3 == 5 { &[2, 1] } else { &[2, 0] };
+        let mut held = Held::new(&solved);
+        held.show(&solved, sides, 0, &[], 15);
+        held.turning();
+        held.show(&turned(&solved, &[turn]), sides, 0, &[], 30);
+        assert_eq!((held.watch.written(), held.watch.known()), (vec![turn], true), "turn {turn}");
+    }
+}

@@ -7,8 +7,10 @@
 //! [Claude Opus 5.6, 2026-12-26]
 
 use anyhow::Context;
-use cube_decode::orientation::Mat3;
+use cube_decode::naming;
+use cube_decode::orientation::{Mat3, angle_between, mul, nearest_rotation, transpose};
 use cube_decode::reading::{FaceReading, State};
+use cube_decode::spin::Spin;
 use cube_decode::state::{MOVES, apply_move, solved_state};
 use cube_decode::watch::Watch;
 
@@ -164,20 +166,65 @@ fn knowing(state: &State) -> Watch {
     watch
 }
 
+/// What: how often the cube on the screen is held otherwise than the stickers tell, and how often it turns over so: by the rule
+/// before (`false`) and by `Spin::follow`. The measure is the hold the tracker tells within a third of a second where it has the
+/// true cube, so it is a comparison and no proof. [Claude Opus 5.6, 2026-12-26]
+#[derive(Default)]
+struct Screen {
+    spins: [Spin; 2],
+    shown: [Vec<Option<Mat3>>; 2],
+    sure: Vec<Option<Mat3>>,
+}
+
+impl Screen {
+    fn show(&mut self, watch: &Watch, told: Option<&Mat3>, read: bool, right: bool, t: f64) {
+        let way = (watch.known() && read).then(|| watch.way());
+        let as_way = |told: &Mat3, way: usize| mul(&nearest_rotation(told), &transpose(&naming::names()[way].0));
+        if let Some(told) = told {
+            self.spins[0].update(&as_way(told, way.unwrap_or(0)), t);
+            self.spins[1].follow(told, way, t);
+        }
+        (0..2).for_each(|i| self.shown[i].push(self.spins[i].held()));
+        self.sure.push(told.zip(way).filter(|_| right).map(|(told, way)| as_way(told, way)));
+    }
+
+    /// Frames shown wrongly, and times it began, of each rule
+    fn wrong(&self) -> [(usize, usize); 2] {
+        std::array::from_fn(|rule| {
+            let (mut frames, mut times, mut was) = (0, 0, false);
+            for (i, shown) in self.shown[rule].iter().enumerate() {
+                let near = (0..=10).flat_map(|d| [i.checked_sub(d), Some(i + d)]).flatten().find_map(|j| *self.sure.get(j)?);
+                let off = shown.zip(near).is_some_and(|(shown, near)| angle_between(&shown, &near) > 40.0);
+                (frames, times) = (frames + usize::from(off), times + usize::from(off && !was));
+                was = off;
+            }
+            (frames, times)
+        })
+    }
+}
+
 fn with_turns(cubes: &[Cube], tell: bool) {
     let (mut made, mut right, mut extra, mut late, mut end, mut anew, mut doubted) = (0, 0, 0, Vec::new(), 0, 0, 0);
+    let (mut shown, mut flips) = (0, [(0, 0); 2]);
     for (n, Cube { fps, state, frames, holds, turns }) in cubes.iter().enumerate() {
         let (mut watch, mut written) = (knowing(state), Vec::new());
         let (mut before, mut known) = (0, true);
+        let mut screen = Screen::default();
         for (i, faces) in frames.iter().enumerate() {
             if watch.update_held(faces, holds[i].as_ref(), i as f64 / fps) {
                 (anew, before) = (anew + 1, 0);
             }
             doubted += usize::from(known && !watch.known());
             known = watch.known();
+            let so = turns.iter().filter(|&&(_, at)| at <= i).fold(*state, |state, &(mv, _)| apply_move(&state, mv));
+            screen.show(&watch, holds[i].as_ref(), !faces.is_empty(), *watch.state() == so, i as f64 / fps * 1000.0);
             let now = watch.written();
             written.extend(now[before.min(now.len())..].iter().map(|&mv| (mv, i)));
             before = now.len();
+        }
+        shown += frames.len();
+        for (sum, one) in flips.iter_mut().zip(screen.wrong()) {
+            *sum = (sum.0 + one.0, sum.1 + one.1);
         }
         let (turns, written) = (in_order(turns.clone()), in_order(written));
         let moves = |list: &[(usize, usize)]| list.iter().map(|&(mv, _)| mv).collect::<Vec<_>>();
@@ -200,6 +247,7 @@ fn with_turns(cubes: &[Cube], tell: bool) {
         within(&mut late, 0.9)
     );
     println!("  cubes right at the end {end} of {}, doubted {doubted} times, worked out anew {anew} times", cubes.len());
+    println!("  on the screen, of {shown} pictures (held wrongly, turned over): before {:?}, now {:?}", flips[0], flips[1]);
 }
 
 fn main() -> anyhow::Result<()> {

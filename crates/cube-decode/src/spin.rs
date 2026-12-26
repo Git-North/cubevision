@@ -4,6 +4,7 @@
 //! screen stands beside the camera's picture. It was shown as its cuber sees it before, learnt from a start with white on top
 //! and green in front, and with any other start it showed other sides than the picture. [Claude Opus 5.6, 2026-12-24]
 
+use crate::naming::names;
 use crate::orientation::{Mat3, angle_between, holds, mul, nearest_rotation, transpose};
 
 /// How fast a hand turns the whole cube, degrees per ms (as `orientation`'s)
@@ -15,6 +16,9 @@ const NEAR: f64 = 25.0;
 /// A slip that lasts longer was a real turn nobody saw, ms
 const SLIP: f64 = 700.0;
 
+/// How long a layer may be on its way, ms: a slow quarter turn. [Claude Opus 5.6, 2026-12-26]
+const LAYER: f64 = 500.0;
+
 /// What: the cube's hold as the camera sees it, from the reader's orientations. [Claude Opus 5.6, 2026-12-24]
 #[derive(Clone, Debug, Default)]
 pub struct Spin {
@@ -22,6 +26,8 @@ pub struct Spin {
     last: Option<(f64, Mat3)>,
     /// Since when the reader has been slipping
     slipping: Option<f64>,
+    /// When sides of a known cube were read last, and how the reader took the cube to be held then (`naming::names`)
+    read: Option<(f64, usize)>,
 }
 
 impl Spin {
@@ -37,6 +43,19 @@ impl Spin {
             self.last = Some((t, self.believe(seen, t)));
         }
         self.held()
+    }
+
+    /// What: the hold of a cube that is known, `way` as its stickers have it (`Watch::way`), None where no side was read.
+    /// Why: while a layer turns no side can be read, and the reader's hold slides along with the layer, so the cube on the screen
+    /// turned over as a whole. It now stays as it is until sides are read again, or for `LAYER` at most: a cube turned too fast to
+    /// be read must not stand still. [Claude Opus 5.6, 2026-12-26]
+    pub fn follow(&mut self, told: &Mat3, way: Option<usize>, t: f64) -> Option<Mat3> {
+        self.read = way.map(|way| (t, way)).or(self.read);
+        let (at, way) = self.read.unwrap_or((f64::NEG_INFINITY, 0));
+        if t - at > 0.0 && t - at <= LAYER {
+            return self.held();
+        }
+        self.update(&mul(&nearest_rotation(told), &transpose(&names()[way].0)), t)
     }
 
     /// The orientation seen, or the symmetry of it that a hand could have reached: looking straight at a face, the reader
@@ -113,5 +132,28 @@ mod tests {
         assert!(near(&spin.update(&straight, 16.0 * 33.0).unwrap(), &straight));
         let last = (17..56).map(|i| spin.update(&slipped, f64::from(i) * 33.0).unwrap()).last().unwrap();
         assert!(near(&last, &slipped), "still not believed");
+    }
+
+    /// Breaks if the cube on the screen turns over while a layer is turned: "it thinks i just flipped the cube".
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_layer_on_its_way_does_not_turn_the_cube_over() {
+        let mut spin = Spin::default();
+        let straight = held(0.0);
+        spin.follow(&straight, Some(0), 0.0);
+        // The reader's hold slides along with the layer
+        for i in 1..=9 {
+            let (s, c) = (f64::from(i) * 10.0).to_radians().sin_cos();
+            let slid = mul(&straight, &[c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
+            assert!(near(&spin.follow(&slid, None, f64::from(i) * 33.0).unwrap(), &straight), "frame {i}");
+        }
+        // Read again, and taken for held another way: the stickers put it right
+        for way in 0..24 {
+            let told = mul(&straight, &names()[way].0);
+            assert!(near(&spin.follow(&told, Some(way), 330.0 + way as f64 * 33.0).unwrap(), &straight), "way {way}");
+        }
+        // Not read for long: the cube is on the move, and is shown so
+        let away = held(80.0);
+        assert!(near(&spin.follow(&mul(&away, &names()[23].0), None, 2000.0).unwrap(), &away));
     }
 }

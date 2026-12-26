@@ -10,8 +10,7 @@ use anyhow::{Context, Result};
 use cube_capture::{Camera, CameraRequest, Image, VideoOptions, VideoReader};
 use cube_core::Cube;
 use cube_decode::kind::Kind;
-use cube_decode::naming::names;
-use cube_decode::orientation::{IDENTITY, Mat3, mul, nearest_rotation, transpose};
+use cube_decode::orientation::{IDENTITY, Mat3};
 use cube_decode::reading::State;
 use cube_decode::spin::Spin;
 use cube_decode::state::{MOVES, apply_move};
@@ -444,10 +443,14 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         }
         let found = watch.update_held(&faces, hold.as_ref().filter(|_| !faces.is_empty()), began.elapsed().as_secs_f64());
         if let Some(told) = hold {
-            // As the stickers have it, where the reader took the cube for one held another way: it jumped on the screen before.
-            // [Claude Opus 5.6, 2026-12-26]
-            let way = if watch.known() && !faces.is_empty() { watch.way() } else { 0 };
-            spin.update(&mul(&nearest_rotation(&told), &transpose(&names()[way].0)), began.elapsed().as_secs_f64() * 1000.0);
+            // As the stickers have it, where the reader took the cube for one held another way, and still while a layer turns: it
+            // turned over on the screen before. [Claude Opus 5.6, 2026-12-26]
+            let now = began.elapsed().as_secs_f64() * 1000.0;
+            if watch.known() {
+                spin.follow(&told, (!faces.is_empty()).then(|| watch.way()), now);
+            } else {
+                spin.update(&told, now);
+            }
         }
         if found {
             agreement.reset();
