@@ -86,7 +86,7 @@ fn chart(ui: &mut egui::Ui, solves: &[Solve]) {
         mark(ui, &|painter, at| _ = painter.circle_filled(at, 4.0, EACH), "One solve");
         mark(
             ui,
-            &|painter, at| _ = painter.line_segment([at - vec2(9.0, 0.0), at + vec2(9.0, 0.0)], Stroke::new(2.0, FIVE)),
+            &|painter, at| _ = painter.line_segment([at - vec2(9.0, 0.0), at + vec2(9.0, 0.0)], Stroke::new(2.0_f32, FIVE)),
             "Average of 5",
         );
     });
@@ -100,7 +100,7 @@ fn chart(ui: &mut egui::Ui, solves: &[Solve]) {
     let painter = ui.painter();
     let font = |size| egui::FontId::new(size, theme::medium());
     for at in lines(low, high) {
-        painter.hline(plot.x_range(), y(at), Stroke::new(1.0, theme::RAISED));
+        painter.hline(plot.x_range(), y(at), Stroke::new(1.0_f32, theme::RAISED));
         painter.text(pos2(plot.left() - 8.0, y(at)), Align2::RIGHT_CENTER, round(at), font(12.0), theme::MUTED);
     }
     let foot = whole.bottom() - 8.0;
@@ -109,17 +109,17 @@ fn chart(ui: &mut egui::Ui, solves: &[Solve]) {
     painter.text(pos2(plot.right(), foot), Align2::RIGHT_CENTER, "Newest", font(12.0), theme::MUTED);
     let size = if times.len() > 80 { 2.5 } else { 4.0 };
     for (i, &t) in times.iter().enumerate() {
-        painter.circle(pos2(x(i), y(t)), size, EACH, Stroke::new(1.0, theme::PLASTIC));
+        painter.circle(pos2(x(i), y(t)), size, EACH, Stroke::new(1.0_f32, theme::PLASTIC));
     }
     let line: Vec<Pos2> = fives.iter().enumerate().filter_map(|(i, five)| Some(pos2(x(i), y((*five)?)))).collect();
     if line.len() > 1 {
-        painter.line(line, Stroke::new(2.0, FIVE));
+        painter.line(line, Stroke::new(2.0_f32, FIVE));
     }
     let Some(pointer) = chart.hover_pos().filter(|at| plot.expand(8.0).contains(*at)) else { return };
     let share = ((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
     let i = (share * (times.len() - 1) as f32).round() as usize;
-    painter.vline(x(i), plot.y_range(), Stroke::new(1.0, theme::LINE));
-    painter.circle(pos2(x(i), y(times[i])), size + 2.0, EACH, Stroke::new(2.0, theme::TEXT));
+    painter.vline(x(i), plot.y_range(), Stroke::new(1.0_f32, theme::LINE));
+    painter.circle(pos2(x(i), y(times[i])), size + 2.0, EACH, Stroke::new(2.0_f32, theme::TEXT));
     chart.on_hover_ui_at_pointer(|ui| {
         ui.label(theme::strong(time(times[i]), 18.0));
         ui.label(theme::muted(crate::solves_window::moment(newest[newest.len() - 1 - i].at)));

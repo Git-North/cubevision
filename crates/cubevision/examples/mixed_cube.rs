@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
             if hand && i == 50 {
                 state = apply_move(&state, (dice(&mut seed) * 18.0) as usize % 18);
             }
-            let mut shown = picture(&state, &view(20.0 + 360.0 * turn, pitch), &light, &mut seed);
+            let mut shown = picture(&state, None, &view(20.0 + 360.0 * turn, pitch), &light, &mut seed);
             if hand {
                 let along = (i as f32 * 0.11).sin();
                 cover(&mut shown, [240.0 + 110.0 * along, 270.0 + 40.0 * (i as f32 * 0.07).cos()], 38.0);

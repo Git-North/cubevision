@@ -1105,6 +1105,62 @@ mod tests {
         assert_eq!(screen.asked.timer.lock().unwrap().take(), Some(None));
     }
 
+    /// What: the timer from the film of a cube to its time, with the real models: scrambled, looked at, solved. Breaks if any part of the
+    /// way fails that the other tests try alone. CUBE_FILM names a film made by the example `film`. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    #[ignore = "needs CUBE_FILM, CUBE_MODELS and ORT_DYLIB_PATH"]
+    fn a_filmed_solve_is_timed() {
+        let named = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set")));
+        // As in the example
+        let scramble: Vec<usize> =
+            "R U2 F' L D2 B R' U F2 L' D B'".split(' ').map(|m| MOVES.iter().position(|n| *n == m).unwrap()).collect();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let options = LiveOptions {
+            source: Source::Video(named("CUBE_FILM")),
+            models: named("CUBE_MODELS"),
+            device: None,
+            mirror: Arc::default(),
+            look: Arc::new(Look::new(true, Second::None)),
+            start: None,
+            choices: None,
+            saver: None,
+            light: None,
+            snapshot: Snapshot::default(),
+        };
+        let mut screen = LiveScreen::new(options, &ctx);
+        *screen.asked.timer.lock().unwrap() = Some(Some(timer::Path::along(&scramble)));
+        let (since, mut phases) = (Instant::now(), Vec::new());
+        loop {
+            drawn(&mut screen, &ctx, since.elapsed().as_secs_f64());
+            let (phase, error) = {
+                let shared = screen.shared.lock().unwrap();
+                (shared.timed.clone(), shared.error.clone())
+            };
+            assert_eq!(error, None);
+            let new = |phase: &Phase| {
+                phases.last().is_none_or(|last| {
+                    std::mem::discriminant(last) != std::mem::discriminant(phase)
+                        || matches!(phase, Phase::Scrambling { .. }) && last != phase
+                })
+            };
+            if let Some(phase) = phase.filter(new) {
+                println!("{:.1} s: {phase:?}", since.elapsed().as_secs_f64());
+                phases.push(phase);
+            }
+            if let Some(Phase::Solved(seconds)) = phases.last() {
+                // Eleven turns after the first, 0.4 s each
+                assert!((seconds - 4.4).abs() < 0.3, "{seconds}");
+                break;
+            }
+            assert!(since.elapsed().as_secs() < 40, "no time was told");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(phases.contains(&Phase::Ready), "{phases:?}");
+        assert!(!phases.iter().any(|phase| matches!(phase, Phase::Astray { .. } | Phase::Missed)), "{phases:?}");
+        screen.leave();
+    }
+
     /// Pictures of the timer, to look at: CUBE_PICTURES names their folder. [Claude Opus 5.6, 2026-12-26]
     #[test]
     #[ignore = "needs CUBE_PICTURES and a GPU"]

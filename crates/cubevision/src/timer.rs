@@ -38,6 +38,14 @@ impl Path {
         Path::towards(from, &cube_solve::scramble::drawn(dice))
     }
 
+    /// These turns from a solved cube. [Claude Opus 5.6, 2026-12-26]
+    #[cfg(test)]
+    pub fn along(turns: &[usize]) -> Path {
+        let solved = state_of(&Cube::solved());
+        let states = (0..=turns.len()).map(|n| turns[..n].iter().fold(solved, |state, &turn| apply_move(&state, turn))).collect();
+        Path { scramble: turns.to_vec(), turns: turns.to_vec(), states }
+    }
+
     /// The same scramble again, from another cube
     pub fn from(&self, cube: &Cube) -> Option<Path> {
         Path::towards(cube, &Pieces::of(self.end()?.stickers())?)

@@ -1,6 +1,6 @@
 //! A cube drawn as a camera might see it, for the examples that try the models without one. [Claude Opus 5.6, 2026-12-26]
 
-use cube_view::geometry::quads;
+use cube_view::geometry::{Turning, quads};
 
 pub const SIDE: usize = 480;
 
@@ -12,11 +12,12 @@ pub fn dice(seed: &mut u64) -> f64 {
     (*seed >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// The cube on a grey ground, noise on it, `light`: how much of red, green and blue each side gives back
-pub fn picture(colours: &[u8; 54], placed: &[[f32; 3]; 3], light: &[[f32; 3]; 6], seed: &mut u64) -> Vec<u8> {
+/// The cube on a grey ground, noise on it, a layer on its way if one turns. `light`: how much of red, green and blue each side
+/// gives back
+pub fn picture(colours: &[u8; 54], turning: Option<Turning>, placed: &[[f32; 3]; 3], light: &[[f32; 3]; 6], seed: &mut u64) -> Vec<u8> {
     let mut out: Vec<u8> = (0..SIDE * SIDE).flat_map(|i| [90 + (i / SIDE / 12) as u8, 85, 80, 255]).collect();
-    let shades: Vec<[u8; 3]> = quads(colours, None, placed).iter().map(|quad| quad.colour).collect();
-    for (quad, shade) in quads(colours, None, placed).iter().zip(shades) {
+    let shades: Vec<[u8; 3]> = quads(colours, turning, placed).iter().map(|quad| quad.colour).collect();
+    for (quad, shade) in quads(colours, turning, placed).iter().zip(shades) {
         let points = quad.points.map(|[x, y]| [(x * 0.62 + 1.0) * SIDE as f32 / 2.0, (y * 0.62 + 1.0) * SIDE as f32 / 2.0]);
         // Which way the piece looks tells its side's light: the longer edge's slope is enough to tell three sides apart
         let edge = [points[1][0] - points[0][0], points[1][1] - points[0][1]];

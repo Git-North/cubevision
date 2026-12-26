@@ -59,14 +59,14 @@ fn main() -> anyhow::Result<()> {
             for _ in 0..2 {
                 let (yaw, pitch) = (yaw + 24.0 * (dice(&mut seed) as f32 - 0.5), pitch + 24.0 * (dice(&mut seed) as f32 - 0.5));
                 let placed = view(yaw, pitch);
-                let plain = picture(&solved, &placed, &[[1.0; 3]; 6], &mut 1);
+                let plain = picture(&solved, None, &placed, &[[1.0; 3]; 6], &mut 1);
                 let (light, middle) = (lights(&mut seed), (SIDE / 2 * SIDE + SIDE / 2) * 4);
                 let near = |colour: usize| -> i32 {
                     let shade = cube_view::geometry::COLOURS[colour];
                     (0..3).map(|c| (i32::from(shade[c]) - i32::from(plain[middle + c])).pow(2)).sum()
                 };
                 let side = (0..6).min_by_key(|&colour| near(colour)).unwrap_or(0) as u8;
-                samples.push(Sample { side, crop: crop(&picture(&solved, &placed, &light, &mut seed), size) });
+                samples.push(Sample { side, crop: crop(&picture(&solved, None, &placed, &light, &mut seed), size) });
             }
         }
         let began = std::time::Instant::now();
@@ -77,7 +77,7 @@ fn main() -> anyhow::Result<()> {
             let state = (0..25).fold(solved, |s, _| apply_move(&s, (dice(&mut seed) * 18.0) as usize % 18));
             let placed = view(360.0 * dice(&mut seed) as f32, 90.0 * (dice(&mut seed) as f32 - 0.5));
             let light = lights(&mut seed);
-            let shown = crop(&picture(&state, &placed, &light, &mut seed), size);
+            let shown = crop(&picture(&state, None, &placed, &light, &mut seed), size);
             for (k, light) in [Light::default(), learnt].iter().enumerate() {
                 let mut shown = shown.clone();
                 light.remove(&mut shown);
