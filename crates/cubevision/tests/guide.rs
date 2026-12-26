@@ -24,7 +24,8 @@ fn wait(guide: &mut Guide, enough: impl Fn(&Guide) -> bool) {
     let since = Instant::now();
     while !enough(guide) {
         guide.heed();
-        assert!(since.elapsed() < Duration::from_secs(60), "no answer: {}", guide.standing());
+        // Only a hang takes so long: the tables take a minute where the tests are measured. [Claude Opus 5.6, 2026-12-26]
+        assert!(since.elapsed() < Duration::from_secs(300), "no answer: {}", guide.standing());
         std::thread::sleep(Duration::from_millis(3));
     }
 }

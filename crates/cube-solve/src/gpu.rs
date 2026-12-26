@@ -52,8 +52,9 @@ pub struct Gpu {
 static KEPT: Mutex<Kept<Gpu>> = Mutex::new(Kept::NotTried);
 
 /// The graphics card, opened at the first call and kept. None: the processors have to do it. [Claude Opus 5.6, 2026-12-25]
-pub fn get(table: &Table) -> Option<Arc<Gpu>> {
-    Kept::get(&KEPT, "the fewest moves are looked for", || Gpu::open(table))
+pub fn get(table: &Arc<Table>) -> Option<Arc<Gpu>> {
+    let table = table.clone();
+    Kept::get(&KEPT, "the fewest moves are looked for", move || Gpu::open(&table))
 }
 
 /// It failed: the processors search for the rest of this run. [Claude Opus 5.6, 2026-12-25]
@@ -118,7 +119,7 @@ struct Work {
 impl Gpu {
     /// The graphics card with the tables on it, tried on a small cube. [Claude Opus 5.6, 2026-12-25]
     fn open(table: &Table) -> Result<Gpu, String> {
-        let card = Card::open(table.far.len() as u64 + 4, cube_gpu::ANY)?;
+        let card = Card::open(table.far.len() as u64 + 4)?;
         let shader = card.device.create_shader_module(wgpu::include_wgsl!("search.wgsl"));
         let pipeline = card.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,

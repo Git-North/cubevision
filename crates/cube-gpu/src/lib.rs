@@ -35,13 +35,10 @@ pub struct Card {
     broken: Arc<Mutex<Option<String>>>,
 }
 
-/// The ways to a card that every shader can take
-pub const ANY: wgpu::Backends = wgpu::Backends::PRIMARY;
-
-/// What: those that can compare and swap a number in one step. Why not DirectX: the card can, but wgpu's translation for it can't yet
-/// ("HLSL: Unimplemented"), found by the tests on Windows. Windows' drivers for NVIDIA, AMD and Intel bring Vulkan too; where
-/// there is none the processors do the work. [Claude Opus 5.6, 2026-12-26]
-pub const SWAPPING: wgpu::Backends = wgpu::Backends::PRIMARY.difference(wgpu::Backends::DX12);
+/// What: the ways to a card, Vulkan and Metal. Why not DirectX, seen in the tests on Windows: wgpu can't translate the compare-and-swap
+/// of one shader for it ("HLSL: Unimplemented"), and preparing the other took more than 17 minutes. Windows' drivers for NVIDIA,
+/// AMD and Intel bring Vulkan too; where there is none the processors do the work. [Claude Opus 5.6, 2026-12-26]
+const WAYS: wgpu::Backends = wgpu::Backends::PRIMARY.difference(wgpu::Backends::DX12);
 
 /// What `Card::open` says when there is no card at all
 pub const NONE: &str = "there is none to use";
@@ -49,9 +46,8 @@ pub const NONE: &str = "there is none to use";
 impl Card {
     /// What: the graphics card, able to hold buffers of `largest` bytes, eight of them in a shader. Why not OpenGL: without a
     /// driver behind it trying it can end the program, and what draws with OpenGL alone is too old to be faster.
-    /// `ways`: `ANY`, or `SWAPPING` for a shader that needs it. [Claude Opus 5.6, 2026-12-26]
-    pub fn open(largest: u64, ways: wgpu::Backends) -> Result<Card, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: ways, ..Default::default() });
+    pub fn open(largest: u64) -> Result<Card, String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: WAYS, ..Default::default() });
         let wish = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&wish)).map_err(|e| format!("{NONE}: {e}"))?;
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu && !STAND_IN.load(Ordering::Relaxed) {
@@ -141,13 +137,13 @@ pub enum Kept<T> {
     Without,
 }
 
-impl<T> Kept<T> {
+impl<T: Send + Sync + 'static> Kept<T> {
     /// What: what `open` made at the first call, kept. None: the processors have to do it; `for_what` says of what, once.
     /// [Claude Opus 5.6, 2026-12-25]
-    pub fn get(kept: &Mutex<Kept<T>>, for_what: &str, open: impl FnOnce() -> Result<T, String>) -> Option<Arc<T>> {
+    pub fn get(kept: &Mutex<Kept<T>>, for_what: &str, open: impl FnOnce() -> Result<T, String> + Send + 'static) -> Option<Arc<T>> {
         let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Kept::NotTried = *kept {
-            *kept = match guarded(open) {
+            *kept = match within(STUCK, open) {
                 Ok(opened) => Kept::Open(Arc::new(opened)),
                 Err(why) => {
                     eprintln!("note: {for_what} without the graphics card. ({why})");
@@ -165,6 +161,14 @@ impl<T> Kept<T> {
     pub fn give_up(kept: &Mutex<Kept<T>>) {
         *kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Kept::Without;
     }
+}
+
+/// What: `work` in a thread of its own, given up after `limit`. Why: a driver that prepares a shader for minutes can't be stopped, and who
+/// asked would wait as long. The thread is left to itself. [Claude Opus 5.6, 2026-12-26]
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let (to, done) = channel();
+    std::thread::spawn(move || drop(to.send(guarded(work))));
+    done.recv_timeout(limit).unwrap_or_else(|_| Err(format!("it wasn't ready after {} seconds", limit.as_secs())))
 }
 
 /// What: `work`, a panic in it told as an error. Why: a fault in a driver would end the thread that asked, and the window would
@@ -185,6 +189,20 @@ mod tests {
         assert!(!fits(&wgpu::Limits { max_storage_buffer_binding_size: 64 << 20, ..enough.clone() }, 71 << 20));
         assert!(!fits(&wgpu::Limits { max_buffer_size: 64 << 20, ..enough.clone() }, 71 << 20));
         assert!(!fits(&wgpu::Limits { max_storage_buffers_per_shader_stage: 4, ..enough }, 71 << 20));
+    }
+
+    /// Breaks if a driver that never comes back holds the program, or a quick one is not waited for. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_driver_that_hangs_is_given_up() {
+        let since = Instant::now();
+        let hangs = || {
+            std::thread::sleep(Duration::from_secs(60));
+            Ok(1)
+        };
+        assert!(within(Duration::from_millis(50), hangs).unwrap_err().contains("wasn't ready"));
+        assert!(since.elapsed() < Duration::from_secs(20));
+        assert_eq!(within(Duration::from_secs(20), || Ok(1)), Ok(1));
+        assert!(within::<i32>(Duration::from_secs(20), || panic!("a driver's fault")).is_err());
     }
 
     /// Breaks if what failed, by an error or a panic, is tried again, or what works is opened twice. [Claude Opus 5.6, 2026-12-25]
