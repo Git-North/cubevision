@@ -62,6 +62,7 @@ pub fn install(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
 
+    // Strokes' widths say they are f32: a plain 1.0 stops compiling in a later Rust. [Claude Opus 5.6, 2026-12-22]
     ctx.style_mut(|style| {
         style.text_styles = [
             (TextStyle::Heading, FontId::new(22.0, semibold())),
@@ -81,16 +82,16 @@ pub fn install(ctx: &egui::Context) {
         v.window_fill = PANEL;
         v.extreme_bg_color = Color32::from_rgb(0x10, 0x11, 0x13);
         v.faint_bg_color = PANEL;
-        v.window_stroke = Stroke::new(1.0, LINE);
+        v.window_stroke = Stroke::new(1.0_f32, LINE);
         v.window_corner_radius = CornerRadius::same(10);
         v.selection.bg_fill = BLUE.gamma_multiply(0.55);
-        v.selection.stroke = Stroke::new(1.0, TEXT);
+        v.selection.stroke = Stroke::new(1.0_f32, TEXT);
         v.hyperlink_color = BLUE;
         v.warn_fg_color = WARNING;
         v.error_fg_color = ERROR;
         let radius = CornerRadius::same(7);
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
         v.widgets.noninteractive.corner_radius = radius;
         for (widget, fill, edge, text) in [
             (&mut v.widgets.inactive, RAISED, Color32::TRANSPARENT, TEXT),
@@ -100,8 +101,8 @@ pub fn install(ctx: &egui::Context) {
         ] {
             widget.weak_bg_fill = fill;
             widget.bg_fill = fill;
-            widget.bg_stroke = Stroke::new(1.0, edge);
-            widget.fg_stroke = Stroke::new(1.0, text);
+            widget.bg_stroke = Stroke::new(1.0_f32, edge);
+            widget.fg_stroke = Stroke::new(1.0_f32, text);
             widget.corner_radius = radius;
             widget.expansion = 0.0;
         }
@@ -149,7 +150,7 @@ pub fn chip(ui: &mut Ui, token: &str, kind: Chip) -> Response {
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let edge = if response.hovered() { MUTED } else { edge };
-        painter.rect(rect, CornerRadius::same(7), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+        painter.rect(rect, CornerRadius::same(7), fill, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
         let sticker = egui::Rect::from_center_size(egui::pos2(rect.left() + 11.0, rect.center().y), Vec2::splat(7.0));
         painter.rect_filled(sticker, CornerRadius::same(2), pip);
         painter.galley(egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, text);
@@ -229,7 +230,7 @@ pub fn key(ui: &mut Ui, name: &str, does: &str) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let galley = ui.painter().layout_no_wrap(name.to_owned(), FontId::new(12.5, medium()), MUTED);
         let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 14.0, 22.0), Sense::hover());
-        ui.painter().rect(rect, CornerRadius::same(5), RAISED, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        ui.painter().rect(rect, CornerRadius::same(5), RAISED, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
         ui.painter().galley(egui::pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0), galley, MUTED);
         ui.label(faint(does));
     });

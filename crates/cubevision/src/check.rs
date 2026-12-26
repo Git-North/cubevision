@@ -99,7 +99,7 @@ pub fn camera(models: Models, request: &CameraRequest, seconds: f64, crop: Optio
         let Some(image) = camera.wait(Duration::from_millis(200))? else { continue };
         let t = Instant::now();
         let frame = Frame { data: &image.data, width: image.width, height: image.height };
-        for px in image.data.chunks_exact(4).step_by(97) {
+        for px in image.data.as_chunks::<4>().0.iter().step_by(97) {
             (0..3).for_each(|c| colour[c] += px[c] as u64);
             sampled += 1;
         }

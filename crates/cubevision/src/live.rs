@@ -323,7 +323,7 @@ pub(crate) fn frame_box(ui: &egui::Ui, rect: egui::Rect, [x, y, w, h]: [f32; 4],
         rect.min + egui::vec2(x * rect.width(), y * rect.height()),
         egui::vec2(w * rect.width(), h * rect.height()),
     );
-    ui.painter_at(rect).rect_stroke(found, 8.0, egui::Stroke::new(2.5, colour), egui::StrokeKind::Inside);
+    ui.painter_at(rect).rect_stroke(found, 8.0, egui::Stroke::new(2.5_f32, colour), egui::StrokeKind::Inside);
 }
 
 /// What is going on, as a dot of its colour and a sentence

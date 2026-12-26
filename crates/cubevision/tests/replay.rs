@@ -5,6 +5,9 @@ use cube_decode::pipeline::{AnalyzeOptions, analyze_readings};
 use cube_decode::state::state_of;
 use cube_decode::{FaceReading, FrameReadings, Motion};
 use cubevision::replay::Replay;
+use cubevision::replay_window::{ReplayScreen, Shown};
+use cubevision::window::{Next, Screen, Snapshot};
+use eframe::egui;
 
 const SCRAMBLE: &str = "R U2 F' L D2 B R' U F2 L'";
 const SOLUTION: &str = "L F2 U' R B' D2 L' F U2 R'";
@@ -273,4 +276,98 @@ fn a_solve_is_written_with_its_scramble_and_its_stages() {
         text,
         "Scramble: R U F\n\nx2 R U R' F // Cross (1.00 s)\nR U R' // OLL (1.20 s)\nU2 R2 // PLL (0.80 s)\n\n9 moves in 3.00 s, 3.00 turns a second (read by cubevision)\n"
     );
+}
+
+/// The replay's screen of the solve above, drawn without a window
+struct Rig {
+    ctx: egui::Context,
+    screen: ReplayScreen,
+    time: f64,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        cubevision::theme::install(&ctx);
+        let result = analyze_readings(&frames(), SCRAMBLE, &AnalyzeOptions::default()).unwrap();
+        let shown = Shown {
+            // Not there: the screen says so in the picture's place and shows the rest
+            video: std::env::temp_dir().join(format!("cubevision-{}-no-such-video.mp4", std::process::id())),
+            title: "solve.mp4".into(),
+            scramble: SCRAMBLE.into(),
+            device: "CPU".into(),
+            ms_per_frame: Some(29.4),
+            mirrored: false,
+            warning: None,
+            result,
+            snapshot: Snapshot::default(),
+        };
+        let screen = ReplayScreen::new(shown, &ctx);
+        Rig { ctx, screen, time: 0.0 }
+    }
+
+    /// A frame `after` seconds later in which `key` is pressed: what the screen asks for, and its words
+    fn frame(&mut self, after: f64, key: Option<egui::Key>) -> (Next, String) {
+        self.time += after;
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 900.0))),
+            time: Some(self.time),
+            events: key.map(press).into_iter().collect(),
+            ..Default::default()
+        };
+        let mut next = Next::Stay;
+        let drawn = self.ctx.run(input, |ctx| next = self.screen.show(ctx));
+        let mut words = String::new();
+        drawn.shapes.iter().for_each(|clipped| text(&clipped.shape, &mut words));
+        (next, words)
+    }
+}
+
+/// The text of a shape and of those it holds
+fn text(shape: &egui::Shape, out: &mut String) {
+    match shape {
+        egui::Shape::Text(text) => {
+            out.push_str(text.galley.text());
+            out.push('\n');
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| text(shape, out)),
+        _ => {}
+    }
+}
+
+/// Breaks if the replay does not tell which engine read the video and how long a frame took, or a video that cannot be
+/// opened takes the rest of the screen with it. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn the_replay_tells_the_engine_and_the_time_per_frame() {
+    let mut rig = Rig::new();
+    rig.frame(0.0, None);
+    // The video is opened in a thread of its own: its failure comes a moment later
+    let since = std::time::Instant::now();
+    let words = loop {
+        let (_, words) = rig.frame(0.01, None);
+        if words.contains("The video cannot be shown") {
+            break words;
+        }
+        assert!(since.elapsed().as_secs() < 20, "the video's failure is not said:\n{words}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    for said in ["Models on CPU: 29 ms a frame read", "solve.mp4", SCRAMBLE, "Copy the solve"] {
+        assert!(words.contains(said), "{said} is not shown:\n{words}");
+    }
+}
+
+/// Breaks if Space does not start and stop the replay, or Escape does not lead home. [Claude Opus 5.6, 2026-12-22]
+#[test]
+fn the_replay_obeys_its_keys() {
+    let mut rig = Rig::new();
+    let button = |words: &str| words.lines().find(|line| ["Play", "Pause", "Play again"].contains(line)).map(str::to_owned);
+    let before = button(&rig.frame(0.0, None).1).expect("a button to play");
+    rig.frame(0.01, Some(egui::Key::Space));
+    let after = button(&rig.frame(0.01, None).1).expect("a button to play");
+    assert_ne!(before, after);
+    rig.frame(0.01, Some(egui::Key::Space));
+    assert_eq!(button(&rig.frame(0.01, None).1), Some(before), "Space again stops it");
+    assert_eq!(rig.frame(0.01, None).0, Next::Stay);
+    assert_eq!(rig.frame(0.01, Some(egui::Key::Escape)).0, Next::Home);
 }

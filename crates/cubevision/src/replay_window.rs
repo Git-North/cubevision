@@ -115,11 +115,14 @@ fn timeline(ui: &mut egui::Ui, stages: &[Stage], turns: &[f64], (from, to): (f64
         let x = x_of(t);
         painter.line_segment(
             [egui::pos2(x, bar.bottom() - 6.0), egui::pos2(x, bar.bottom())],
-            egui::Stroke::new(1.0, theme::PLASTIC.gamma_multiply(0.7)),
+            egui::Stroke::new(1.0_f32, theme::PLASTIC.gamma_multiply(0.7)),
         );
     }
     let x = x_of(clock);
-    painter.line_segment([egui::pos2(x, bar.top() - 4.0), egui::pos2(x, bar.bottom() + 4.0)], egui::Stroke::new(2.0, egui::Color32::WHITE));
+    painter.line_segment(
+        [egui::pos2(x, bar.top() - 4.0), egui::pos2(x, bar.bottom() + 4.0)],
+        egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+    );
     let time_at = |x: f32| from + f64::from(((x - bar.left()) / bar.width()).clamp(0.0, 1.0)) * (to - from);
     let asked = (response.clicked() || response.dragged()).then(|| response.interact_pointer_pos()).flatten().map(|at| time_at(at.x));
     if let Some(at) = response.hover_pos() {
