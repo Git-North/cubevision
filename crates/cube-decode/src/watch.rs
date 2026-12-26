@@ -26,7 +26,8 @@ const DOUBT_FRAMES: u32 = 2 * LAG as u32;
 const AWAY: usize = 3;
 /// Share of the stickers read a cube worked out must have
 const AGREES: f64 = 0.85;
-/// Frames read between two tries to work the cube out: one takes a few milliseconds
+/// Frames read between two tries to work the cube out: one takes a few milliseconds. Why not after each: that found a tumbled cube
+/// 0.03 s sooner, for three times the work, and 3 of 7500 wrongly where this gave 1. [Claude Opus 5.6, 2026-12-26]
 const EVERY: u32 = 4;
 
 /// Seconds, and the frames read by then
@@ -110,6 +111,11 @@ impl Watch {
     /// Sides of the cube seen since it last changed, and their stickers
     pub fn sides(&self) -> usize {
         self.scan.seen()
+    }
+
+    /// The sides still to be shown, by the colour number of their middle. [Claude Opus 5.6, 2026-12-26]
+    pub fn unseen(&self) -> Vec<u8> {
+        self.scan.unseen()
     }
 
     /// What to show while the cube is not known: a cube that can exist, as far as it was seen or follows from that, and the

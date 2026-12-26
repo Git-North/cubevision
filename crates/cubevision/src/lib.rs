@@ -22,6 +22,7 @@ pub mod learn_window;
 pub mod live;
 pub mod map_window;
 pub mod needs;
+pub mod pace;
 pub mod painting;
 #[cfg(test)]
 mod pictured;

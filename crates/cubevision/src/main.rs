@@ -197,8 +197,9 @@ struct LiveArgs {
     width: u32,
     #[arg(long, default_value_t = 720)]
     height: u32,
-    #[arg(long, default_value_t = 30)]
-    fps: u32,
+    /// Default: 60 for live mode, which reads them all only while it helps, and 30 for labelling
+    #[arg(long)]
+    fps: Option<u32>,
     /// Use a video instead of the camera
     #[arg(long, value_name = "VIDEO")]
     source: Option<PathBuf>,
@@ -381,7 +382,12 @@ fn video(args: &VideoArgs) -> Result<bool> {
 fn live(args: &LiveArgs) -> Result<bool> {
     let source = match &args.source {
         Some(video) => Source::Video(video.clone()),
-        None => Source::Camera(CameraRequest { index: args.camera, width: args.width, height: args.height, fps: args.fps }),
+        None => Source::Camera(CameraRequest {
+            index: args.camera,
+            width: args.width,
+            height: args.height,
+            fps: args.fps.unwrap_or(cubevision::pace::QUICK),
+        }),
     };
     point_at_runtime(args.shared.device);
     let models = models_dir(&args.shared.models)?;
@@ -408,7 +414,12 @@ fn label(args: &LabelArgs) -> Result<bool> {
     let live = &args.camera;
     let source = match &live.source {
         Some(video) => Source::Video(video.clone()),
-        None => Source::Camera(CameraRequest { index: live.camera, width: live.width, height: live.height, fps: live.fps }),
+        None => Source::Camera(CameraRequest {
+            index: live.camera,
+            width: live.width,
+            height: live.height,
+            fps: live.fps.unwrap_or(CameraRequest::default().fps),
+        }),
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let out = args.out.clone().unwrap_or_else(|| PathBuf::from("cubevision-labels").join(format!("session-{now}")));

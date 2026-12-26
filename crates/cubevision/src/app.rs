@@ -469,7 +469,8 @@ impl Home {
                 self.save();
                 next = Some(Box::new(LiveScreen::new(
                     LiveOptions {
-                        source: Source::Camera(self.camera()),
+                        // More than its usual 30 pictures a second, all of them read only while it helps. [Claude Opus 5.6, 2026-12-26]
+                        source: Source::Camera(CameraRequest { fps: crate::pace::QUICK, ..self.camera() }),
                         models: self.models.clone(),
                         device: self.engine.device(),
                         mirror: self.mirror.clone(),

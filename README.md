@@ -36,8 +36,8 @@ CPU alone. This fork adds a solver with a teacher, a cube builder, lessons, a ti
 Two modes that read a cube, a solver that follows it or needs no camera at all, and a place to learn.
 
 **Live: `cubevision live`.** Point the webcam at a cube, held any way you like, and turn it. A solved cube
-is followed at once. A mixed one is worked out first: turn the whole cube slowly until the camera has seen its
-sides. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
+is followed at once. A mixed one is worked out first: turn the whole cube about until the camera has seen its
+sides. The screen names the ones it still has to see. Each move is written 10 frames after you make it (a third of a second at 30 fps), once the
 tracker is sure of it, and a written move never changes afterwards. A 3D cube plays the moves. Faces
 are named by the colour of their centre, so you can hold and rotate the cube any way you like. The cube on
 screen is turned as the camera sees yours, mirrored if the picture is (a switch keeps it still), alone, with its back beside it, or next to one that

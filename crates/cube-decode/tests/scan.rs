@@ -3,6 +3,7 @@ use cube_core::Cube;
 use cube_decode::kind::Kind;
 use cube_decode::scan::{SURE, Scan, UNSEEN, deduced};
 use cube_decode::state::{MOVES, ROT, apply_move, solved_state, state_of};
+use cube_decode::watch::Watch;
 use cube_decode::{FaceReading, State};
 
 /// Numbers that look random and are the same on every run (xorshift)
@@ -46,31 +47,34 @@ const LIKE: [u8; 6] = [3, 4, 5, 0, 1, 2];
 const VIEWS: [[usize; 3]; 4] = [[0, 1, 2], [3, 4, 5], [0, 4, 2], [3, 1, 5]];
 
 fn show(scan: &mut Scan, state: &State, views: &[[usize; 3]], noise: Noise, dice: &mut Dice) {
-    for view in views {
-        let turned = if dice.next() < noise.slip { 1 + dice.below(3) } else { 0 };
-        // The mistakes that last while the view does
-        let lasting: Vec<Option<u8>> = (0..27).map(|_| (dice.next() < noise.wrong).then(|| dice.below(6) as u8)).collect();
-        let tinted: Vec<Option<u8>> = (0..3).map(|_| (dice.next() < noise.light).then(|| dice.below(6) as u8)).collect();
-        for _ in 0..10 {
-            let faces: Vec<FaceReading> = view
-                .iter()
-                .enumerate()
-                .map(|(n, &f)| FaceReading {
-                    center: f as u8,
-                    stickers: std::array::from_fn(|i| {
-                        if dice.next() < noise.hidden {
-                            return None;
-                        }
-                        let true_one = lasting[n * 9 + i].unwrap_or(state[f * 9 + ROT[turned][i]]);
-                        let true_one = if tinted[n] == Some(true_one) && dice.next() < 0.8 { LIKE[true_one as usize] } else { true_one };
-                        let told = if dice.next() < noise.flicker { dice.below(6) as u8 } else { true_one };
-                        Some(std::array::from_fn(|c| if c as u8 == told { 0.88 } else { 0.024 }))
-                    }),
-                    rotation: Some([0.97, 0.01, 0.01, 0.01]),
-                })
-                .collect();
-            scan.update(&faces);
-        }
+    views.iter().for_each(|view| film(state, view, 10, noise, dice, &mut |faces| scan.update(faces)));
+}
+
+/// A view of so many frames, each handed to `see`
+fn film(state: &State, view: &[usize; 3], frames: usize, noise: Noise, dice: &mut Dice, see: &mut impl FnMut(&[FaceReading])) {
+    let turned = if dice.next() < noise.slip { 1 + dice.below(3) } else { 0 };
+    // The mistakes that last while the view does
+    let lasting: Vec<Option<u8>> = (0..27).map(|_| (dice.next() < noise.wrong).then(|| dice.below(6) as u8)).collect();
+    let tinted: Vec<Option<u8>> = (0..3).map(|_| (dice.next() < noise.light).then(|| dice.below(6) as u8)).collect();
+    for _ in 0..frames {
+        let faces: Vec<FaceReading> = view
+            .iter()
+            .enumerate()
+            .map(|(n, &f)| FaceReading {
+                center: f as u8,
+                stickers: std::array::from_fn(|i| {
+                    if dice.next() < noise.hidden {
+                        return None;
+                    }
+                    let true_one = lasting[n * 9 + i].unwrap_or(state[f * 9 + ROT[turned][i]]);
+                    let true_one = if tinted[n] == Some(true_one) && dice.next() < 0.8 { LIKE[true_one as usize] } else { true_one };
+                    let told = if dice.next() < noise.flicker { dice.below(6) as u8 } else { true_one };
+                    Some(std::array::from_fn(|c| if c as u8 == told { 0.88 } else { 0.024 }))
+                }),
+                rotation: Some([0.97, 0.01, 0.01, 0.01]),
+            })
+            .collect();
+        see(&faces);
     }
 }
 
@@ -93,6 +97,44 @@ fn tally(n: usize, rounds: usize, noise: Noise) -> ([usize; 3], f64) {
         }
     }
     (counts, views as f64 / counts[0].max(1) as f64)
+}
+
+/// What: cubes tumbled before `Watch`, a view lasting two to seven frames, and asked for after every frame, as live mode does:
+/// worked out right, wrong, and left open after 200 frames. [Claude Opus 5.6, 2026-12-26]
+fn tumbled(n: usize, noise: Noise, dice: &mut Dice) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for _ in 0..n {
+        let state = mixed(dice);
+        let (mut watch, mut found, mut frame) = (Watch::new(solved_state()), None, 0);
+        while found.is_none() && frame < 200 {
+            // One of the eight corners towards the camera
+            let view = [[0, 3], [1, 4], [2, 5]].map(|sides| sides[dice.below(2)]);
+            film(&state, &view, 2 + dice.below(6), noise, dice, &mut |faces| {
+                if watch.update(faces, f64::from(frame) / 30.0) && found.is_none() {
+                    found = Some(*watch.start());
+                }
+                frame += 1;
+            });
+        }
+        counts[found.map_or(2, |found| usize::from(found != state))] += 1;
+    }
+    counts
+}
+
+/// Breaks if a cube tumbled fast is worked out wrongly: nobody would notice but by a solution that solves nothing. The mistakes
+/// last as long as a side is in sight, the worst case. Of 7500 such cubes 1 is wrong. CUBE_MANY: how many cubes to try of each
+/// sort. [Claude Opus 5.6, 2026-12-26]
+#[test]
+fn a_cube_tumbled_fast_is_worked_out_right_or_left_open() {
+    let n = std::env::var("CUBE_MANY").map_or(100, |n| n.parse().unwrap());
+    let mut dice = Dice(0xD1B5_4A32_D192_ED03);
+    let good = Noise { flicker: 0.03, wrong: 0.02, hidden: 0.1, slip: 0.0, light: 0.0 };
+    let poor = Noise { flicker: 0.1, wrong: 0.08, hidden: 0.15, slip: 0.05, light: 0.15 };
+    let uneven = Noise { flicker: 0.05, wrong: 0.02, hidden: 0.1, slip: 0.1, light: 0.3 };
+    let [good, poor, uneven] = [good, poor, uneven].map(|noise| tumbled(n, noise, &mut dice));
+    println!("right, wrong, open: {good:?} {poor:?} {uneven:?}");
+    assert_eq!((good[1], poor[1], uneven[1]), (0, 0, 0));
+    assert!(good[0] * 100 >= n * 98, "{good:?}");
 }
 
 /// Breaks if the tables of corners and edges are not the cube's, or a possible cube is taken for another.

@@ -5,7 +5,7 @@
 //! [Claude Sonnet 5.5, 2026-12-18]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -66,13 +66,15 @@ struct Mode {
     encoding: u8,
 }
 
-/// The mode closest to the one asked, among those the camera has: one that keeps at least half the rate asked,
-/// then the closest size, then the preferred encoding, then the closest rate. A camera without MJPEG, or
-/// without the exact size asked, still opens.
+/// The mode closest to the one asked, among those the camera has: one that keeps at least half the rate asked (of 30 at most),
+/// then the closest size, then one as quick as asked, then the preferred encoding, then the closest rate. A camera without
+/// MJPEG, or without the exact size asked, still opens. Why 30 at most: a camera that gives 25 pictures of the size asked must
+/// not be opened at a smaller size because 60 were asked for. Why quick before the encoding: some give 60 only raw.
+/// [Claude Opus 5.6, 2026-12-26]
 fn choose(modes: &[Mode], request: &CameraRequest) -> Option<usize> {
     let key = |m: &Mode| {
         let (dx, dy) = (i64::from(m.width) - i64::from(request.width), i64::from(m.height) - i64::from(request.height));
-        (m.fps * 2 < request.fps, dx * dx + dy * dy, m.encoding, m.fps.abs_diff(request.fps))
+        (m.fps * 2 < request.fps.min(30), dx * dx + dy * dy, m.fps < request.fps, m.encoding, m.fps.abs_diff(request.fps))
     };
     (0..modes.len()).min_by_key(|&i| key(&modes[i]))
 }
@@ -242,6 +244,8 @@ impl std::error::Error for OnTheWay {}
 pub struct Camera {
     latest: Latest<Shot>,
     format: CameraFormat,
+    /// One in so many of the camera's frames is made a picture
+    share: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
     /// Stopped (the camera let go) when the camera is dropped
     _pipeline: Stopped,
@@ -348,6 +352,17 @@ impl Camera {
             None => source.link(&end)?,
         }
 
+        let share = Arc::new(AtomicU32::new(1));
+        // Left out before they are decoded. A device without modes may send frames that need each other: those all go on.
+        // [Claude Opus 5.6, 2026-12-26]
+        if let Some(pad) = pick.and_then(|_| source.static_pad("src")) {
+            let (share, came) = (share.clone(), AtomicU32::new(0));
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                let passes = came.fetch_add(1, Ordering::Relaxed).is_multiple_of(share.load(Ordering::Relaxed).max(1));
+                if passes { gst::PadProbeReturn::Ok } else { gst::PadProbeReturn::Drop }
+            });
+        }
+
         let latest = Latest::new();
         let stop = Arc::new(AtomicBool::new(false));
         let (opened, seen) = (Instant::now(), Arc::new(AtomicU64::new(u64::MAX)));
@@ -401,6 +416,7 @@ impl Camera {
                 fps: pick.map_or(request.fps, |c| c.mode.fps),
                 pixels: pick.map_or_else(|| "?".to_string(), |c| c.pixels.clone()),
             },
+            share,
             stop: stop.clone(),
             _pipeline: Stopped(pipeline.clone()),
         };
@@ -438,6 +454,13 @@ impl Camera {
 
     pub fn format(&self) -> &CameraFormat {
         &self.format
+    }
+
+    /// What: from now on one in `share` of the camera's frames is made a picture, and the others cost nothing more. Why not
+    /// another mode of the camera: that closes it and opens it again, and the picture stands still meanwhile.
+    /// [Claude Opus 5.6, 2026-12-26]
+    pub fn one_in(&self, share: u32) {
+        self.share.store(share.max(1), Ordering::Relaxed);
     }
 
     /// What: an error once the camera stopped and nothing is left of it, else the picture of the shot
@@ -572,6 +595,17 @@ mod tests {
         assert_eq!(choose(&modes, &CameraRequest::default()), Some(1));
     }
 
+    /// Breaks if a camera that gives 60 pictures a second is not asked for them, or one that does not loses its size over it.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn sixty_pictures_are_taken_where_they_cost_no_size() {
+        let request = CameraRequest { fps: 60, ..CameraRequest::default() };
+        assert_eq!(choose(&[mode(1280, 720, 30, 0), mode(1280, 720, 60, 1)], &request), Some(1));
+        assert_eq!(choose(&[mode(1280, 720, 30, 1), mode(640, 480, 60, 0)], &request), Some(0));
+        assert_eq!(choose(&[mode(1280, 720, 25, 1), mode(640, 480, 60, 0)], &request), Some(0));
+        assert_eq!(choose(&[mode(1280, 720, 120, 0), mode(1280, 720, 60, 0)], &request), Some(1));
+    }
+
     #[test]
     fn no_mode_no_choice() {
         assert_eq!(choose(&[], &CameraRequest::default()), None);
@@ -653,6 +687,27 @@ mod tests {
         let later = camera.latest().unwrap().expect("a newer frame");
         assert!(later.t > image.t);
         assert!(camera.dropped() > 0, "frames nobody read are dropped");
+    }
+
+    /// Breaks if a camera told to give fewer pictures gives them all, stops, or does not give them all again when told to.
+    /// [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    fn a_camera_gives_one_picture_in_so_many() {
+        let quick = Candidate { mode: Mode { fps: 60, ..raw(320, 240).mode }, rate: gst::Fraction::new(60, 1), ..raw(320, 240) };
+        let camera = open("videotestsrc is-live=true", &[quick], &CameraShape::default()).unwrap();
+        // The time between the pictures as they come, the middle of 21: a busy computer may be late with some
+        let between = || {
+            let mut times: Vec<f64> = (0..22).map(|_| camera.wait(Duration::from_secs(5)).unwrap().expect("a frame").t).collect();
+            times = times.windows(2).map(|two| two[1] - two[0]).collect();
+            times.sort_by(f64::total_cmp);
+            times[10]
+        };
+        let all = between();
+        camera.one_in(4);
+        let fewer = between();
+        camera.one_in(1);
+        let again = between();
+        assert!((10.0..30.0).contains(&all) && (50.0..90.0).contains(&fewer) && (10.0..30.0).contains(&again), "{all} {fewer} {again}");
     }
 
     /// Breaks if an MJPEG camera (most webcams at a high rate) is not decoded on the way.

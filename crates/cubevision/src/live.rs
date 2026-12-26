@@ -26,10 +26,12 @@ use cube_view::CubeView;
 use cube_view::geometry::ANY;
 use eframe::egui;
 
+use crate::colours::COLOURS;
 use crate::cubes::{self, Glide, Look};
 use crate::finished::Finished;
 use crate::guide::Guide;
 use crate::lamp::{self, Lamp, Stage};
+use crate::pace::{self, Pace, Sight};
 use crate::rest::Rest;
 use crate::saving::Saver;
 use crate::theme::{self, Chip};
@@ -131,6 +133,8 @@ struct Shared {
     /// Whether the cube followed is the one filmed; while it is not, the sides seen and their stickers
     known: bool,
     sides: usize,
+    /// The colours of the middles of the sides not seen yet. [Claude Opus 5.6, 2026-12-26]
+    unseen: Vec<u8>,
     colours: Option<State>,
     /// The cube the moves are counted from, once worked out from its sides, and how many times that was done
     start: Option<State>,
@@ -155,6 +159,7 @@ impl Shared {
     fn forget(&mut self) {
         self.confirmed.clear();
         self.pending.clear();
+        self.unseen.clear();
         (self.known, self.sides, self.colours, self.start, self.held, self.fit) = (false, 0, None, None, None, None);
     }
 }
@@ -199,6 +204,13 @@ impl Frames {
                 std::thread::sleep(Duration::from_millis(200));
                 Ok(None)
             }
+        }
+    }
+
+    /// What: one in so many of a camera's pictures from now on; a video is played as it was filmed. [Claude Opus 5.6, 2026-12-26]
+    fn one_in(&self, share: u32) {
+        if let Some(camera) = &self.camera {
+            camera.one_in(share);
         }
     }
 
@@ -315,6 +327,8 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
     // What the middles look like: a cube with other middles can't be compared with the usual ones
     let (mut middles, mut comparing) = (Middles::default(), false);
     let mut unwatched = Unwatched::default();
+    let mut paced = Pace::default();
+    frames.one_in(pace::calm(frames.fps()));
     let mut timer: Option<Timer> = None;
     while !asked.stop.load(Ordering::Relaxed) {
         // Nobody watches: the camera is closed, its light goes out, and it opens again with the window. A mixed cube is then
@@ -330,6 +344,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
                 break;
             }
             frames = Frames::open(&options.source)?.0;
+            frames.one_in(pace::calm(frames.fps()));
             shared.lock().unwrap().paused = false;
             follower.boxes.reset();
             (rest, view, last, unwatched) = (Rest::default(), Rest::default(), Instant::now(), Unwatched::default());
@@ -391,6 +406,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         rest.read(&frame, boxed.as_ref());
         // The six sides shown in a lesson are no solve: they are not followed. [Claude Opus 5.6, 2026-12-26]
         if lamp.teaching() {
+            frames.one_in(pace::calm(frames.fps()));
             let crop = boxed.as_ref().map(|boxed| square_crop(&frame, boxed, reader.size()));
             {
                 let mut shared = shared.lock().unwrap();
@@ -403,7 +419,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             })?;
             continue;
         }
-        let (mut faces, mut turning, mut tells_hold) = (Vec::new(), false, None);
+        let (mut faces, mut turning, mut tells_hold, mut hold) = (Vec::new(), false, None, None);
         if let Some(boxed) = &boxed {
             let mut crop = square_crop(&frame, boxed, reader.size());
             lamp.light.remove(&mut crop);
@@ -422,7 +438,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             if !faces.is_empty() || turning {
                 // It learnt that from usual cubes: of one with other middles it says nothing true
                 let told = out.orientation64().filter(|_| kind.usual_middles());
-                tells_hold = Some(told.is_some());
+                (tells_hold, hold) = (Some(told.is_some()), told);
                 if let Some(orientation) = told {
                     spin.update(&orientation, began.elapsed().as_secs_f64() * 1000.0);
                 }
@@ -447,7 +463,9 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             }
         }
         if let (Some(saver), Some(seen)) = (&options.saver, seen) {
-            match seen.solve(cube_solves::solve::now(), frames.fps()) {
+            // A known cube is read at the calm rate. [Claude Opus 5.6, 2026-12-26]
+            let fps = frames.fps();
+            match seen.solve(cube_solves::solve::now(), fps / f64::from(frames.camera.as_ref().map_or(1, |_| pace::calm(fps)))) {
                 Ok(solve) => saver.save(solve),
                 Err(e) => eprintln!("note: a solve was not saved: {e:#}"),
             }
@@ -457,6 +475,8 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
             agreement.update(crate::label::fit(watch.state(), &faces));
         }
         let read_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let sight = Sight { cube: boxed.is_some(), read: !faces.is_empty() || turning, hold, known: watch.known() };
+        frames.one_in(paced.one_in(&sight, frames.fps(), now, f64::from(read_ms) / 1000.0));
         let between = last.elapsed().as_secs_f32().max(1e-3);
         last = Instant::now();
 
@@ -476,6 +496,7 @@ fn reading(options: &LiveOptions, kind: &Arc<Kind>, shared: &Mutex<Shared>, aske
         shared.fit = agreement.level();
         shared.known = watch.known();
         shared.sides = watch.sides();
+        shared.unseen = watch.unseen().into_iter().map(|side| kind.names[usize::from(side)]).collect();
         shared.colours = (!watch.known()).then(|| watch.colours());
         if found {
             shared.start = Some(*watch.start());
@@ -542,6 +563,21 @@ pub(crate) fn state_line(ui: &mut egui::Ui, colour: egui::Color32, text: &str) {
         let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
         ui.painter().circle_filled(dot.center(), 5.0, colour);
         ui.label(egui::RichText::new(text).size(16.0));
+    });
+}
+
+/// What: which sides the camera still has to see, each as a patch of its middle's colour with the name in it; with all six seen,
+/// what helps then. Why patches: someone who tumbles a cube glances at the screen and reads nothing. [Claude Opus 5.6, 2026-12-26]
+fn unseen(ui: &mut egui::Ui, colours: &[u8]) {
+    if colours.is_empty() {
+        ui.add(egui::Label::new("Keep turning the cube. Some stickers aren't clear yet.").wrap());
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Still to show:");
+        for &colour in colours {
+            theme::chip_in(ui, COLOURS[usize::from(colour) % 6], theme::sticker_colour(colour), Chip::Now);
+        }
     });
 }
 
@@ -976,7 +1012,7 @@ impl Screen for LiveScreen {
                     // What to do while the cube is not known. Why not at once: a solved cube is known after a moment, and the
                     // words would only flash. [Claude Opus 5.6, 2026-12-24]
                     theme::banner(ui, theme::LIVE, &format!("Reading your cube: {sides} of 6 sides seen"), |ui| {
-                        ui.add(egui::Label::new("Turn the whole cube slowly so the camera sees every side.").wrap());
+                        unseen(ui, &self.shared.lock().unwrap().unseen);
                         // Then two cubes can show the same six sides (see `Kind::reading`). [Claude Opus 5.6, 2026-12-24]
                         if sides == 6 && !self.kind.usual_middles() {
                             let words = "Still reading after a full turn? Turn one layer and show every side again.";
@@ -1228,6 +1264,26 @@ mod tests {
         }
     }
 
+    /// Pictures of a cube half seen, to look at: CUBE_PICTURES names their folder. [Claude Opus 5.6, 2026-12-26]
+    #[test]
+    #[ignore = "needs CUBE_PICTURES and a GPU"]
+    fn pictures_of_the_sides_to_show() {
+        let folder = PathBuf::from(std::env::var("CUBE_PICTURES").expect("CUBE_PICTURES names a folder"));
+        for (i, unseen) in [vec![3], vec![1, 3, 4, 5], vec![]].into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut screen = LiveScreen::staged(Arc::new(Look::new(true, Second::None)), Some(&Cube::solved().apply("R U2 F'")), None);
+            {
+                let mut shared = screen.shared.lock().unwrap();
+                let mut colours = state_of(&Cube::solved().apply("R U2 F'"));
+                unseen.iter().for_each(|&f| colours[usize::from(f) * 9..][..9].fill(ANY));
+                (shared.known, shared.start, shared.colours) = (false, None, Some(colours));
+                (shared.sides, shared.unseen) = (6 - unseen.len(), unseen);
+            }
+            crate::pictured::picture(&ctx, &folder.join(format!("unseen{i}.png")), [1100, 760], |ctx| _ = screen.show(ctx)).unwrap();
+        }
+    }
+
     /// Pictures of the lesson, to look at: CUBE_PICTURES names their folder. [Claude Opus 5.6, 2026-12-26]
     #[test]
     #[ignore = "needs CUBE_PICTURES and a GPU"]
@@ -1330,10 +1386,18 @@ mod tests {
         {
             let mut shared = screen.shared.lock().unwrap();
             (shared.sides, shared.colours, shared.held) = (3, Some(half), Some(rotation_of("x")));
+            shared.unseen = vec![3, 4];
         }
         screen.mirror.store(true, Ordering::Relaxed);
         let words = drawn(&mut screen, &ctx, 0.0);
         assert!(words.contains("Reading your cube: 3 of 6 sides seen") && !words.contains("Your moves will show up here"), "{words}");
+        // The sides still to show are named, and only those
+        assert!(
+            words.contains("Still to show") && words.contains("yellow") && words.contains("orange") && !words.contains("green"),
+            "{words}"
+        );
+        screen.shared.lock().unwrap().unseen.clear();
+        assert!(drawn(&mut screen, &ctx, 0.05).contains("Keep turning the cube"));
         assert_eq!((screen.cube.read, screen.cube.camera), (Some(half), Some(true)));
         {
             let mut shared = screen.shared.lock().unwrap();

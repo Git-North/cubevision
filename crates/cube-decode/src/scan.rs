@@ -18,7 +18,8 @@ const MOST: f64 = 8.0;
 /// Readings the word on a side's rotation counts for at most. Why nearly as many: two cubes can differ in nothing but how a
 /// side lies, above all with stickers of their own, and with 2 to 5 those were never told apart
 const MOST_TURN: f64 = 7.0;
-/// Readings a side needs before it counts as seen
+/// Readings a side needs before it counts as seen. Why not 2: a cube tumbled at 720 degrees a second is then worked out in 0.9 s, not
+/// 1.2, but of 2000 with a side misread for a moment one was wrong, and none with 3. [Claude Opus 5.6, 2026-12-26]
 const ENOUGH: f64 = 3.0;
 /// The colour each is most easily taken for in a warm, dim or glaring light: white and yellow, red and orange, green and blue
 /// (U R F D L B)
@@ -279,6 +280,11 @@ impl Scan {
     /// Sides seen well enough
     pub fn seen(&self) -> usize {
         self.sides.iter().filter(|side| side.seen()).count()
+    }
+
+    /// The sides not seen well enough yet. [Claude Opus 5.6, 2026-12-26]
+    pub fn unseen(&self) -> Vec<u8> {
+        (0..6).filter(|&f| !self.sides[f as usize].seen()).collect()
     }
 
     /// What: what to show of a cube not known yet: the stickers seen, as the likeliest possible cube has them, and those that
